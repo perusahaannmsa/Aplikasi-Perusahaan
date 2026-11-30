@@ -2008,6 +2008,8 @@ export const getConnectedDrives = (): ConnectedDrive[] => {
 
 let lastServerDriveHydrateTime = 0;
 let lastFirestoreDriveSyncSignature = '';
+let lastServerDriveSyncSignature = '';
+let lastFailedServiceAccountCheckAt = 0;
 
 export const loadConnectedDrivesFromFirestore = async (
   companyId: string = '',
@@ -2020,7 +2022,12 @@ export const loadConnectedDrivesFromFirestore = async (
   }
 
   const now = Date.now();
-  if (!bypassCooldown && now - lastServerDriveHydrateTime < 4000) {
+  // Minimum 30s cooldown on silent polling even if bypassCooldown=true wasn't user-triggered,
+  // and 4s cooldown for explicit manual/startup retries
+  if (!bypassCooldown && now - lastServerDriveHydrateTime < 60000) {
+    return localDrives;
+  }
+  if (bypassCooldown && now - lastServerDriveHydrateTime < 4000) {
     return localDrives;
   }
   lastServerDriveHydrateTime = now;
@@ -2028,9 +2035,9 @@ export const loadConnectedDrivesFromFirestore = async (
   let bestMerged: ConnectedDrive[] = localDrives;
   let activeMaster = getMasterDriveEmail();
 
-  // 1. Check backend unified storage first
+  // 1. Check backend unified storage first (lightweight drives scope only)
   try {
-    const res = await fetch('/api/unified-storage');
+    const res = await fetch('/api/unified-storage?scope=drives');
     if (res.ok) {
       const data = await res.json();
       const serverMaster = typeof data?.masterDriveEmail === 'string'
@@ -2153,18 +2160,22 @@ export const saveConnectedDrives = async (drives: ConnectedDrive[]) => {
     localStorage.setItem('NUSANTARA_LAST_ACTIVE_EMAIL', activeMaster);
     localStorage.setItem('g_user_email', activeMaster);
 
-    // Backup to server unified storage
-    try {
-      fetch('/api/unified-storage', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ googleDrives: cleanDrives, masterDriveEmail: activeMaster })
-      }).catch(() => {});
-    } catch (_) {}
+    const signature = cleanDrives.map((d) => `${d.email}:${d.issuedAt || 0}:${d.isExpired ? 1 : 0}:${Math.round((d.quotaUsed || 0) / (1024 * 1024))}`).join('|');
+
+    // Backup to server unified storage only when token/quota meaningfully changes
+    if (signature !== lastServerDriveSyncSignature) {
+      lastServerDriveSyncSignature = signature;
+      try {
+        fetch('/api/unified-storage', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ googleDrives: cleanDrives, masterDriveEmail: activeMaster })
+        }).catch(() => {});
+      } catch (_) {}
+    }
 
     // Sync valid active tokens to Firestore companies so other devices & PT (NMSA <-> NH) auto-connect silently
     const hasFreshToken = cleanDrives.some((d) => isDriveTokenValid(d) && Boolean(d.accessToken) && !d.isExpired);
-    const signature = cleanDrives.map((d) => `${d.email}:${d.issuedAt || 0}:${d.isExpired ? 1 : 0}:${d.quotaUsed || 0}`).join('|');
     if (
       hasFreshToken &&
       signature &&
@@ -2745,9 +2756,9 @@ export const getOrRenewDriveToken = async (
         return currentValid.accessToken;
       }
 
-      // Check server unified-storage & Firestore for latest synced cloud drive token from other tabs/devices
+      // Check server unified-storage & Firestore for latest synced cloud drive token from other tabs/devices (throttled)
       try {
-        const cloudDrives = await loadConnectedDrivesFromFirestore('', true);
+        const cloudDrives = await loadConnectedDrivesFromFirestore('', false);
         if (cloudDrives && cloudDrives.length > 0) {
           const validMaster = cloudDrives.find(
             d => d.email?.toLowerCase() === preferredMaster && isDriveTokenValid(d) && !d.isExpired && d.accessToken
@@ -3061,9 +3072,15 @@ export const tryServerServiceAccountDriveToken = async (): Promise<string | null
   ) {
     return serviceAccountDriveTokenCache.accessToken;
   }
+  if (Date.now() - lastFailedServiceAccountCheckAt < 10 * 60 * 1000) {
+    return null;
+  }
   try {
     const res = await apiFetch('/api/drive-token');
-    if (!res.ok) return null;
+    if (!res.ok) {
+      lastFailedServiceAccountCheckAt = Date.now();
+      return null;
+    }
     const data = await res.json().catch(() => null);
     if (data?.success && data?.accessToken) {
       const expiresAt =
@@ -3077,7 +3094,10 @@ export const tryServerServiceAccountDriveToken = async (): Promise<string | null
       };
       return serviceAccountDriveTokenCache.accessToken;
     }
-  } catch {}
+    lastFailedServiceAccountCheckAt = Date.now();
+  } catch {
+    lastFailedServiceAccountCheckAt = Date.now();
+  }
   return null;
 };
 
@@ -3178,7 +3198,7 @@ export const triggerGoogleDriveAutoRefresh = async (
     return activeAutoRefreshPromise;
   }
 
-  if (!force && (now - lastDriveRefreshTime < 2500)) {
+  if (!force && (now - lastDriveRefreshTime < 60000)) {
     return getStoredGoogleDriveToken(true);
   }
 
@@ -3203,7 +3223,7 @@ export const triggerGoogleDriveAutoRefresh = async (
         currentToken = getStoredGoogleDriveToken(true);
       }
 
-      if (!currentToken) {
+      if (!currentToken && (force || allowInteractive || reason === 'startup')) {
         const freshToken = await getOrRenewDriveToken(getMasterDriveEmail(), allowInteractive);
         if (freshToken) {
           currentToken = freshToken;
@@ -5498,11 +5518,6 @@ export const loadWorkersFromFirestore = async (): Promise<Worker[]> => {
     try {
       localStorage.setItem('karyawan_uang_makan', JSON.stringify(finalWorkers));
       localStorage.setItem('workers_v1', JSON.stringify(finalWorkers));
-      apiFetch('/api/unified-storage', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workers: finalWorkers, deletedWorkerIds: cloudDeletedIds })
-      }).catch(() => {});
     } catch (_) {}
 
     // Otomatis seed attendance/workers_master hanya jika pembacaan master berhasil & memang belum pernah ada doc-nya
@@ -5514,9 +5529,9 @@ export const loadWorkersFromFirestore = async (): Promise<Worker[]> => {
     return finalWorkers;
   }
 
-  // 2. Fallback: baca dari server unified-storage (/api/unified-storage)
+  // 2. Fallback: baca dari server unified-storage (scope workers saja)
   try {
-    const srvRes = await apiFetch('/api/unified-storage');
+    const srvRes = await apiFetch('/api/unified-storage?scope=workers');
     if (srvRes.ok) {
       const srvData = await srvRes.json();
       const serverWorkers = srvData?.raw?.workers || srvData?.workers;
@@ -6271,7 +6286,7 @@ export const loadEmployeeLoansFromFirestore = async (): Promise<EmployeeLoan[] |
   }
 
   try {
-    const res = await apiFetch('/api/unified-storage');
+    const res = await apiFetch('/api/unified-storage?scope=loans');
     if (res.ok) {
       const srv = await res.json();
       if (Array.isArray(srv?.deletedLoanIds)) {

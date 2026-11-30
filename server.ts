@@ -2107,8 +2107,27 @@ app.get("/api/shared-state", (req, res) => {
     state.lastHostOrigin = hostOrigin;
     writeState(state);
   }
+  const scopeParam = String(req.query.scope || "").toLowerCase().trim();
   const isAdmin = validateAdminToken(req);
   if (isAdmin) {
+    if (scopeParam === "attendance") {
+      return res.json({
+        workers: state.workers || [],
+        deletedWorkerIds: state.deletedWorkerIds || [],
+        attendanceRecords: state.attendanceRecords || [],
+        weeklyReports: state.weeklyReports || [],
+        pettyCashReports: state.pettyCashReports || [],
+        attendancePin: state.attendancePin || "1234",
+        signatures: state.signatures || {},
+        pettyCashHolders: state.pettyCashHolders || [],
+        attendanceLogs: state.attendanceLogs || [],
+        waMethod: state.waMethod,
+        autoReminderHour: state.autoReminderHour,
+        lastCronPing: state.lastCronPing,
+        lastCronStatus: state.lastCronStatus,
+        lastCronSentDate: state.lastCronSentDate,
+      });
+    }
     res.json(state);
   } else {
     // Non-admin / worker view. Mask sensitive information to protect privacy.
@@ -2529,54 +2548,71 @@ app.post("/api/admin/restore-from-firestore", async (req, res) => {
 app.get("/api/unified-storage", (req, res) => {
   try {
     const state = readState();
+    const scopeParam = String(req.query.scope || "").toLowerCase().trim();
+    const requestedScopes = scopeParam
+      ? new Set(scopeParam.split(",").map((s) => s.trim()).filter(Boolean))
+      : null;
+    const activeMasterDrive = String(state.masterDriveEmail || 'akuncoding211@gmail.com').trim().toLowerCase();
+    const filteredDrives = (state.googleDrives || []).filter((d: any) =>
+      String(d?.email || '').trim().toLowerCase() === activeMasterDrive
+    );
+
+    if (requestedScopes && requestedScopes.size > 0) {
+      const scopedPayload: any = {
+        success: true,
+        scope: scopeParam,
+        timestamp: new Date().toISOString(),
+      };
+      if (requestedScopes.has("drives")) {
+        scopedPayload.googleDrives = filteredDrives;
+        scopedPayload.masterDriveEmail = activeMasterDrive;
+      }
+      if (requestedScopes.has("workers")) {
+        scopedPayload.workers = state.workers || [];
+        scopedPayload.deletedWorkerIds = state.deletedWorkerIds || [];
+      }
+      if (requestedScopes.has("loans")) {
+        scopedPayload.employeeLoans = state.employeeLoans || [];
+        scopedPayload.deletedLoanIds = state.deletedLoanIds || [];
+      }
+      if (requestedScopes.has("submissions")) {
+        scopedPayload.submissions = state.submissions || [];
+        scopedPayload.deletedSubmissionIds = state.deletedSubmissionIds || [];
+      }
+      if (requestedScopes.has("app-meta")) {
+        scopedPayload.companySettings = state.companySettings || {};
+        scopedPayload.googleDrives = filteredDrives;
+        scopedPayload.masterDriveEmail = activeMasterDrive;
+        scopedPayload.deletedSubmissionIds = state.deletedSubmissionIds || [];
+        scopedPayload.raw = {
+          pettyCashHolders: state.pettyCashHolders || [],
+          pettyCashReports: state.pettyCashReports || [],
+          npwpRecords: state.npwpRecords || [],
+          deletedNpwpIds: state.deletedNpwpIds || [],
+          sppdRecords: state.sppdRecords || [],
+          agendaItems: state.agendaItems || [],
+          projects: state.projects || [],
+          projectRab: state.projectRab || [],
+          projectExpenses: state.projectExpenses || [],
+          internalMemos: state.internalMemos || [],
+          deletedMemoIds: state.deletedMemoIds || [],
+          employeeLoans: state.employeeLoans || [],
+          deletedLoanIds: state.deletedLoanIds || [],
+          workers: state.workers || [],
+          deletedWorkerIds: state.deletedWorkerIds || [],
+          monthlyTransactions: state.monthlyTransactions || [],
+          deletedMonthlyIds: state.deletedMonthlyIds || [],
+        };
+      }
+      return res.json(scopedPayload);
+    }
+
     res.json({
       success: true,
       timestamp: new Date().toISOString(),
-      menu1_vouchers: {
-        submissions: state.submissions || [],
-        deletedSubmissionIds: state.deletedSubmissionIds || [],
-        pettyCashReports: state.pettyCashReports || [],
-        pettyCashHolders: state.pettyCashHolders || []
-      },
-      menu2_absensi: {
-        workers: state.workers || [],
-        attendanceRecords: state.attendanceRecords || [],
-        attendancePin: state.attendancePin,
-        attendanceLogs: state.attendanceLogs || []
-      },
-      menu3_master_npwp: {
-        npwpRecords: state.npwpRecords || []
-      },
-      menu4_pemetaan_akun: {
-        accurateAccounts: state.accurateAccounts || [],
-        accurateMappedReports: state.accurateMappedReports || []
-      },
-      menu5_sppd_dinas: {
-        sppdRecords: state.sppdRecords || []
-      },
-      menu6_agenda_kerja: {
-        agendaItems: state.agendaItems || []
-      },
-      menu_transaksi_bulanan: {
-        monthlyTransactions: state.monthlyTransactions || [],
-        deletedMonthlyIds: state.deletedMonthlyIds || []
-      },
-      menu_internal_memos: {
-        internalMemos: state.internalMemos || []
-      },
-      menu7_proyek_rab: {
-        projects: state.projects || [],
-        projectRab: state.projectRab || [],
-        projectExpenses: state.projectExpenses || []
-      },
-      menu_pinjaman_karyawan: {
-        employeeLoans: state.employeeLoans || []
-      },
-      googleDrives: (state.googleDrives || []).filter((d: any) =>
-        String(d?.email || '').trim().toLowerCase() === (String(state.masterDriveEmail || 'akuncoding211@gmail.com').trim().toLowerCase())
-      ),
-      masterDriveEmail: String(state.masterDriveEmail || 'akuncoding211@gmail.com').trim().toLowerCase(),
-      riwayat_audit_log: state.auditLogs || [],
+      googleDrives: filteredDrives,
+      masterDriveEmail: activeMasterDrive,
+      deletedSubmissionIds: state.deletedSubmissionIds || [],
       companySettings: state.companySettings || {},
       raw: state
     });

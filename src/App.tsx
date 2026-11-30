@@ -176,9 +176,23 @@ export default function App() {
   const submissionsRef = useRef<Submission[]>(submissions);
   const serverBackupSubmissionsRef = useRef<Submission[]>([]);
   const serverBackupFetchPromiseRef = useRef<Promise<Submission[]> | null>(null);
+  const sharedStateLoadedPromiseRef = useRef<Promise<void> | null>(null);
+  const lastSyncedSubStampMapRef = useRef<Map<string, string>>(new Map());
+  const isHydratingFromServerRef = useRef<boolean>(false);
   useEffect(() => {
     submissionsRef.current = submissions;
   }, [submissions]);
+
+  const getSubmissionSyncStamp = (s: Submission): string =>
+    `${s?.updatedAt || ''}|${s?.status || ''}|${s?.kode || ''}|${s?.items?.length || 0}|${(s?.googleDriveFiles || []).length}|${s?.googleDriveFileUrl || ''}|${(s as any)?.isBuktiPotongInvoice ? '1' : '0'}`;
+
+  const markSubmissionsAsServerSynced = (list: Submission[]) => {
+    (list || []).forEach((s) => {
+      if (s?.id) {
+        lastSyncedSubStampMapRef.current.set(String(s.id).toLowerCase().trim(), getSubmissionSyncStamp(s));
+      }
+    });
+  };
 
   const hydrateServerBackupFromPayload = (payload: any): Submission[] => {
     if (!payload || typeof payload !== 'object') return serverBackupSubmissionsRef.current;
@@ -214,6 +228,7 @@ export default function App() {
     const sortedServerSubs = sortSubmissionsList(normalizedServerSubs);
     if (sortedServerSubs.length > 0) {
       serverBackupSubmissionsRef.current = sortedServerSubs;
+      markSubmissionsAsServerSynced(sortedServerSubs);
     }
     return sortedServerSubs;
   };
@@ -222,13 +237,19 @@ export default function App() {
     if (!forceRefresh && serverBackupSubmissionsRef.current.length > 0) {
       return serverBackupSubmissionsRef.current;
     }
+    if (!forceRefresh && sharedStateLoadedPromiseRef.current) {
+      await sharedStateLoadedPromiseRef.current.catch(() => {});
+      if (serverBackupSubmissionsRef.current.length > 0) {
+        return serverBackupSubmissionsRef.current;
+      }
+    }
     if (serverBackupFetchPromiseRef.current) {
       return serverBackupFetchPromiseRef.current;
     }
     serverBackupFetchPromiseRef.current = (async () => {
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          const res = await fetch('/api/unified-storage');
+          const res = await fetch('/api/unified-storage?scope=submissions');
           if (res.ok) {
             const data = await res.json();
             const hydrated = hydrateServerBackupFromPayload(data);
@@ -239,14 +260,6 @@ export default function App() {
           await new Promise((r) => setTimeout(r, 400));
         }
       }
-      try {
-        const fbRes = await fetch('/api/shared-state');
-        if (fbRes.ok) {
-          const fbData = await fbRes.json();
-          const hydrated = hydrateServerBackupFromPayload(fbData);
-          if (hydrated.length > 0) return hydrated;
-        }
-      } catch (_) {}
       return serverBackupSubmissionsRef.current;
     })().finally(() => {
       serverBackupFetchPromiseRef.current = null;
@@ -777,6 +790,7 @@ export default function App() {
               const companyServerSubs = sortedServerSubs.filter((s) => normalizeCompanyKey(s.companyId) === currentComp);
               if (companyServerSubs.length > 0) {
                 persistSubmissionsToLocalCaches(companyServerSubs, currentComp);
+                isHydratingFromServerRef.current = true;
                 setSubmissions((prev) => {
                   const filteredPrev = prev.filter((p) => p?.id && !delLower.has(String(p.id).toLowerCase().trim()));
                   if (filteredPrev.length === 0) {
@@ -787,6 +801,7 @@ export default function App() {
                   filteredPrev.forEach((s) => map.set(String(s.id).toLowerCase(), s));
                   return sortSubmissionsList(Array.from(map.values()));
                 });
+                setTimeout(() => { isHydratingFromServerRef.current = false; }, 100);
                 setCloudSyncNotice((prevNotice) => {
                   if (prevNotice && prevNotice.includes('Menampilkan 0 transaksi')) {
                     return prevNotice.replace(
@@ -799,28 +814,6 @@ export default function App() {
               }
             }
           }
-
-          // Also attempt explicit /api/projects synchronization
-          try {
-            const prjRes = await fetch('/api/projects');
-            if (prjRes.ok) {
-              const prjData = await prjRes.json();
-              if (prjData && prjData.success) {
-                if (prjData.projects && Array.isArray(prjData.projects) && prjData.projects.length > 0) {
-                  setProjects(prjData.projects);
-                  localStorage.setItem('nmsa_projects_v1', JSON.stringify(prjData.projects));
-                }
-                if (prjData.projectRab && Array.isArray(prjData.projectRab)) {
-                  setProjectRab(prjData.projectRab);
-                  localStorage.setItem('nmsa_project_rab_v1', JSON.stringify(prjData.projectRab));
-                }
-                if (prjData.projectExpenses && Array.isArray(prjData.projectExpenses)) {
-                  setProjectExpenses(prjData.projectExpenses);
-                  localStorage.setItem('nmsa_project_expenses_v1', JSON.stringify(prjData.projectExpenses));
-                }
-              }
-            }
-          } catch (prjErr) {}
           return;
         } catch (err) {
           if (i < retries - 1) {
@@ -831,7 +824,9 @@ export default function App() {
         }
       }
     };
-    loadSharedState();
+    sharedStateLoadedPromiseRef.current = loadSharedState().finally(() => {
+      sharedStateLoadedPromiseRef.current = null;
+    });
 
     // Start background auto-keeper for Google Drive token (every 30 seconds)
     const stopAutoRefresh = startGoogleDriveTokenAutoRefresh(30);
@@ -955,16 +950,53 @@ export default function App() {
     }
   }, [submissions, pettyCashHolders]);
 
-  // Sync all submissions & tombstones to backend memory & data-store
+  const hasInitializedSubSyncRef = useRef<boolean>(false);
+  const lastSyncedDeletedIdsKeyRef = useRef<string>('');
+
+  // Incremental diff-only sync of changed submissions & tombstones to backend (avoids 2 MB full-array POSTs)
   useEffect(() => {
     const deletedIds = getLocalDeletedSubmissionIds();
-    if ((submissions && submissions.length > 0) || deletedIds.length > 0) {
-      fetch('/api/sync-submissions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ submissions: submissions || [], deletedIds })
-      }).catch(err => console.warn('Sync submissions to server error:', err));
+    const deletedKey = deletedIds.join(',');
+
+    if (!hasInitializedSubSyncRef.current) {
+      hasInitializedSubSyncRef.current = true;
+      markSubmissionsAsServerSynced(submissions || []);
+      lastSyncedDeletedIdsKeyRef.current = deletedKey;
+      return;
     }
+
+    if (isHydratingFromServerRef.current) {
+      markSubmissionsAsServerSynced(submissions || []);
+      lastSyncedDeletedIdsKeyRef.current = deletedKey;
+      return;
+    }
+
+    const changedSubs = (submissions || []).filter((s) => {
+      if (!s?.id) return false;
+      const key = String(s.id).toLowerCase().trim();
+      return lastSyncedSubStampMapRef.current.get(key) !== getSubmissionSyncStamp(s);
+    });
+    const deletedChanged = deletedKey !== lastSyncedDeletedIdsKeyRef.current;
+
+    if (changedSubs.length === 0 && !deletedChanged) {
+      return;
+    }
+
+    markSubmissionsAsServerSynced(changedSubs);
+    lastSyncedDeletedIdsKeyRef.current = deletedKey;
+
+    const payload =
+      changedSubs.length === 1 && !deletedChanged
+        ? { submission: changedSubs[0] }
+        : changedSubs.length > 0
+        ? { submissions: changedSubs, deletedIds }
+        : { deletedIds };
+
+    fetch('/api/sync-submissions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).catch(err => console.warn('Sync submissions to server error:', err));
   }, [submissions]);
 
   const handleSaveCustodiansConfig = async (newConfig: PettyCashCustodiansConfig) => {

@@ -386,7 +386,7 @@ export async function fetchLogoAsPngBytes(logoUrl: string): Promise<Uint8Array |
   // Browser environment
   if (typeof window !== 'undefined' && typeof window.fetch === 'function') {
     const candidateUrls = /^https?:\/\//i.test(cleanUrl)
-      ? [`/api/image-proxy?url=${encodeURIComponent(cleanUrl)}`, cleanUrl]
+      ? [cleanUrl, `/api/image-proxy?url=${encodeURIComponent(cleanUrl)}`]
       : [cleanUrl];
 
     for (const candidate of candidateUrls) {

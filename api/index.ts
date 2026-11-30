@@ -1,8 +1,22 @@
 import fs from "fs";
 import path from "path";
+import crypto from "crypto";
 
 // In-memory state cache for warm serverless invocations
 let cachedState: any = null;
+
+function sendJsonWithEtag(req: any, res: any, payload: any) {
+  const jsonStr = JSON.stringify(payload);
+  const etag = `"${crypto.createHash("sha1").update(jsonStr).digest("hex")}"`;
+  res.setHeader("ETag", etag);
+  res.setHeader("Cache-Control", "private, no-cache, must-revalidate");
+  const clientNoneMatch = String(req.headers["if-none-match"] || "").trim();
+  if (clientNoneMatch && clientNoneMatch === etag) {
+    res.statusCode = 304;
+    return res.end();
+  }
+  return res.end(jsonStr);
+}
 
 function getDataFilePath(): string {
   const tmpPath = path.join("/tmp", "data-store.json");
@@ -305,27 +319,51 @@ export default async function handler(req: any, res: any) {
           })
         );
       }
-      return res.end(
-        JSON.stringify({
+      const scopeParam = String(searchParams.get("scope") || "")
+        .toLowerCase()
+        .trim();
+      const requestedScopes = scopeParam
+        ? new Set(scopeParam.split(",").map((s) => s.trim()).filter(Boolean))
+        : null;
+      const nowIso = new Date().toISOString();
+      const activeMasterDrive = String(state.masterDriveEmail || "akuncoding211@gmail.com")
+        .trim()
+        .toLowerCase();
+      const filteredDrives = (state.googleDrives || []).filter(
+        (d: any) => String(d?.email || "").trim().toLowerCase() === activeMasterDrive
+      );
+
+      if (requestedScopes && requestedScopes.size > 0) {
+        const scopedPayload: any = {
           success: true,
-          count: (state.submissions || []).length,
-          submissions: state.submissions || [],
-          deletedSubmissionIds: state.deletedSubmissionIds || [],
-          employeeLoans: state.employeeLoans || [],
-          deletedLoanIds: state.deletedLoanIds || [],
-          internalMemos: state.internalMemos || [],
-          deletedMemoIds: state.deletedMemoIds || [],
-          npwpRecords: state.npwpRecords || [],
-          deletedNpwpIds: state.deletedNpwpIds || [],
-          menu1_vouchers: {
-            submissions: state.submissions || [],
-            deletedSubmissionIds: state.deletedSubmissionIds || [],
-            pettyCashReports: state.pettyCashReports || [],
-            pettyCashHolders: state.pettyCashHolders || [],
-          },
-          raw: {
-            submissions: state.submissions || [],
-            deletedSubmissionIds: state.deletedSubmissionIds || [],
+          scope: scopeParam,
+          companyId: "nmsa",
+          source: "vercel-serverless",
+          timestamp: nowIso,
+        };
+        if (requestedScopes.has("drives")) {
+          scopedPayload.googleDrives = filteredDrives;
+          scopedPayload.masterDriveEmail = activeMasterDrive;
+        }
+        if (requestedScopes.has("workers")) {
+          scopedPayload.workers = state.workers || [];
+          scopedPayload.deletedWorkerIds = state.deletedWorkerIds || [];
+        }
+        if (requestedScopes.has("loans")) {
+          scopedPayload.employeeLoans = state.employeeLoans || [];
+          scopedPayload.deletedLoanIds = state.deletedLoanIds || [];
+        }
+        if (requestedScopes.has("submissions")) {
+          scopedPayload.submissions = state.submissions || [];
+          scopedPayload.deletedSubmissionIds = state.deletedSubmissionIds || [];
+          scopedPayload.count = (state.submissions || []).length;
+        }
+        if (requestedScopes.has("app-meta")) {
+          scopedPayload.companySettings = state.companySettings || {};
+          scopedPayload.googleDrives = filteredDrives;
+          scopedPayload.masterDriveEmail = activeMasterDrive;
+          scopedPayload.deletedSubmissionIds = state.deletedSubmissionIds || [];
+          scopedPayload.raw = {
             pettyCashHolders: state.pettyCashHolders || [],
             pettyCashReports: state.pettyCashReports || [],
             npwpRecords: state.npwpRecords || [],
@@ -343,12 +381,47 @@ export default async function handler(req: any, res: any) {
             deletedWorkerIds: state.deletedWorkerIds || [],
             monthlyTransactions: state.monthlyTransactions || [],
             deletedMonthlyIds: state.deletedMonthlyIds || [],
-          },
-          companyId: "nmsa",
-          source: "vercel-serverless",
-          timestamp: new Date().toISOString(),
-        })
-      );
+          };
+        }
+        return sendJsonWithEtag(req, res, scopedPayload);
+      }
+
+      // Default full response: return each collection once inside `raw` (instead of 3x copies)
+      return sendJsonWithEtag(req, res, {
+        success: true,
+        count: (state.submissions || []).length,
+        deletedSubmissionIds: state.deletedSubmissionIds || [],
+        deletedLoanIds: state.deletedLoanIds || [],
+        deletedMemoIds: state.deletedMemoIds || [],
+        deletedNpwpIds: state.deletedNpwpIds || [],
+        googleDrives: filteredDrives,
+        masterDriveEmail: activeMasterDrive,
+        companySettings: state.companySettings || {},
+        raw: {
+          submissions: state.submissions || [],
+          deletedSubmissionIds: state.deletedSubmissionIds || [],
+          pettyCashHolders: state.pettyCashHolders || [],
+          pettyCashReports: state.pettyCashReports || [],
+          npwpRecords: state.npwpRecords || [],
+          deletedNpwpIds: state.deletedNpwpIds || [],
+          sppdRecords: state.sppdRecords || [],
+          agendaItems: state.agendaItems || [],
+          projects: state.projects || [],
+          projectRab: state.projectRab || [],
+          projectExpenses: state.projectExpenses || [],
+          internalMemos: state.internalMemos || [],
+          deletedMemoIds: state.deletedMemoIds || [],
+          employeeLoans: state.employeeLoans || [],
+          deletedLoanIds: state.deletedLoanIds || [],
+          workers: state.workers || [],
+          deletedWorkerIds: state.deletedWorkerIds || [],
+          monthlyTransactions: state.monthlyTransactions || [],
+          deletedMonthlyIds: state.deletedMonthlyIds || [],
+        },
+        companyId: "nmsa",
+        source: "vercel-serverless",
+        timestamp: nowIso,
+      });
     }
 
     // 5. Shared State (workers, attendance, etc.)
@@ -362,7 +435,28 @@ export default async function handler(req: any, res: any) {
         }
         return res.end(JSON.stringify({ success: true, message: "State tersimpan" }));
       }
-      return res.end(JSON.stringify(state));
+      const scopeParam = String(searchParams.get("scope") || "")
+        .toLowerCase()
+        .trim();
+      if (scopeParam === "attendance") {
+        return sendJsonWithEtag(req, res, {
+          workers: state.workers || [],
+          deletedWorkerIds: state.deletedWorkerIds || [],
+          attendanceRecords: state.attendanceRecords || [],
+          weeklyReports: state.weeklyReports || [],
+          pettyCashReports: state.pettyCashReports || [],
+          attendancePin: state.attendancePin || "1234",
+          signatures: state.signatures || {},
+          pettyCashHolders: state.pettyCashHolders || [],
+          attendanceLogs: state.attendanceLogs || [],
+          waMethod: state.waMethod,
+          autoReminderHour: state.autoReminderHour,
+          lastCronPing: state.lastCronPing,
+          lastCronStatus: state.lastCronStatus,
+          lastCronSentDate: state.lastCronSentDate,
+        });
+      }
+      return sendJsonWithEtag(req, res, state);
     }
 
     // 6. Sync Submissions (batch, single item, tombstones, and DELETE /:id)

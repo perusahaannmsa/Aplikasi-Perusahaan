@@ -2337,6 +2337,36 @@ export function AbsensiHarianNmsa({
 
 
   // --- Server Synchronization Logic ---
+  const lastSharedStateSyncHashRef = useRef<string>("");
+  const isHydratingSharedStateRef = useRef<boolean>(false);
+
+  const buildSharedStatePayload = (
+    workersList = workers,
+    recordsList = attendanceRecords,
+    weeklyRepList = weeklyReports,
+    pettyRepList = pettyCashReports,
+    pinVal = attendancePin,
+    signaturesList = signatures,
+    holdersList = pettyCashHolders,
+    logsList = attendanceLogs,
+    methodVal = waMethod,
+    hourVal = autoReminderHour,
+    authoritativeDates: string[] = weekDates
+  ) => ({
+    workers: workersList,
+    deletedWorkerIds: getDeletedWorkerIds(),
+    attendanceRecords: recordsList,
+    authoritativeDates,
+    weeklyReports: weeklyRepList,
+    pettyCashReports: pettyRepList,
+    attendancePin: pinVal,
+    signatures: signaturesList,
+    pettyCashHolders: holdersList,
+    attendanceLogs: logsList,
+    waMethod: methodVal,
+    autoReminderHour: hourVal,
+  });
+
   // Helper to sync state to server
   const syncStateToServer = async (
     workersList = workers,
@@ -2352,28 +2382,34 @@ export function AbsensiHarianNmsa({
     authoritativeDates: string[] = weekDates
   ) => {
     try {
+      const payload = buildSharedStatePayload(
+        workersList,
+        recordsList,
+        weeklyRepList,
+        pettyRepList,
+        pinVal,
+        signaturesList,
+        holdersList,
+        logsList,
+        methodVal,
+        hourVal,
+        authoritativeDates
+      );
+      const payloadStr = JSON.stringify(payload);
+      if (payloadStr === lastSharedStateSyncHashRef.current) {
+        return;
+      }
+
       setServerSyncing(true);
       const res = await apiFetch("/api/shared-state", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({
-          workers: workersList,
-          deletedWorkerIds: getDeletedWorkerIds(),
-          attendanceRecords: recordsList,
-          authoritativeDates,
-          weeklyReports: weeklyRepList,
-          pettyCashReports: pettyRepList,
-          attendancePin: pinVal,
-          signatures: signaturesList,
-          pettyCashHolders: holdersList,
-          attendanceLogs: logsList,
-          waMethod: methodVal,
-          autoReminderHour: hourVal,
-        }),
+        body: payloadStr,
       });
       if (res.ok) {
+        lastSharedStateSyncHashRef.current = payloadStr;
         setLastSynced(new Date().toLocaleTimeString("id-ID"));
       }
     } catch (err) {
@@ -2411,14 +2447,16 @@ export function AbsensiHarianNmsa({
     setShowLateReminderConfirm(false);
   };
 
-  // Reusable function to load shared state from server
+  // Reusable function to load shared state from server (attendance scope only, excludes 2 MB submissions)
   const fetchSharedState = async (quiet = false) => {
     try {
       if (!quiet) setServerSyncing(true);
-      const res = await apiFetch("/api/shared-state");
+      const res = await apiFetch("/api/shared-state?scope=attendance");
       if (res.ok) {
         const data = await res.json();
         if (data) {
+          isHydratingSharedStateRef.current = true;
+          setTimeout(() => { isHydratingSharedStateRef.current = false; }, 1500);
           let resolvedWorkers: Worker[] = workers;
           const deletedIds = Array.isArray(data.deletedWorkerIds)
             ? saveDeletedWorkerIds([...getDeletedWorkerIds(), ...data.deletedWorkerIds])
@@ -2741,7 +2779,7 @@ export function AbsensiHarianNmsa({
     };
   }, []);
 
-  // 1c. Periodic unobtrusive background sync (45s) - fallback if network reconnects
+  // 1c. Periodic unobtrusive fallback sync (5 minutes — Firestore onSnapshot already provides realtime updates)
   useEffect(() => {
     if (!initialFetchDone) return;
     const interval = setInterval(() => {
@@ -2751,16 +2789,16 @@ export function AbsensiHarianNmsa({
         }
         fetchSharedState(true);
       }
-    }, 45000);
+    }, 300000);
 
     return () => {
       clearInterval(interval);
     };
   }, [initialFetchDone]);
 
-  // 2. Debounced auto-save to server when states change (only after initial load)
+  // 2. Debounced auto-save to server when states change (only after initial load, skips hydration echoes)
   useEffect(() => {
-    if (!initialFetchDone) return;
+    if (!initialFetchDone || isHydratingSharedStateRef.current) return;
     const timer = setTimeout(() => {
       syncStateToServer(
         workers, 
