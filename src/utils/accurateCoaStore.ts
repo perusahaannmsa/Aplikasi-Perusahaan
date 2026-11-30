@@ -3,9 +3,10 @@ import { AccurateAccount, RabCategory } from '../types';
 import { DEFAULT_ACCURATE_ACCOUNTS } from '../data/accurateCoaData';
 
 export const COA_STORAGE_KEY = 'accurate_coa_master_v1';
+export const COA_CUSTOMIZED_KEY = 'accurate_coa_customized_v1';
 export const COA_UPDATE_EVENT = 'accurate_coa_updated';
 
-// Project cost accounts to ensure standard RAB compatibility
+// Project cost accounts to ensure standard RAB compatibility on fresh init/reset
 export const STANDARD_PROJECT_RAB_ACCOUNTS: AccurateAccount[] = [
   { code: '5-1100', name: 'Beban Material & Bahan Proyek', category: 'Beban Pokok Penjualan', keywords: ['material', 'semen', 'besi', 'pasir', 'batu', 'kayu', 'cat'] },
   { code: '5-1200', name: 'Beban Upah & Tenaga Kerja Langsung', category: 'Beban Pokok Penjualan', keywords: ['upah', 'mandor', 'tukang', 'gaji lapangan', 'harian'] },
@@ -44,22 +45,25 @@ export function getUnifiedInitialAccounts(): AccurateAccount[] {
 export function getStoredCoaAccounts(): AccurateAccount[] {
   try {
     const stored = localStorage.getItem(COA_STORAGE_KEY);
-    if (stored) {
+    if (stored !== null) {
       const parsed = JSON.parse(stored);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        // Ensure standard project RAB accounts exist in the list
-        const codeSet = new Set(parsed.map((a: any) => a.code));
-        let hasChanges = false;
-        STANDARD_PROJECT_RAB_ACCOUNTS.forEach(projAcc => {
-          if (!codeSet.has(projAcc.code)) {
-            parsed.push(projAcc);
-            hasChanges = true;
+      if (Array.isArray(parsed)) {
+        const isCustomized = localStorage.getItem(COA_CUSTOMIZED_KEY) === 'true';
+        if (parsed.length > 0 && !isCustomized) {
+          // Only inject standard RAB accounts on uncustomized initial installs
+          const codeSet = new Set(parsed.map((a: any) => a.code));
+          let hasChanges = false;
+          STANDARD_PROJECT_RAB_ACCOUNTS.forEach(projAcc => {
+            if (!codeSet.has(projAcc.code)) {
+              parsed.push(projAcc);
+              hasChanges = true;
+            }
+          });
+          if (hasChanges) {
+            try {
+              localStorage.setItem(COA_STORAGE_KEY, JSON.stringify(parsed));
+            } catch (e) {}
           }
-        });
-        if (hasChanges) {
-          try {
-            localStorage.setItem(COA_STORAGE_KEY, JSON.stringify(parsed));
-          } catch (e) {}
         }
         return parsed;
       }
@@ -76,17 +80,43 @@ export function getStoredCoaAccounts(): AccurateAccount[] {
 }
 
 /**
- * Save COA accounts to localStorage and dispatch event across the application
+ * Save COA accounts to localStorage, dispatch live event, and sync to server unified-storage
  */
-export function saveCoaAccounts(accounts: AccurateAccount[]): void {
+export function saveCoaAccounts(accounts: AccurateAccount[], syncToServer = true): void {
   try {
     localStorage.setItem(COA_STORAGE_KEY, JSON.stringify(accounts));
+    localStorage.setItem(COA_CUSTOMIZED_KEY, 'true');
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent(COA_UPDATE_EVENT, { detail: { accounts } }));
+    }
+    if (syncToServer && typeof window !== 'undefined' && typeof fetch === 'function') {
+      fetch('/api/unified-storage', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accurateAccounts: accounts }),
+      }).catch(() => {});
     }
   } catch (e) {
     console.error('Error saving COA to storage:', e);
   }
+}
+
+/**
+ * Hydrate COA accounts received from server when local list hasn't been customized yet or server list is present
+ */
+export function hydrateCoaAccountsFromServer(serverAccounts: AccurateAccount[]): void {
+  if (!Array.isArray(serverAccounts) || serverAccounts.length === 0) return;
+  try {
+    const isCustomizedLocal = localStorage.getItem(COA_CUSTOMIZED_KEY) === 'true';
+    const currentRaw = localStorage.getItem(COA_STORAGE_KEY);
+    if (!currentRaw || !isCustomizedLocal) {
+      localStorage.setItem(COA_STORAGE_KEY, JSON.stringify(serverAccounts));
+      localStorage.setItem(COA_CUSTOMIZED_KEY, 'true');
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(COA_UPDATE_EVENT, { detail: { accounts: serverAccounts } }));
+      }
+    }
+  } catch (e) {}
 }
 
 /**
@@ -121,6 +151,26 @@ export function deleteCoaAccount(code: string): AccurateAccount[] {
   const updated = current.filter(a => a.code !== code);
   saveCoaAccounts(updated);
   return updated;
+}
+
+/**
+ * Delete all accounts matching any of the given leading code prefixes (e.g. ['1','2','3','4','5'] or ['2104'])
+ */
+export function deleteCoaAccountsByPrefixes(prefixes: string[]): { updated: AccurateAccount[]; removedCount: number } {
+  const cleanPrefixes = Array.from(
+    new Set(prefixes.map(p => String(p || '').trim().toLowerCase()).filter(Boolean))
+  );
+  const current = getStoredCoaAccounts();
+  if (cleanPrefixes.length === 0) {
+    return { updated: current, removedCount: 0 };
+  }
+  const updated = current.filter(acc => {
+    const codeLow = String(acc.code || '').trim().toLowerCase();
+    return !cleanPrefixes.some(prefix => codeLow.startsWith(prefix));
+  });
+  const removedCount = current.length - updated.length;
+  saveCoaAccounts(updated);
+  return { updated, removedCount };
 }
 
 /**
@@ -216,6 +266,12 @@ export function useAccurateCoa() {
     return updated;
   }, []);
 
+  const removeByPrefixes = useCallback((prefixes: string[]) => {
+    const result = deleteCoaAccountsByPrefixes(prefixes);
+    setAccounts(result.updated);
+    return result;
+  }, []);
+
   const reset = useCallback(() => {
     const updated = resetCoaAccounts();
     setAccounts(updated);
@@ -228,6 +284,7 @@ export function useAccurateCoa() {
     addAccount: add,
     updateAccount: update,
     deleteAccount: remove,
+    deleteAccountsByPrefixes: removeByPrefixes,
     resetAccounts: reset,
     refresh
   };

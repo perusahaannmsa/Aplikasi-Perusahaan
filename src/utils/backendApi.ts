@@ -26,6 +26,11 @@ export function isVercelHostname(): boolean {
   return window.location.hostname.toLowerCase().endsWith('.vercel.app');
 }
 
+export function isRenderHostname(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.location.hostname.toLowerCase().endsWith('.onrender.com');
+}
+
 export function validateBackendUrlInput(raw: string): {
   valid: boolean;
   normalized: string;
@@ -64,6 +69,10 @@ export function validateBackendUrlInput(raw: string): {
 
 export function getBackendBaseUrl(): string {
   if (typeof window === 'undefined') return '';
+  // When running directly on Render (*.onrender.com), always use same-origin Express backend
+  if (isRenderHostname()) {
+    return '';
+  }
   const saved = localStorage.getItem(STORAGE_KEY);
   if (saved && saved.trim()) {
     const clean = sanitizeBackendUrl(saved);

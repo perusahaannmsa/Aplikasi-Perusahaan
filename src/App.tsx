@@ -63,6 +63,7 @@ import {
   resolveCompanySignerBundle,
   normalizeSignerCompanyId,
 } from './utils/companySigners';
+import { hydrateCoaAccountsFromServer } from './utils/accurateCoaStore';
 import { 
   isFirebaseConfigured, 
   saveSubmissionToFirestore, 
@@ -780,6 +781,9 @@ export default function App() {
                 raw.internalMemos.forEach((m: any) => { if (m?.id) memoMap.set(m.id, m); });
                 localStorage.setItem('nmsa_internal_memos_v1', JSON.stringify(Array.from(memoMap.values())));
               } catch (_) {}
+            }
+            if (raw.accurateAccounts && Array.isArray(raw.accurateAccounts) && raw.accurateAccounts.length > 0) {
+              hydrateCoaAccountsFromServer(raw.accurateAccounts);
             }
 
             // Hydrate submission tombstones & server backup submissions (supports both Express raw/menu1_vouchers & Vercel top-level submissions)

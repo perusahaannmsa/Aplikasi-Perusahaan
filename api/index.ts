@@ -308,6 +308,8 @@ export default async function handler(req: any, res: any) {
             const delSet = new Set((state.deletedMonthlyIds || []).map(String));
             state.monthlyTransactions = body.monthlyTransactions.filter((m: any) => m && m.id && !delSet.has(String(m.id)));
           }
+          if (Array.isArray(body.accurateAccounts)) state.accurateAccounts = body.accurateAccounts;
+          if (Array.isArray(body.accurateMappedReports)) state.accurateMappedReports = body.accurateMappedReports;
         }
         saveState(state);
         return res.end(
@@ -381,6 +383,8 @@ export default async function handler(req: any, res: any) {
             deletedWorkerIds: state.deletedWorkerIds || [],
             monthlyTransactions: state.monthlyTransactions || [],
             deletedMonthlyIds: state.deletedMonthlyIds || [],
+            accurateAccounts: state.accurateAccounts || [],
+            accurateMappedReports: state.accurateMappedReports || [],
           };
         }
         return sendJsonWithEtag(req, res, scopedPayload);
@@ -417,6 +421,8 @@ export default async function handler(req: any, res: any) {
           deletedWorkerIds: state.deletedWorkerIds || [],
           monthlyTransactions: state.monthlyTransactions || [],
           deletedMonthlyIds: state.deletedMonthlyIds || [],
+          accurateAccounts: state.accurateAccounts || [],
+          accurateMappedReports: state.accurateMappedReports || [],
         },
         companyId: "nmsa",
         source: "vercel-serverless",
@@ -793,6 +799,62 @@ export default async function handler(req: any, res: any) {
 
       res.statusCode = 404;
       return res.end(JSON.stringify({ error: "Dokumen Google Drive tidak dapat diunduh tanpa otentikasi." }));
+    }
+
+    // 12B. Image Proxy Endpoint (CORS fallback for external logos with CDN caching)
+    if (cleanPath === "image-proxy") {
+      const urlObj = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+      const rawUrl = String(urlObj.searchParams.get("url") || "").trim();
+      if (!rawUrl) {
+        res.statusCode = 400;
+        return res.end(JSON.stringify({ error: "Missing url parameter" }));
+      }
+      let parsed: URL;
+      try {
+        parsed = new URL(rawUrl);
+      } catch {
+        res.statusCode = 400;
+        return res.end(JSON.stringify({ error: "Invalid URL" }));
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        res.statusCode = 400;
+        return res.end(JSON.stringify({ error: "Unsupported URL protocol" }));
+      }
+      const hostname = parsed.hostname.toLowerCase();
+      const isPrivateOrLocal =
+        hostname === "localhost" ||
+        hostname === "0.0.0.0" ||
+        hostname === "::1" ||
+        hostname.endsWith(".local") ||
+        hostname.endsWith(".internal") ||
+        /^127\./.test(hostname) ||
+        /^10\./.test(hostname) ||
+        /^192\.168\./.test(hostname) ||
+        /^169\.254\./.test(hostname) ||
+        /^172\.(1[6-9]|2\d|3[0-1])\./.test(hostname) ||
+        /^fc00:/i.test(hostname) ||
+        /^fe80:/i.test(hostname);
+      if (isPrivateOrLocal) {
+        res.statusCode = 403;
+        return res.end(JSON.stringify({ error: "Blocked internal or private host" }));
+      }
+      try {
+        const imgRes = await fetch(parsed.toString(), {
+          headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" },
+        });
+        if (!imgRes.ok) {
+          res.statusCode = imgRes.status;
+          return res.end(JSON.stringify({ error: `Failed to fetch image (${imgRes.status})` }));
+        }
+        const ct = imgRes.headers.get("content-type") || "image/png";
+        const ab = await imgRes.arrayBuffer();
+        res.setHeader("Content-Type", ct);
+        res.setHeader("Cache-Control", "public, max-age=86400, s-maxage=86400");
+        return res.end(Buffer.from(ab));
+      } catch (imgErr: any) {
+        res.statusCode = 502;
+        return res.end(JSON.stringify({ error: imgErr?.message || "Image proxy failed" }));
+      }
     }
 
     // 13. Parse Petty Cash Endpoint (Compatible with Vercel Serverless & Node)

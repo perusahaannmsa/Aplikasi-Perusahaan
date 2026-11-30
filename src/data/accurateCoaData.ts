@@ -208,11 +208,14 @@ export function autoMapTransactionToAccurate(description: string, accounts: Accu
     }
   }
 
-  // Fallback to 600099 Beban Operasional Lain-lain or 6000
-  const defaultAcc = accounts.find(a => a.code === '600099' || a.code === '6000') || accounts.find(a => a.category.includes('Beban')) || accounts[0];
+  // Fallback to 600099 Beban Operasional Lain-lain or 6000 or first expense account
+  const defaultAcc =
+    (accounts || []).find(a => a.code === '600099' || a.code === '6000') ||
+    (accounts || []).find(a => (a.category || '').includes('Beban')) ||
+    (accounts || [])[0];
   return {
-    code: defaultAcc.code,
-    name: defaultAcc.name,
+    code: defaultAcc?.code || '600099',
+    name: defaultAcc?.name || 'Beban Operasional Lainnya',
     confidence: 'medium'
   };
 }
