@@ -1345,7 +1345,7 @@ export default function App() {
   });
 
   const [previousView, setPreviousView] = useState<AppViewMode>('list');
-  const [bulananInitialTab, setBulananInitialTab] = useState<'recurring' | 'bupot_djp' | 'agenda'>('recurring');
+  const [bulananInitialTab, setBulananInitialTab] = useState<'all' | 'recurring' | 'bupot_djp' | 'agenda'>('all');
 
   const [memoSubmissionTarget, setMemoSubmissionTarget] = useState<Submission | null>(null);
   const [targetAccurateSubmission, setTargetAccurateSubmission] = useState<Submission | null>(null);
@@ -1816,25 +1816,47 @@ export default function App() {
     return submissions.filter(sub => isPettyCashSubmission(sub)).length;
   }, [submissions]);
 
-  const agendaDueCount = useMemo(() => {
-    const today = new Date().toISOString().split('T')[0];
-    return agendaItems.filter(item => item.status === 'pending' && item.dueDate <= today).length;
-  }, [agendaItems]);
-
   const pendingMonthlySummary = useMemo(
     () => getPendingMonthlySummary(monthlyTransactions, submissions, userProfile?.companyId),
     [monthlyTransactions, submissions, userProfile?.companyId]
   );
 
-  const pendingBupotDjpCount = useMemo(() => {
+  const pendingBupotInvoices = useMemo(() => {
     const cleanComp = (userProfile?.companyId || '').toLowerCase().trim();
     return submissions.filter((s) => {
       if (!isExplicitBuktiPotongInvoice(s)) return false;
       if (s.djpReported) return false;
       if (cleanComp && s.companyId && s.companyId.toLowerCase().trim() !== cleanComp) return false;
       return true;
-    }).length;
+    });
   }, [submissions, userProfile?.companyId]);
+
+  const pendingBupotDjpCount = pendingBupotInvoices.length;
+
+  const agendaDueCount = useMemo(() => {
+    const today = new Date().toISOString().split('T')[0];
+    const coveredPeriods = new Set<string>();
+    const cleanComp = (userProfile?.companyId || '').toLowerCase().trim();
+    submissions.forEach((s) => {
+      if (!isExplicitBuktiPotongInvoice(s)) return;
+      if (cleanComp && s.companyId && s.companyId.toLowerCase().trim() !== cleanComp) return;
+      if (s.tanggal && /^\d{4}-\d{2}/.test(s.tanggal)) {
+        coveredPeriods.add(s.tanggal.slice(0, 7));
+      }
+    });
+    return agendaItems.filter((item) => {
+      if (item.status !== 'pending' || item.dueDate > today) return false;
+      if (
+        item.category === 'Pajak' &&
+        item.taxPeriod &&
+        coveredPeriods.has(item.taxPeriod) &&
+        (item.id.startsWith('agenda_djp_bupot_') || (item.title || '').toLowerCase().includes('bukti potong djp'))
+      ) {
+        return false;
+      }
+      return true;
+    }).length;
+  }, [agendaItems, submissions, userProfile?.companyId]);
 
   const handleCreateVoucherFromMonthly = (item: MonthlyRecurringTransaction, targetMonth: string) => {
     const todayParts = getJakartaTodayParts();
@@ -4542,11 +4564,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => {
-                      setBulananInitialTab(
-                        pendingBupotDjpCount > 0 && pendingMonthlySummary.pendingCount === 0
-                          ? 'bupot_djp'
-                          : 'recurring'
-                      );
+                      setBulananInitialTab('all');
                       setView(isBulananActive ? 'list' : 'bulanan');
                     }}
                     className={`relative flex items-center gap-1.5 py-1.5 px-3 rounded-xl border transition cursor-pointer shadow-3xs text-xs font-bold font-sans whitespace-nowrap shrink-0 ${
@@ -4618,8 +4636,9 @@ export default function App() {
       agendaItems={agendaItems}
       onToggleComplete={handleToggleAgendaComplete}
       onOpenAgendaView={() => {
-        setBulananInitialTab('agenda');
+        setBulananInitialTab('all');
         setView('bulanan');
+        setTimeout(() => document.getElementById('section-agenda')?.scrollIntoView({ behavior: 'smooth' }), 120);
       }}
       onPostponeOneDay={handlePostponeAgenda}
     />
@@ -4712,8 +4731,9 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  setBulananInitialTab('recurring');
+                  setBulananInitialTab('all');
                   setView('bulanan');
+                  setTimeout(() => document.getElementById('section-recurring')?.scrollIntoView({ behavior: 'smooth' }), 120);
                 }}
                 className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold transition cursor-pointer shrink-0"
               >
@@ -4743,8 +4763,9 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  setBulananInitialTab('bupot_djp');
+                  setBulananInitialTab('all');
                   setView('bulanan');
+                  setTimeout(() => document.getElementById('section-bupot-djp')?.scrollIntoView({ behavior: 'smooth' }), 120);
                 }}
                 className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold transition cursor-pointer shrink-0"
               >
@@ -5156,7 +5177,7 @@ export default function App() {
             onBackToList={() => setView('list')}
             agendaItems={agendaItems}
             onSaveAgendaItems={handleSaveAgendaItems}
-            initialSubTab={view === 'agenda' ? 'agenda' : bulananInitialTab}
+            initialSubTab={view === 'agenda' ? 'all' : bulananInitialTab}
             onSubTabChange={(tab) => setBulananInitialTab(tab)}
           />
         )}
@@ -5172,6 +5193,7 @@ export default function App() {
             onBackToDashboard={() => setView('list')}
             onNavigateView={(target) => {
               if (target === 'memo') setMemoSubmissionTarget(null);
+              if (target === 'bulanan' || target === 'agenda') setBulananInitialTab('all');
               setView(target);
             }}
             onOpenWhatsApp={() => setIsWhatsAppModalOpen(true)}

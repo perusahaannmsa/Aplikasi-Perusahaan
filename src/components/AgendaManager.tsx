@@ -53,6 +53,10 @@ interface AgendaManagerProps {
   onOpenSubmissionForPrint?: (sub: Submission) => void;
   onClose: () => void;
   embedded?: boolean;
+  hideKpiStrip?: boolean;
+  defaultTab?: 'due_or_overdue' | 'all_active' | 'upcoming' | 'completed';
+  coveredBupotPeriods?: string[];
+  externalAddTrigger?: number;
 }
 
 const CATEGORY_COLORS: Record<AgendaCategory, { bg: string; text: string; border: string }> = {
@@ -79,10 +83,16 @@ export function AgendaManager({
   userProfile,
   onOpenSubmissionForPrint,
   onClose,
-  embedded = false
+  embedded = false,
+  hideKpiStrip = false,
+  defaultTab,
+  coveredBupotPeriods = [],
+  externalAddTrigger = 0
 }: AgendaManagerProps) {
   const [viewMode, setViewMode] = useState<'list' | 'calendar'>('list');
-  const [activeTab, setActiveTab] = useState<'due_or_overdue' | 'all_active' | 'upcoming' | 'completed'>('due_or_overdue');
+  const [activeTab, setActiveTab] = useState<'due_or_overdue' | 'all_active' | 'upcoming' | 'completed'>(
+    defaultTab || (embedded ? 'all_active' : 'due_or_overdue')
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [selectedPriority, setSelectedPriority] = useState<string>('all');
@@ -289,15 +299,40 @@ export function AgendaManager({
     onSaveAgendaItems(newList);
   };
 
+  // Deduplicate auto-generated DJP Bupot agenda cards already represented in dedicated DJP Bupot section
+  const visibleAgendaItems = useMemo(() => {
+    if (!coveredBupotPeriods || coveredBupotPeriods.length === 0) return agendaItems;
+    const coveredSet = new Set(coveredBupotPeriods);
+    return agendaItems.filter((item) => {
+      if (
+        item.category === 'Pajak' &&
+        item.taxPeriod &&
+        coveredSet.has(item.taxPeriod) &&
+        (item.id.startsWith('agenda_djp_bupot_') ||
+          (item.title || '').toLowerCase().includes('bukti potong djp'))
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [agendaItems, coveredBupotPeriods]);
+
+  useEffect(() => {
+    if (externalAddTrigger > 0) {
+      handleOpenAddModal();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalAddTrigger]);
+
   // Stats calculation
-  const totalPending = agendaItems.filter(i => i.status === 'pending').length;
-  const overdueItems = agendaItems.filter(i => i.status === 'pending' && i.dueDate < todayStr);
-  const todayItems = agendaItems.filter(i => i.status === 'pending' && i.dueDate === todayStr);
-  const completedCount = agendaItems.filter(i => i.status === 'completed').length;
+  const totalPending = visibleAgendaItems.filter(i => i.status === 'pending').length;
+  const overdueItems = visibleAgendaItems.filter(i => i.status === 'pending' && i.dueDate < todayStr);
+  const todayItems = visibleAgendaItems.filter(i => i.status === 'pending' && i.dueDate === todayStr);
+  const completedCount = visibleAgendaItems.filter(i => i.status === 'completed').length;
 
   // Filtered items
   const filteredItems = useMemo(() => {
-    return agendaItems.filter(item => {
+    return visibleAgendaItems.filter(item => {
       // Tab filter
       if (activeTab === 'due_or_overdue') {
         if (item.status === 'completed') return false;
@@ -347,7 +382,7 @@ export function AgendaManager({
       const priorityWeight = { tinggi: 3, sedang: 2, normal: 1 };
       return (priorityWeight[b.priority] || 1) - (priorityWeight[a.priority] || 1);
     });
-  }, [agendaItems, activeTab, selectedCategory, selectedPriority, searchQuery, todayStr]);
+  }, [visibleAgendaItems, activeTab, selectedCategory, selectedPriority, searchQuery, todayStr]);
 
   // Calendar Helpers
   const year = calendarDate.getFullYear();
@@ -404,13 +439,13 @@ export function AgendaManager({
   // Map of dateStr -> AgendaItem[]
   const dateToItemsMap = useMemo(() => {
     const map = new Map<string, AgendaItem[]>();
-    agendaItems.forEach(item => {
+    visibleAgendaItems.forEach(item => {
       const list = map.get(item.dueDate) || [];
       list.push(item);
       map.set(item.dueDate, list);
     });
     return map;
-  }, [agendaItems]);
+  }, [visibleAgendaItems]);
 
   const selectedDateItems = selectedDateFilter ? (dateToItemsMap.get(selectedDateFilter) || []) : [];
 
@@ -462,83 +497,166 @@ export function AgendaManager({
       </div>
 
       {/* Top Banner / Breadcrumb & Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-stone-200 shadow-xs print:hidden">
-        <div className="flex items-center gap-3.5 min-w-0">
-          <div className="p-3 bg-amber-500 text-white rounded-2xl shadow-xs shrink-0">
-            <CalendarDays size={24} />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-mono text-xs uppercase tracking-wider text-amber-700 font-bold bg-amber-100 px-2 py-0.5 rounded shrink-0">
-                Manajemen Jadwal &amp; Tugas
-              </span>
-              <span className="text-xs text-stone-400 font-mono">Real-time Reminder</span>
+      {embedded ? (
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-white p-4 sm:p-5 rounded-2xl border border-stone-200 shadow-3xs print:hidden">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="p-2.5 bg-amber-500 text-stone-950 rounded-xl shadow-3xs shrink-0">
+              <CalendarDays size={18} />
             </div>
-            <h1 className="text-xl sm:text-2xl font-black text-stone-900 tracking-tight mt-0.5 truncate">
-              Pengingat Kegiatan &amp; Agenda Kerja
-            </h1>
-            <p className="text-xs text-stone-500 mt-0.5 line-clamp-2 sm:line-clamp-none">
-              Pengingat otomatis untuk tenggat waktu pajak, rekonsiliasi kas, slip gaji, dan SPPD operasional.
-            </p>
-          </div>
-        </div>
-
-        {/* Action Buttons */}
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <LiveClock variant="compact" className="hidden lg:inline-flex" />
-
-          {/* View Toggle */}
-          <div className="flex items-center bg-stone-100 p-1 rounded-xl border border-stone-200 text-xs font-bold">
-            <button
-              onClick={() => setViewMode('list')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition cursor-pointer ${
-                viewMode === 'list' ? 'bg-white text-stone-900 shadow-2xs font-extrabold' : 'text-stone-600 hover:text-stone-900'
-              }`}
-            >
-              <ListTodo size={14} className="text-amber-600" />
-              <span>Daftar Tugas</span>
-            </button>
-            <button
-              onClick={() => setViewMode('calendar')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition cursor-pointer ${
-                viewMode === 'calendar' ? 'bg-white text-stone-900 shadow-2xs font-extrabold' : 'text-stone-600 hover:text-stone-900'
-              }`}
-            >
-              <CalendarIcon size={14} className="text-amber-600" />
-              <span>Kalender</span>
-            </button>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-base sm:text-lg font-black text-stone-900 tracking-tight">
+                  Agenda Kerja &amp; Pengingat Tugas
+                </h3>
+                <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-mono font-bold">
+                  {totalPending} Aktif
+                </span>
+                {overdueItems.length + todayItems.length > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-mono font-bold">
+                    {overdueItems.length + todayItems.length} Jatuh Tempo
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-stone-500">
+                Pengingat kegiatan kerja, jatuh tempo invoice vendor, rekonsiliasi kas, dan catatan tugas tim.
+              </p>
+            </div>
           </div>
 
-          <button
-            onClick={() => setShowSoundSettingsModal(true)}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-xs font-bold transition cursor-pointer shadow-3xs"
-            title="Pengaturan Notifikasi Bunyi & Musik Pengingat"
-          >
-            {soundEnabled ? <Volume2 size={14} className="text-amber-600 animate-pulse" /> : <VolumeX size={14} className="text-stone-400" />}
-            <span className="hidden md:inline">Pengaturan Notifikasi &amp; Musik</span>
-            <span className="md:hidden">Musik</span>
-          </button>
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
+            <div className="flex items-center bg-stone-100 p-1 rounded-xl border border-stone-200 text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => setViewMode('list')}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                  viewMode === 'list' ? 'bg-white text-stone-900 shadow-2xs font-extrabold' : 'text-stone-600 hover:text-stone-900'
+                }`}
+              >
+                <ListTodo size={13} className="text-amber-600" />
+                <span>Daftar</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('calendar')}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                  viewMode === 'calendar' ? 'bg-white text-stone-900 shadow-2xs font-extrabold' : 'text-stone-600 hover:text-stone-900'
+                }`}
+              >
+                <CalendarIcon size={13} className="text-amber-600" />
+                <span>Kalender</span>
+              </button>
+            </div>
 
-          <button
-            onClick={() => window.print()}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-stone-50 border border-stone-250 text-stone-700 text-xs font-bold transition cursor-pointer shadow-3xs"
-            title="Cetak Jadwal Agenda Kegiatan"
-          >
-            <Printer size={14} />
-            <span className="hidden sm:inline">Cetak Checklist</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => setShowSoundSettingsModal(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-xs font-bold transition cursor-pointer"
+              title="Pengaturan Notifikasi Bunyi & Musik Pengingat"
+            >
+              {soundEnabled ? <Volume2 size={13} className="text-amber-600" /> : <VolumeX size={13} className="text-stone-400" />}
+              <span className="hidden sm:inline">Musik</span>
+            </button>
 
-          <button
-            onClick={() => handleOpenAddModal()}
-            className="flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-stone-950 text-xs font-black transition cursor-pointer shadow-xs active:scale-95"
-          >
-            <Plus size={16} />
-            <span>Tambah Agenda</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-stone-50 border border-stone-200 text-stone-700 text-xs font-bold transition cursor-pointer"
+              title="Cetak Jadwal Agenda Kegiatan"
+            >
+              <Printer size={13} />
+              <span className="hidden sm:inline">Cetak</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleOpenAddModal()}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-stone-950 text-xs font-black transition cursor-pointer shadow-3xs"
+            >
+              <Plus size={14} />
+              <span>Tambah Agenda</span>
+            </button>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-stone-200 shadow-xs print:hidden">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="p-3 bg-amber-500 text-white rounded-2xl shadow-xs shrink-0">
+              <CalendarDays size={24} />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-mono text-xs uppercase tracking-wider text-amber-700 font-bold bg-amber-100 px-2 py-0.5 rounded shrink-0">
+                  Manajemen Jadwal &amp; Tugas
+                </span>
+                <span className="text-xs text-stone-400 font-mono">Real-time Reminder</span>
+              </div>
+              <h1 className="text-xl sm:text-2xl font-black text-stone-900 tracking-tight mt-0.5 truncate">
+                Pengingat Kegiatan &amp; Agenda Kerja
+              </h1>
+              <p className="text-xs text-stone-500 mt-0.5 line-clamp-2 sm:line-clamp-none">
+                Pengingat otomatis untuk tenggat waktu pajak, rekonsiliasi kas, slip gaji, dan SPPD operasional.
+              </p>
+            </div>
+          </div>
+
+          {/* Action Buttons */}
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <LiveClock variant="compact" className="hidden lg:inline-flex" />
+
+            {/* View Toggle */}
+            <div className="flex items-center bg-stone-100 p-1 rounded-xl border border-stone-200 text-xs font-bold">
+              <button
+                onClick={() => setViewMode('list')}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                  viewMode === 'list' ? 'bg-white text-stone-900 shadow-2xs font-extrabold' : 'text-stone-600 hover:text-stone-900'
+                }`}
+              >
+                <ListTodo size={14} className="text-amber-600" />
+                <span>Daftar Tugas</span>
+              </button>
+              <button
+                onClick={() => setViewMode('calendar')}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                  viewMode === 'calendar' ? 'bg-white text-stone-900 shadow-2xs font-extrabold' : 'text-stone-600 hover:text-stone-900'
+                }`}
+              >
+                <CalendarIcon size={14} className="text-amber-600" />
+                <span>Kalender</span>
+              </button>
+            </div>
+
+            <button
+              onClick={() => setShowSoundSettingsModal(true)}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-xs font-bold transition cursor-pointer shadow-3xs"
+              title="Pengaturan Notifikasi Bunyi & Musik Pengingat"
+            >
+              {soundEnabled ? <Volume2 size={14} className="text-amber-600 animate-pulse" /> : <VolumeX size={14} className="text-stone-400" />}
+              <span className="hidden md:inline">Pengaturan Notifikasi &amp; Musik</span>
+              <span className="md:hidden">Musik</span>
+            </button>
+
+            <button
+              onClick={() => window.print()}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-stone-50 border border-stone-250 text-stone-700 text-xs font-bold transition cursor-pointer shadow-3xs"
+              title="Cetak Jadwal Agenda Kegiatan"
+            >
+              <Printer size={14} />
+              <span className="hidden sm:inline">Cetak Checklist</span>
+            </button>
+
+            <button
+              onClick={() => handleOpenAddModal()}
+              className="flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-stone-950 text-xs font-black transition cursor-pointer shadow-xs active:scale-95"
+            >
+              <Plus size={16} />
+              <span>Tambah Agenda</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* KPI / Status Summary Cards */}
+      {!hideKpiStrip && (
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5 print:hidden">
         <div 
           onClick={() => { setActiveTab('due_or_overdue'); setViewMode('list'); }}
@@ -631,6 +749,7 @@ export function AgendaManager({
           </div>
         </div>
       </div>
+      )}
 
       {/* VIEW MODE 1: LIST / KANBAN VIEW */}
       {viewMode === 'list' && (

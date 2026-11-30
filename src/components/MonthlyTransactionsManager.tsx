@@ -62,8 +62,8 @@ interface MonthlyTransactionsManagerProps {
   onBackToList: () => void;
   agendaItems?: AgendaItem[];
   onSaveAgendaItems?: (items: AgendaItem[]) => void;
-  initialSubTab?: 'recurring' | 'bupot_djp' | 'agenda';
-  onSubTabChange?: (tab: 'recurring' | 'bupot_djp' | 'agenda') => void;
+  initialSubTab?: 'all' | 'recurring' | 'bupot_djp' | 'agenda';
+  onSubTabChange?: (tab: 'all' | 'recurring' | 'bupot_djp' | 'agenda') => void;
 }
 
 const DEFAULT_CATEGORIES = [
@@ -114,16 +114,17 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
   onBackToList,
   agendaItems = [],
   onSaveAgendaItems,
-  initialSubTab = 'recurring',
+  initialSubTab = 'all',
   onSubTabChange,
 }) => {
   const today = useMemo(() => getJakartaTodayParts(), []);
-  const [activeSubTab, setActiveSubTab] = useState<'recurring' | 'bupot_djp' | 'agenda'>(initialSubTab);
+  const [activeSubTab, setActiveSubTab] = useState<'all' | 'recurring' | 'bupot_djp' | 'agenda'>(initialSubTab || 'all');
   const [selectedMonth, setSelectedMonth] = useState<string>(today.monthKey);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'executed' | 'overdue' | 'paused'>('all');
+  const [agendaAddTrigger, setAgendaAddTrigger] = useState(0);
 
-  // States for DJP Bukti Potong (< Tgl 5) sub-tab
+  // States for DJP Bukti Potong (< Tgl 5)
   const [bupotSearchQuery, setBupotSearchQuery] = useState('');
   const [bupotStatusFilter, setBupotStatusFilter] = useState<'all' | 'pending' | 'reported'>('all');
   const [bupotPeriodFilter, setBupotPeriodFilter] = useState<string>('ALL');
@@ -133,18 +134,24 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
   const [savingBupotId, setSavingBupotId] = useState<string | null>(null);
 
   useEffect(() => {
-    setActiveSubTab(initialSubTab);
+    setActiveSubTab(initialSubTab || 'all');
   }, [initialSubTab]);
 
-  const handleSwitchSubTab = (tab: 'recurring' | 'bupot_djp' | 'agenda') => {
+  const handleSwitchSubTab = (tab: 'all' | 'recurring' | 'bupot_djp' | 'agenda') => {
     setActiveSubTab(tab);
     onSubTabChange?.(tab);
   };
 
-  const agendaDueCount = useMemo(
-    () => (agendaItems || []).filter((it) => it.status === 'pending' && it.dueDate <= today.dateStr).length,
-    [agendaItems, today.dateStr]
-  );
+  const scrollToSection = (sectionId: string, fallbackTab: 'recurring' | 'bupot_djp' | 'agenda') => {
+    if (activeSubTab !== 'all') {
+      handleSwitchSubTab(fallbackTab);
+      return;
+    }
+    const el = document.getElementById(sectionId);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
 
   // Add / Edit Modal State
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -219,6 +226,31 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
     explicitDjpInvoices.forEach((x) => periods.add(x.taxDue.taxPeriod));
     return Array.from(periods).sort().reverse();
   }, [explicitDjpInvoices]);
+
+  const effectiveAgendaItems = useMemo(() => {
+    const coveredSet = new Set(bupotAvailablePeriods);
+    return (agendaItems || []).filter((item) => {
+      if (
+        coveredSet.size > 0 &&
+        item.category === 'Pajak' &&
+        item.taxPeriod &&
+        coveredSet.has(item.taxPeriod) &&
+        (item.id.startsWith('agenda_djp_bupot_') ||
+          (item.title || '').toLowerCase().includes('bukti potong djp'))
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [agendaItems, bupotAvailablePeriods]);
+
+  const agendaStats = useMemo(() => {
+    const activeCount = effectiveAgendaItems.filter((it) => it.status === 'pending').length;
+    const overdueCount = effectiveAgendaItems.filter((it) => it.status === 'pending' && it.dueDate < today.dateStr).length;
+    const dueOrOverdueCount = effectiveAgendaItems.filter((it) => it.status === 'pending' && it.dueDate <= today.dateStr).length;
+    const completedCount = effectiveAgendaItems.filter((it) => it.status === 'completed').length;
+    return { activeCount, overdueCount, dueOrOverdueCount, completedCount };
+  }, [effectiveAgendaItems, today.dateStr]);
 
   const filteredDjpInvoices = useMemo(() => {
     const q = bupotSearchQuery.trim().toLowerCase();
@@ -635,11 +667,17 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
     }
   };
 
+  const totalActionNeeded = stats.pendingCount + bupotStats.pending + agendaStats.dueOrOverdueCount;
+  const totalOverdueCombined = stats.overdueCount + bupotStats.overdue + agendaStats.overdueCount;
+  const showRecurring = activeSubTab === 'all' || activeSubTab === 'recurring';
+  const showBupotDjp = activeSubTab === 'all' || activeSubTab === 'bupot_djp';
+  const showAgenda = (activeSubTab === 'all' || activeSubTab === 'agenda') && Boolean(onSaveAgendaItems);
+
   return (
     <div className="space-y-6 font-sans">
-      {/* Header Bar */}
+      {/* Unified Header Bar */}
       <div className="bg-white rounded-2xl border border-stone-200 p-5 sm:p-6 shadow-3xs space-y-4 print:hidden">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -652,89 +690,112 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
               </button>
               <span className="inline-flex items-center gap-1 text-[11px] font-mono font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-xl">
                 <Repeat size={12} />
-                Siklus Otomatis Bulanan · Batas Sebelum Tgl 15
+                Pusat Pantau Terpadu · Bulanan, Pajak DJP &amp; Agenda
               </span>
             </div>
             <h2 className="text-xl sm:text-2xl font-black text-stone-900 tracking-tight font-display">
-              Jadwal Bulanan &amp; Pengingat Agenda
+              Jadwal Bulanan, Pajak DJP &amp; Pengingat Agenda
             </h2>
-            <p className="text-xs sm:text-sm text-stone-500 max-w-2xl">
-              {activeSubTab === 'recurring' ? (
-                <>
-                  Memantau kewajiban rutin setiap 1 bulan sekali secara berkelanjutan. Sistem mendeteksi otomatis bukti bayar &amp; pelunasan dari{' '}
-                  <strong className="text-stone-800">Voucher HO</strong> sebelum tanggal 15.
-                </>
-              ) : activeSubTab === 'bupot_djp' ? (
-                <>
-                  Pengingat <strong className="text-rose-700">Wajib Buat &amp; Lapor Bukti Potong DJP</strong> untuk transaksi berjenis Invoice yang Anda tandai mulai sekarang ke depan. Batas pelaporan: <strong className="text-stone-900">sebelum tanggal 5 bulan berikutnya</strong>.
-                </>
-              ) : (
-                <>
-                  Pengingat kegiatan kerja, jatuh tempo invoice vendor, rekonsiliasi kas, dan tenggat waktu pajak dalam satu tampilan bulanan.
-                </>
-              )}
+            <p className="text-xs sm:text-sm text-stone-500 max-w-3xl">
+              Seluruh kewajiban transaksi rutin (<strong className="text-stone-800">&lt; Tgl 15</strong>), wajib buat &amp; lapor Bukti Potong DJP (<strong className="text-rose-700">&lt; Tgl 5 bulan berikutnya</strong>), dan agenda kerja terpantau langsung dalam satu layar.
             </p>
           </div>
 
-          {activeSubTab === 'recurring' && (
-            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-              {/* Month Switcher */}
-              <div className="inline-flex items-center bg-stone-100 border border-stone-200 rounded-xl p-1 gap-1">
-                <button
-                  type="button"
-                  onClick={() => setSelectedMonth(shiftMonthKey(selectedMonth, -1))}
-                  className="p-1.5 rounded-lg hover:bg-white text-stone-700 transition cursor-pointer"
-                  title="Bulan Sebelumnya"
-                >
-                  <ChevronLeft size={16} />
-                </button>
-                <div className="px-2.5 text-xs font-bold text-stone-900 min-w-[130px] text-center">
-                  {formatMonthKeyIndonesian(selectedMonth)}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedMonth(shiftMonthKey(selectedMonth, 1))}
-                  className="p-1.5 rounded-lg hover:bg-white text-stone-700 transition cursor-pointer"
-                  title="Bulan Berikutnya"
-                >
-                  <ChevronRight size={16} />
-                </button>
-              </div>
-
-              {selectedMonth !== today.monthKey && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedMonth(today.monthKey)}
-                  className="px-3 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 border border-stone-200 text-xs font-bold text-stone-800 transition cursor-pointer"
-                >
-                  Bulan Ini
-                </button>
-              )}
-
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {/* Month Switcher */}
+            <div className="inline-flex items-center bg-stone-100 border border-stone-200 rounded-xl p-1 gap-1">
               <button
                 type="button"
-                onClick={() => openAddModal()}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-stone-950 font-black text-xs shadow-3xs transition cursor-pointer"
+                onClick={() => setSelectedMonth(shiftMonthKey(selectedMonth, -1))}
+                className="p-1.5 rounded-lg hover:bg-white text-stone-700 transition cursor-pointer"
+                title="Bulan Sebelumnya"
               >
-                <Plus size={15} />
-                <span>Tambah Transaksi Bulanan</span>
+                <ChevronLeft size={16} />
+              </button>
+              <div className="px-2.5 text-xs font-bold text-stone-900 min-w-[126px] text-center">
+                {formatMonthKeyIndonesian(selectedMonth)}
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedMonth(shiftMonthKey(selectedMonth, 1))}
+                className="p-1.5 rounded-lg hover:bg-white text-stone-700 transition cursor-pointer"
+                title="Bulan Berikutnya"
+              >
+                <ChevronRight size={16} />
               </button>
             </div>
-          )}
+
+            {selectedMonth !== today.monthKey && (
+              <button
+                type="button"
+                onClick={() => setSelectedMonth(today.monthKey)}
+                className="px-3 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 border border-stone-200 text-xs font-bold text-stone-800 transition cursor-pointer"
+              >
+                Bulan Ini
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => openAddModal()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-stone-950 font-black text-xs shadow-3xs transition cursor-pointer"
+            >
+              <Plus size={15} />
+              <span>Tambah Bulanan</span>
+            </button>
+
+            {onSaveAgendaItems && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (activeSubTab !== 'all' && activeSubTab !== 'agenda') {
+                    handleSwitchSubTab('all');
+                  }
+                  setTimeout(() => setAgendaAddTrigger((c) => c + 1), 0);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white font-black text-xs shadow-3xs transition cursor-pointer"
+              >
+                <Plus size={15} />
+                <span>Tambah Agenda</span>
+              </button>
+            )}
+          </div>
         </div>
 
-        {/* Unified Sub-Tab Bar: Transaksi Bulanan + Wajib Bukti Potong DJP + Agenda & Pengingat */}
+        {/* Unified View Filter Chips */}
         <div className="pt-3 border-t border-stone-100 flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => handleSwitchSubTab('recurring')}
+            onClick={() => handleSwitchSubTab('all')}
             className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-black transition cursor-pointer border ${
-              activeSubTab === 'recurring'
-                ? 'bg-amber-500 text-stone-950 border-amber-600 shadow-3xs'
+              activeSubTab === 'all'
+                ? 'bg-stone-900 text-white border-stone-900 shadow-3xs'
                 : 'bg-stone-50 hover:bg-stone-100 text-stone-700 border-stone-200'
             }`}
           >
-            <CalendarClock size={15} />
+            <Sparkles size={14} className={activeSubTab === 'all' ? 'text-amber-400' : 'text-amber-600'} />
+            <span>Semua Terpantau</span>
+            {totalActionNeeded > 0 && (
+              <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold tabular-nums ${
+                activeSubTab === 'all'
+                  ? 'bg-amber-400 text-stone-950'
+                  : 'bg-rose-600 text-white'
+              }`}>
+                {totalActionNeeded}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSwitchSubTab('recurring')}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer border ${
+              activeSubTab === 'recurring'
+                ? 'bg-amber-500 text-stone-950 border-amber-600 shadow-3xs font-black'
+                : 'bg-stone-50 hover:bg-stone-100 text-stone-700 border-stone-200'
+            }`}
+          >
+            <CalendarClock size={14} />
             <span>Transaksi Bulanan (&lt; Tgl 15)</span>
             {stats.pendingCount > 0 && (
               <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold tabular-nums ${
@@ -752,16 +813,16 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
           <button
             type="button"
             onClick={() => handleSwitchSubTab('bupot_djp')}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-black transition cursor-pointer border ${
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer border ${
               activeSubTab === 'bupot_djp'
-                ? 'bg-rose-600 text-white border-rose-700 shadow-3xs'
+                ? 'bg-rose-600 text-white border-rose-700 shadow-3xs font-black'
                 : bupotStats.pending > 0
                 ? 'bg-rose-50 hover:bg-rose-100 text-rose-900 border-rose-300'
                 : 'bg-stone-50 hover:bg-stone-100 text-stone-700 border-stone-200'
             }`}
           >
-            <FileCheck2 size={15} />
-            <span>Wajib Bukti Potong DJP (&lt; Tgl 5)</span>
+            <FileCheck2 size={14} />
+            <span>Wajib Bupot DJP (&lt; Tgl 5)</span>
             {bupotStats.pending > 0 && (
               <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold tabular-nums ${
                 activeSubTab === 'bupot_djp'
@@ -777,21 +838,23 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
             <button
               type="button"
               onClick={() => handleSwitchSubTab('agenda')}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-black transition cursor-pointer border ${
+              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer border ${
                 activeSubTab === 'agenda'
-                  ? 'bg-amber-500 text-stone-950 border-amber-600 shadow-3xs'
+                  ? 'bg-amber-500 text-stone-950 border-amber-600 shadow-3xs font-black'
                   : 'bg-stone-50 hover:bg-stone-100 text-stone-700 border-stone-200'
               }`}
             >
-              <CalendarDays size={15} />
-              <span>Agenda &amp; Pengingat Tugas</span>
-              {agendaDueCount > 0 && (
+              <CalendarDays size={14} />
+              <span>Agenda &amp; Tugas Kerja</span>
+              {agendaStats.activeCount > 0 && (
                 <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold tabular-nums ${
                   activeSubTab === 'agenda'
                     ? 'bg-stone-950 text-amber-300'
-                    : 'bg-rose-600 text-white'
+                    : agendaStats.dueOrOverdueCount > 0
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-stone-200 text-stone-800'
                 }`}>
-                  {agendaDueCount}
+                  {agendaStats.activeCount}
                 </span>
               )}
             </button>
@@ -799,410 +862,162 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
         </div>
       </div>
 
-      {activeSubTab === 'agenda' && onSaveAgendaItems ? (
-        <AgendaManager
-          embedded
-          agendaItems={agendaItems}
-          onSaveAgendaItems={onSaveAgendaItems}
-          submissions={submissions}
-          userProfile={userProfile}
-          onOpenSubmissionForPrint={onViewVoucher}
-          onClose={onBackToList}
-        />
-      ) : activeSubTab === 'bupot_djp' ? (
-        <div className="space-y-4">
-          {/* Mandatory DJP Bukti Potong Info & KPI */}
-          <div className="bg-gradient-to-r from-rose-950 via-stone-900 to-amber-950 text-white rounded-2xl p-5 border border-rose-800/60 shadow-md flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/40 text-rose-200 text-[10px] font-mono font-bold uppercase tracking-wider">
-                <ShieldAlert size={12} />
-                Sifatnya Wajib · Batas Sebelum Tgl 5 Bulan Berikutnya
-              </div>
-              <h3 className="text-lg font-black tracking-tight">
-                Pengingat Wajib Buat &amp; Lapor Bukti Potong Pajak ke DJP
-              </h3>
-              <p className="text-xs text-stone-300 max-w-2xl">
-                Menampilkan <strong>hanya</strong> transaksi berjenis <strong>Invoice</strong> yang Anda klik <em>&ldquo;Tandai Sebagai Invoice&rdquo;</em> dengan pengingat DJP aktif mulai dari sekarang ke depan. Wajib dibuatkan dan dilaporkan Bukti Potong-nya ke DJP sebelum tanggal 5 bulan berikutnya.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <div className="px-3.5 py-2 rounded-xl bg-white/10 border border-white/15 text-center min-w-[100px]">
-                <div className="text-[10px] font-mono text-rose-200 uppercase">Wajib Lapor</div>
-                <div className="text-xl font-black text-rose-300 tabular-nums">{bupotStats.pending}</div>
-              </div>
-              <div className="px-3.5 py-2 rounded-xl bg-white/10 border border-white/15 text-center min-w-[100px]">
-                <div className="text-[10px] font-mono text-emerald-200 uppercase">Sudah Lapor</div>
-                <div className="text-xl font-black text-emerald-300 tabular-nums">{bupotStats.reported}</div>
-              </div>
-              {onOpenPph23View && (
-                <button
-                  type="button"
-                  onClick={onOpenPph23View}
-                  className="px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-black text-xs transition cursor-pointer flex items-center gap-1.5"
-                >
-                  <Receipt size={14} />
-                  <span>Buka Modul PPh 23</span>
-                </button>
-              )}
-            </div>
+      {/* Unified Top KPI Overview Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 print:hidden">
+        <div className={`rounded-2xl border p-4 shadow-3xs ${totalActionNeeded > 0 ? 'bg-rose-50/70 border-rose-200' : 'bg-white border-emerald-200'}`}>
+          <div className={`text-[11px] font-mono font-bold uppercase tracking-wider ${totalActionNeeded > 0 ? 'text-rose-800' : 'text-emerald-700'}`}>
+            Perlu Dipantau Sekarang
           </div>
-
-          {/* Search & Filter Controls */}
-          <div className="bg-white rounded-2xl border border-stone-200 p-4 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 shadow-3xs">
-            <div className="relative flex-1">
-              <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-stone-400" />
-              <input
-                type="text"
-                value={bupotSearchQuery}
-                onChange={(e) => setBupotSearchQuery(e.target.value)}
-                placeholder="Cari kode voucher, nomor invoice vendor, nama perusahaan, atau no. bukti potong..."
-                className="w-full pl-9 pr-3 py-2 rounded-xl border border-stone-200 bg-stone-50 focus:bg-white focus:border-rose-400 outline-none text-xs text-stone-900"
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                value={bupotPeriodFilter}
-                onChange={(e) => setBupotPeriodFilter(e.target.value)}
-                className="px-3 py-2 rounded-xl border border-stone-200 bg-stone-50 text-xs font-bold text-stone-800 outline-none cursor-pointer"
-              >
-                <option value="ALL">Semua Masa Pajak (Mulai Nov 2026)</option>
-                {bupotAvailablePeriods.map((p) => (
-                  <option key={p} value={p}>
-                    Masa Pajak: {formatMonthKeyIndonesian(p)}
-                  </option>
-                ))}
-              </select>
-
-              <select
-                value={bupotStatusFilter}
-                onChange={(e) => setBupotStatusFilter(e.target.value as any)}
-                className="px-3 py-2 rounded-xl border border-stone-200 bg-stone-50 text-xs font-bold text-stone-800 outline-none cursor-pointer"
-              >
-                <option value="all">Semua Status ({bupotStats.total})</option>
-                <option value="pending">Wajib Lapor / Belum ({bupotStats.pending})</option>
-                <option value="reported">Sudah Lapor DJP ({bupotStats.reported})</option>
-              </select>
-            </div>
+          <div className="mt-2 flex items-baseline justify-between gap-2">
+            <span className={`text-2xl sm:text-3xl font-black tabular-nums ${totalActionNeeded > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+              {totalActionNeeded}
+            </span>
+            <span className="text-[11px] font-mono text-stone-600">
+              {totalOverdueCombined > 0 ? `${totalOverdueCombined} Terlewat` : 'Terkendali'}
+            </span>
           </div>
-
-          {/* Invoice DJP List */}
-          {filteredDjpInvoices.length === 0 ? (
-            <div className="bg-white rounded-2xl border border-dashed border-stone-300 p-10 text-center space-y-2">
-              <FileCheck2 size={36} className="mx-auto text-stone-300" />
-              <h4 className="text-sm font-black text-stone-800">
-                Belum Ada Transaksi Invoice Wajib Bukti Potong DJP
-              </h4>
-              <p className="text-xs text-stone-500 max-w-lg mx-auto">
-                Ketika Anda membuat transaksi Voucher baru dan mengklik <strong>&ldquo;Tandai Sebagai Invoice&rdquo;</strong> dengan pengingat Bukti Potong DJP aktif, transaksinya akan langsung tercatat otomatis di sini untuk dilaporkan sebelum tanggal 5 bulan berikutnya.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {filteredDjpInvoices.map((entry) => {
-                const { sub, taxDue, isReported, isOverdue, isDueSoon, daysLeft, amount } = entry;
-                const isEditingThis = editingBupotId === sub.id;
-                const isSavingThis = savingBupotId === sub.id;
-
-                return (
-                  <div
-                    key={sub.id}
-                    className={`bg-white rounded-2xl border p-4 sm:p-5 shadow-3xs transition space-y-3 ${
-                      isReported
-                        ? 'border-emerald-200 bg-emerald-50/20'
-                        : isOverdue
-                        ? 'border-rose-300 bg-rose-50/30'
-                        : isDueSoon
-                        ? 'border-amber-300 bg-amber-50/30'
-                        : 'border-stone-200'
-                    }`}
-                  >
-                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                      <div className="space-y-1.5 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          {isReported ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-black uppercase">
-                              <CheckCircle2 size={12} />
-                              Sudah Lapor DJP
-                            </span>
-                          ) : isOverdue ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black uppercase">
-                              <AlertTriangle size={12} />
-                              Wajib Segera Lapor! Batas {taxDue.dueDateFormatted}
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500 text-stone-950 text-[10px] font-black uppercase">
-                              <Clock size={12} />
-                              Wajib Buat &amp; Lapor DJP · {taxDue.dueDateFormatted} ({daysLeft >= 0 ? `H-${daysLeft}` : 'Lewat Batas'})
-                            </span>
-                          )}
-
-                          <span className="px-2 py-0.5 rounded-md bg-stone-100 border border-stone-200 font-mono text-[11px] font-bold text-stone-800">
-                            {sub.kode || 'HO'}
-                          </span>
-
-                          {sub.invoiceNumber && (
-                            <span className="px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 font-mono text-[11px] font-bold text-indigo-800">
-                              No. Inv: {sub.invoiceNumber}
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-                          <h4 className="text-sm sm:text-base font-black text-stone-900">
-                            {sub.dibayarkanKepada || 'Vendor'}
-                          </h4>
-                          <span className="text-xs font-mono font-black text-stone-900">
-                            {formatRupiah(amount)}
-                          </span>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-stone-600">
-                          <span>Tanggal Transaksi: <strong>{sub.tanggal}</strong></span>
-                          <span>Masa Pajak: <strong>{taxDue.monthName} {taxDue.year}</strong></span>
-                          {sub.bupotNumber && (
-                            <span className="text-emerald-700 font-mono font-bold">
-                              No. Bukti Potong: {sub.bupotNumber}
-                            </span>
-                          )}
-                          {isReported && sub.djpReportedAt && (
-                            <span className="text-emerald-700">
-                              Dilaporkan: {new Date(sub.djpReportedAt).toLocaleDateString('id-ID')} ({sub.djpReportedBy || 'Keuangan'})
-                            </span>
-                          )}
-                        </div>
-                        {sub.djpReportNote && (
-                          <div className="text-[11px] text-stone-500 italic">
-                            Catatan DJP: {sub.djpReportNote}
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => onViewVoucher(sub)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 text-xs font-bold cursor-pointer transition"
-                        >
-                          <FileText size={13} />
-                          <span>Buka Voucher</span>
-                        </button>
-
-                        {!isReported && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (isEditingThis) {
-                                setEditingBupotId(null);
-                              } else {
-                                setEditingBupotId(sub.id);
-                                setBupotNumberDraft(sub.bupotNumber || '');
-                                setBupotNoteDraft(sub.djpReportNote || '');
-                              }
-                            }}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-bold cursor-pointer transition"
-                          >
-                            <Edit3 size={13} />
-                            <span>Input No. Bupot</span>
-                          </button>
-                        )}
-
-                        <button
-                          type="button"
-                          disabled={isSavingThis}
-                          onClick={() => handleToggleDjpReported(entry)}
-                          className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-black cursor-pointer transition shadow-3xs disabled:opacity-50 ${
-                            isReported
-                              ? 'bg-white hover:bg-stone-100 text-stone-700 border border-stone-300'
-                              : 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                          }`}
-                        >
-                          <CheckCircle2 size={14} />
-                          <span>
-                            {isSavingThis
-                              ? 'Menyimpan...'
-                              : isReported
-                              ? 'Batalkan Status Lapor'
-                              : 'Tandai Sudah Lapor DJP'}
-                          </span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {isEditingThis && (
-                      <div className="pt-3 border-t border-stone-200 grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
-                        <div>
-                          <label className="block text-[11px] font-bold text-stone-700 mb-1">
-                            Nomor Bukti Potong (Coretax DJP)
-                          </label>
-                          <input
-                            type="text"
-                            value={bupotNumberDraft}
-                            onChange={(e) => setBupotNumberDraft(e.target.value)}
-                            placeholder="Contoh: BUPOT-2026-000123"
-                            className="w-full px-3 py-1.5 rounded-xl border border-stone-300 bg-white text-xs font-mono text-stone-900"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-bold text-stone-700 mb-1">
-                            Catatan Pelaporan (Opsional)
-                          </label>
-                          <input
-                            type="text"
-                            value={bupotNoteDraft}
-                            onChange={(e) => setBupotNoteDraft(e.target.value)}
-                            placeholder="Contoh: Sudah lapor SPT Masa Coretax"
-                            className="w-full px-3 py-1.5 rounded-xl border border-stone-300 bg-white text-xs text-stone-900"
-                          />
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={isSavingThis}
-                            onClick={() => handleToggleDjpReported(entry, bupotNumberDraft, bupotNoteDraft)}
-                            className="flex-1 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black cursor-pointer"
-                          >
-                            Simpan &amp; Tandai Lapor DJP
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditingBupotId(null)}
-                            className="px-3 py-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold cursor-pointer"
-                          >
-                            Batal
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
+          <div className="mt-1 text-[11px] text-stone-500 truncate">
+            Gabungan Bulanan, Bupot DJP &amp; Agenda
+          </div>
         </div>
-      ) : (
-        <>
-      {/* Strip Pengingat Wajib Bukti Potong DJP (< Tgl 5) di Tab Utama Menu Bulanan */}
-      {bupotStats.pending > 0 && (
-        <div className="bg-gradient-to-r from-rose-50 via-amber-50 to-white border border-rose-300 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-3xs">
-          <div className="flex items-start sm:items-center gap-3">
-            <div className="p-2.5 rounded-xl bg-rose-600 text-white shrink-0">
-              <FileCheck2 size={18} />
-            </div>
-            <div className="text-xs space-y-0.5">
-              <div className="font-black text-rose-950">
-                Wajib Buat &amp; Lapor Bukti Potong ke DJP (&lt; Tgl 5 Bulan Berikutnya): {bupotStats.pending} Invoice
-              </div>
-              <p className="text-[11px] text-stone-700">
-                Ada {bupotStats.pending} transaksi Invoice yang sudah Anda tandai dan wajib dilaporkan Bukti Potong-nya ke DJP sebelum tanggal 5 bulan berikutnya.
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => handleSwitchSubTab('bupot_djp')}
-            className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black transition cursor-pointer shrink-0"
-          >
-            Lihat Daftar Bukti Potong DJP &rarr;
-          </button>
-        </div>
-      )}
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        <div className="bg-white rounded-2xl border border-stone-200 p-4 shadow-3xs">
-          <div className="text-[11px] font-mono font-bold text-stone-500 uppercase tracking-wider">
-            Jadwal Aktif / Bulan
+        <button
+          type="button"
+          onClick={() => scrollToSection('section-recurring', 'recurring')}
+          className="text-left bg-white hover:border-amber-400 rounded-2xl border border-stone-200 p-4 shadow-3xs transition cursor-pointer"
+        >
+          <div className="text-[11px] font-mono font-bold text-amber-800 uppercase tracking-wider">
+            Transaksi Bulanan (&lt; Tgl 15)
           </div>
           <div className="mt-2 flex items-baseline justify-between gap-2">
             <span className="text-2xl sm:text-3xl font-black text-stone-900 tabular-nums">
-              {stats.totalActive}
+              {stats.executedCount}/{stats.totalActive}
             </span>
-            <span className="text-[11px] font-mono text-stone-500 tabular-nums">
-              Est. {formatRupiah(stats.estimatedTotal)}
+            <span className={`text-[11px] font-mono font-bold ${stats.pendingCount > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
+              {stats.pendingCount > 0 ? `${stats.pendingCount} Belum Bayar` : 'Semua Tuntas'}
             </span>
           </div>
-        </div>
+          <div className="mt-1 text-[11px] font-mono text-stone-500 truncate tabular-nums">
+            Realisasi {formatRupiah(stats.realizedTotal)}
+          </div>
+        </button>
 
-        <div className="bg-white rounded-2xl border border-emerald-200 p-4 shadow-3xs">
-          <div className="text-[11px] font-mono font-bold text-emerald-700 uppercase tracking-wider">
-            Sudah Dijalankan
-          </div>
-          <div className="mt-2 flex items-baseline justify-between gap-2">
-            <span className="text-2xl sm:text-3xl font-black text-emerald-700 tabular-nums">
-              {stats.executedCount}
-            </span>
-            <span className="text-[11px] font-mono text-emerald-700 tabular-nums">
-              {formatRupiah(stats.realizedTotal)}
-            </span>
-          </div>
-        </div>
-
-        <div className="bg-white rounded-2xl border border-amber-300 p-4 shadow-3xs">
-          <div className="text-[11px] font-mono font-bold text-amber-800 uppercase tracking-wider">
-            Menunggu Dibayar
-          </div>
-          <div className="mt-2 flex items-baseline justify-between gap-2">
-            <span className="text-2xl sm:text-3xl font-black text-amber-700 tabular-nums">
-              {stats.pendingCount}
-            </span>
-            <span className="text-[11px] font-mono text-amber-700">
-              {selectedMonth === today.monthKey ? `Hari ke-${today.day} WIB` : formatMonthKeyIndonesian(selectedMonth)}
-            </span>
-          </div>
-        </div>
-
-        <div className="bg-white rounded-2xl border border-rose-200 p-4 shadow-3xs">
+        <button
+          type="button"
+          onClick={() => scrollToSection('section-bupot-djp', 'bupot_djp')}
+          className="text-left bg-white hover:border-rose-400 rounded-2xl border border-stone-200 p-4 shadow-3xs transition cursor-pointer"
+        >
           <div className="text-[11px] font-mono font-bold text-rose-700 uppercase tracking-wider">
-            Lewat Batas Tgl 15
+            Wajib Bupot DJP (&lt; Tgl 5)
           </div>
           <div className="mt-2 flex items-baseline justify-between gap-2">
-            <span className="text-2xl sm:text-3xl font-black text-rose-700 tabular-nums">
-              {stats.overdueCount}
+            <span className={`text-2xl sm:text-3xl font-black tabular-nums ${bupotStats.pending > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+              {bupotStats.pending}
             </span>
-            <span className="text-[11px] font-mono text-rose-600">
-              {stats.overdueCount > 0 ? 'Perlu tindakan segera' : 'Semua aman'}
+            <span className="text-[11px] font-mono text-emerald-700">
+              {bupotStats.reported} Sudah Lapor
             </span>
           </div>
-        </div>
+          <div className="mt-1 text-[11px] text-stone-500 truncate">
+            Invoice ditandai wajib lapor Coretax
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => scrollToSection('section-agenda', 'agenda')}
+          className="text-left bg-white hover:border-amber-400 rounded-2xl border border-stone-200 p-4 shadow-3xs transition cursor-pointer"
+        >
+          <div className="text-[11px] font-mono font-bold text-stone-700 uppercase tracking-wider">
+            Agenda &amp; Pengingat Tugas
+          </div>
+          <div className="mt-2 flex items-baseline justify-between gap-2">
+            <span className="text-2xl sm:text-3xl font-black text-stone-900 tabular-nums">
+              {agendaStats.activeCount}
+            </span>
+            <span className={`text-[11px] font-mono font-bold ${agendaStats.dueOrOverdueCount > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
+              {agendaStats.dueOrOverdueCount > 0 ? `${agendaStats.dueOrOverdueCount} Jatuh Tempo` : `${agendaStats.completedCount} Selesai`}
+            </span>
+          </div>
+          <div className="mt-1 text-[11px] text-stone-500 truncate">
+            Klik untuk fokus ke daftar tugas
+          </div>
+        </button>
       </div>
 
-      {/* Filter & Search Toolbar */}
-      <div className="bg-white rounded-2xl border border-stone-200 p-4 shadow-3xs flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {[
-            { id: 'all', label: `Semua (${enrichedItems.length})` },
-            { id: 'pending', label: `Belum Dijalankan (${stats.pendingCount})` },
-            { id: 'executed', label: `Sudah Dijalankan (${stats.executedCount})` },
-            { id: 'overdue', label: `Lewat Jatuh Tempo (${stats.overdueCount})` },
-            { id: 'paused', label: `Dijeda` },
-          ].map((tab) => (
+      {/* SECTION 1: TRANSAKSI BULANAN (< TGL 15) */}
+      {showRecurring && (
+        <section id="section-recurring" className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white rounded-2xl border border-stone-200 p-4 sm:p-5 shadow-3xs">
+            <div className="flex items-center gap-3">
+              <div className="p-2.5 rounded-xl bg-amber-100 text-amber-800 shrink-0">
+                <CalendarClock size={18} />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-base sm:text-lg font-black text-stone-900">
+                    1. Transaksi Rutin Bulanan (&lt; Tgl 15)
+                  </h3>
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-mono font-bold">
+                    {stats.executedCount} Selesai
+                  </span>
+                  {stats.pendingCount > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-mono font-bold">
+                      {stats.pendingCount} Belum Bayar
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-stone-500">
+                  Periode {formatMonthKeyIndonesian(selectedMonth)} · Otomatis mencocokkan Voucher HO yang sudah lunas / berbukti transfer.
+                </p>
+              </div>
+            </div>
             <button
-              key={tab.id}
               type="button"
-              onClick={() => setStatusFilter(tab.id as any)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
-                statusFilter === tab.id
-                  ? 'bg-stone-900 text-white shadow-3xs'
-                  : 'bg-stone-100 hover:bg-stone-200 text-stone-700'
-              }`}
+              onClick={() => openAddModal()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-stone-950 font-black text-xs transition cursor-pointer shrink-0"
             >
-              {tab.label}
+              <Plus size={14} />
+              <span>Tambah Transaksi Bulanan</span>
             </button>
-          ))}
-        </div>
+          </div>
 
-        <div className="relative w-full md:w-72">
-          <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-stone-400" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Cari tagihan, penerima, kategori..."
-            className="w-full pl-9 pr-3 py-2 rounded-xl border border-stone-200 bg-stone-50 focus:bg-white focus:border-amber-500 outline-none text-xs text-stone-900"
-          />
-        </div>
-      </div>
+          {/* Filter & Search Toolbar */}
+          <div className="bg-white rounded-2xl border border-stone-200 p-4 shadow-3xs flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                { id: 'all', label: `Semua (${enrichedItems.length})` },
+                { id: 'pending', label: `Belum Dijalankan (${stats.pendingCount})` },
+                { id: 'executed', label: `Sudah Dijalankan (${stats.executedCount})` },
+                { id: 'overdue', label: `Lewat Jatuh Tempo (${stats.overdueCount})` },
+                { id: 'paused', label: `Dijeda` },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.id as any)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                    statusFilter === tab.id
+                      ? 'bg-stone-900 text-white shadow-3xs'
+                      : 'bg-stone-100 hover:bg-stone-200 text-stone-700'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative w-full md:w-72">
+              <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-stone-400" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Cari tagihan, penerima, kategori..."
+                className="w-full pl-9 pr-3 py-2 rounded-xl border border-stone-200 bg-stone-50 focus:bg-white focus:border-amber-500 outline-none text-xs text-stone-900"
+              />
+            </div>
+          </div>
 
       {/* Quick Presets Strip (when user has few items or wants quick templates) */}
       {companyItems.length === 0 ? (
@@ -1498,6 +1313,304 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
           </div>
         </div>
       )}
+        </section>
+      )}
+
+      {/* SECTION 2: WAJIB BUKTI POTONG DJP (< TGL 5 BULAN BERIKUTNYA) */}
+      {showBupotDjp && (
+        <section id="section-bupot-djp" className="space-y-4">
+          <div className="bg-gradient-to-r from-rose-950 via-stone-900 to-amber-950 text-white rounded-2xl p-4 sm:p-5 border border-rose-800/60 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/40 text-rose-200 text-[10px] font-mono font-bold uppercase tracking-wider">
+                <ShieldAlert size={12} />
+                2. Wajib Lapor Coretax · Batas Sebelum Tgl 5 Bulan Berikutnya
+              </div>
+              <h3 className="text-base sm:text-lg font-black tracking-tight">
+                Wajib Buat &amp; Lapor Bukti Potong Pajak ke DJP
+              </h3>
+              <p className="text-xs text-stone-300 max-w-2xl">
+                Transaksi berjenis <strong>Invoice</strong> yang Anda tandai untuk dibuatkan Bukti Potong DJP (batas pelaporan sebelum tanggal 5 bulan berikutnya).
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="px-3 py-1.5 rounded-xl bg-white/10 border border-white/15 text-center min-w-[86px]">
+                <div className="text-[10px] font-mono text-rose-200 uppercase">Wajib Lapor</div>
+                <div className="text-lg font-black text-rose-300 tabular-nums">{bupotStats.pending}</div>
+              </div>
+              <div className="px-3 py-1.5 rounded-xl bg-white/10 border border-white/15 text-center min-w-[86px]">
+                <div className="text-[10px] font-mono text-emerald-200 uppercase">Sudah Lapor</div>
+                <div className="text-lg font-black text-emerald-300 tabular-nums">{bupotStats.reported}</div>
+              </div>
+              {onOpenPph23View && (
+                <button
+                  type="button"
+                  onClick={onOpenPph23View}
+                  className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-black text-xs transition cursor-pointer flex items-center gap-1.5"
+                >
+                  <Receipt size={14} />
+                  <span>Buka Modul PPh 23</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {explicitDjpInvoices.length > 0 && (
+            <div className="bg-white rounded-2xl border border-stone-200 p-4 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 shadow-3xs">
+              <div className="relative flex-1">
+                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-stone-400" />
+                <input
+                  type="text"
+                  value={bupotSearchQuery}
+                  onChange={(e) => setBupotSearchQuery(e.target.value)}
+                  placeholder="Cari kode voucher, nomor invoice vendor, nama perusahaan, atau no. bukti potong..."
+                  className="w-full pl-9 pr-3 py-2 rounded-xl border border-stone-200 bg-stone-50 focus:bg-white focus:border-rose-400 outline-none text-xs text-stone-900"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={bupotPeriodFilter}
+                  onChange={(e) => setBupotPeriodFilter(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-stone-200 bg-stone-50 text-xs font-bold text-stone-800 outline-none cursor-pointer"
+                >
+                  <option value="ALL">Semua Masa Pajak (Mulai Nov 2026)</option>
+                  {bupotAvailablePeriods.map((p) => (
+                    <option key={p} value={p}>
+                      Masa Pajak: {formatMonthKeyIndonesian(p)}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={bupotStatusFilter}
+                  onChange={(e) => setBupotStatusFilter(e.target.value as any)}
+                  className="px-3 py-2 rounded-xl border border-stone-200 bg-stone-50 text-xs font-bold text-stone-800 outline-none cursor-pointer"
+                >
+                  <option value="all">Semua Status ({bupotStats.total})</option>
+                  <option value="pending">Wajib Lapor / Belum ({bupotStats.pending})</option>
+                  <option value="reported">Sudah Lapor DJP ({bupotStats.reported})</option>
+                </select>
+              </div>
+            </div>
+          )}
+
+          {filteredDjpInvoices.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-dashed border-stone-300 px-5 py-4 flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-left">
+              <div className="flex items-center gap-3">
+                <FileCheck2 size={22} className="text-stone-400 shrink-0" />
+                <div>
+                  <h4 className="text-xs sm:text-sm font-black text-stone-800">
+                    Belum Ada Invoice Wajib Bukti Potong DJP
+                  </h4>
+                  <p className="text-[11px] text-stone-500">
+                    Saat membuat Voucher Invoice dan mencentang &ldquo;Tandai Sebagai Invoice (Wajib Lapor Bupot DJP)&rdquo;, daftar tagihannya otomatis muncul di sini.
+                  </p>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {filteredDjpInvoices.map((entry) => {
+                const { sub, taxDue, isReported, isOverdue, isDueSoon, daysLeft, amount } = entry;
+                const isEditingThis = editingBupotId === sub.id;
+                const isSavingThis = savingBupotId === sub.id;
+
+                return (
+                  <div
+                    key={sub.id}
+                    className={`bg-white rounded-2xl border p-4 sm:p-5 shadow-3xs transition space-y-3 ${
+                      isReported
+                        ? 'border-emerald-200 bg-emerald-50/20'
+                        : isOverdue
+                        ? 'border-rose-300 bg-rose-50/30'
+                        : isDueSoon
+                        ? 'border-amber-300 bg-amber-50/30'
+                        : 'border-stone-200'
+                    }`}
+                  >
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                      <div className="space-y-1.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {isReported ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-black uppercase">
+                              <CheckCircle2 size={12} />
+                              Sudah Lapor DJP
+                            </span>
+                          ) : isOverdue ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black uppercase">
+                              <AlertTriangle size={12} />
+                              Wajib Segera Lapor! Batas {taxDue.dueDateFormatted}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500 text-stone-950 text-[10px] font-black uppercase">
+                              <Clock size={12} />
+                              Wajib Buat &amp; Lapor DJP · {taxDue.dueDateFormatted} ({daysLeft >= 0 ? `H-${daysLeft}` : 'Lewat Batas'})
+                            </span>
+                          )}
+
+                          <span className="px-2 py-0.5 rounded-md bg-stone-100 border border-stone-200 font-mono text-[11px] font-bold text-stone-800">
+                            {sub.kode || 'HO'}
+                          </span>
+
+                          {sub.invoiceNumber && (
+                            <span className="px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 font-mono text-[11px] font-bold text-indigo-800">
+                              No. Inv: {sub.invoiceNumber}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+                          <h4 className="text-sm sm:text-base font-black text-stone-900">
+                            {sub.dibayarkanKepada || 'Vendor'}
+                          </h4>
+                          <span className="text-xs font-mono font-black text-stone-900">
+                            {formatRupiah(amount)}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-stone-600">
+                          <span>Tanggal Transaksi: <strong>{sub.tanggal}</strong></span>
+                          <span>Masa Pajak: <strong>{taxDue.monthName} {taxDue.year}</strong></span>
+                          {sub.bupotNumber && (
+                            <span className="text-emerald-700 font-mono font-bold">
+                              No. Bukti Potong: {sub.bupotNumber}
+                            </span>
+                          )}
+                          {isReported && sub.djpReportedAt && (
+                            <span className="text-emerald-700">
+                              Dilaporkan: {new Date(sub.djpReportedAt).toLocaleDateString('id-ID')} ({sub.djpReportedBy || 'Keuangan'})
+                            </span>
+                          )}
+                        </div>
+                        {sub.djpReportNote && (
+                          <div className="text-[11px] text-stone-500 italic">
+                            Catatan DJP: {sub.djpReportNote}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onViewVoucher(sub)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 text-xs font-bold cursor-pointer transition"
+                        >
+                          <FileText size={13} />
+                          <span>Buka Voucher</span>
+                        </button>
+
+                        {!isReported && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isEditingThis) {
+                                setEditingBupotId(null);
+                              } else {
+                                setEditingBupotId(sub.id);
+                                setBupotNumberDraft(sub.bupotNumber || '');
+                                setBupotNoteDraft(sub.djpReportNote || '');
+                              }
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-bold cursor-pointer transition"
+                          >
+                            <Edit3 size={13} />
+                            <span>Input No. Bupot</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={isSavingThis}
+                          onClick={() => handleToggleDjpReported(entry)}
+                          className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-black cursor-pointer transition shadow-3xs disabled:opacity-50 ${
+                            isReported
+                              ? 'bg-white hover:bg-stone-100 text-stone-700 border border-stone-300'
+                              : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                          }`}
+                        >
+                          <CheckCircle2 size={14} />
+                          <span>
+                            {isSavingThis
+                              ? 'Menyimpan...'
+                              : isReported
+                              ? 'Batalkan Status Lapor'
+                              : 'Tandai Sudah Lapor DJP'}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {isEditingThis && (
+                      <div className="pt-3 border-t border-stone-200 grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
+                        <div>
+                          <label className="block text-[11px] font-bold text-stone-700 mb-1">
+                            Nomor Bukti Potong (Coretax DJP)
+                          </label>
+                          <input
+                            type="text"
+                            value={bupotNumberDraft}
+                            onChange={(e) => setBupotNumberDraft(e.target.value)}
+                            placeholder="Contoh: BUPOT-2026-000123"
+                            className="w-full px-3 py-1.5 rounded-xl border border-stone-300 bg-white text-xs font-mono text-stone-900"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-stone-700 mb-1">
+                            Catatan Pelaporan (Opsional)
+                          </label>
+                          <input
+                            type="text"
+                            value={bupotNoteDraft}
+                            onChange={(e) => setBupotNoteDraft(e.target.value)}
+                            placeholder="Contoh: Sudah lapor SPT Masa Coretax"
+                            className="w-full px-3 py-1.5 rounded-xl border border-stone-300 bg-white text-xs text-stone-900"
+                          />
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={isSavingThis}
+                            onClick={() => handleToggleDjpReported(entry, bupotNumberDraft, bupotNoteDraft)}
+                            className="flex-1 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black cursor-pointer"
+                          >
+                            Simpan &amp; Tandai Lapor DJP
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingBupotId(null)}
+                            className="px-3 py-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold cursor-pointer"
+                          >
+                            Batal
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* SECTION 3: AGENDA & PENGINGAT TUGAS KERJA */}
+      {showAgenda && onSaveAgendaItems && (
+        <section id="section-agenda">
+          <AgendaManager
+            embedded
+            hideKpiStrip
+            defaultTab="all_active"
+            coveredBupotPeriods={bupotAvailablePeriods}
+            externalAddTrigger={agendaAddTrigger}
+            agendaItems={agendaItems}
+            onSaveAgendaItems={onSaveAgendaItems}
+            submissions={submissions}
+            userProfile={userProfile}
+            onOpenSubmissionForPrint={onViewVoucher}
+            onClose={onBackToList}
+          />
+        </section>
+      )}
 
       {/* Modal: Add / Edit Recurring Monthly Transaction */}
       {isFormOpen && (
@@ -1789,8 +1902,6 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
             </div>
           </div>
         </div>
-      )}
-        </>
       )}
     </div>
   );
