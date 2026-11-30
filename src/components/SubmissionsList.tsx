@@ -7,6 +7,7 @@ import { Search, Eye, Edit2, Trash2, Calendar, MapPin, DollarSign, Plus, Copy, R
 import { loadActivityLogsFromFirestore, isFirebaseConfigured, triggerGoogleDriveAutoRefresh } from '../firebase';
 import { LiveClock } from './LiveClock';
 import { normalizeText, extractYearMonth, normalizeExactTransactionCode, normalizeExactDateKey, getSubmissionTotalValue, TwoWaySyncPreview, TwoWaySyncResult } from '../utils/duplicateDetector';
+import { checkSubmissionDriveCompleteness } from '../utils/driveArchiveStatus';
 import { F1SignaturesBlock } from './F1SignaturesBlock';
 import { SignerSettingsModal, SignerConfigItem } from './SignerSettingsModal';
 import {
@@ -2250,24 +2251,11 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
           </div>
         </div>
       )}
-      {/* Persistent Missing Drive Archive Banner */}
+      {/* Persistent Missing Drive Archive Banner (synchronized 100% with DriveSyncMass completeness check) */}
       {(() => {
-        const missingCount = submissions.filter(sub => {
-          const driveFiles = sub.googleDriveFiles || [];
-          const hasF1 = driveFiles.some(f => 
-            (f.isF1 || (f.name && (f.name.startsWith('F1 -') || f.name.startsWith('F1-') || f.name.toUpperCase() === 'F1.PDF'))) &&
-            (!!f.url && f.url.includes('drive.google.com'))
-          );
-          const hasF2 = driveFiles.some(f => 
-            (f.isF2 || (f.name && (f.name.startsWith('F2 -') || f.name.startsWith('F2-') || f.name.toUpperCase() === 'F2.PDF'))) &&
-            (!!f.url && f.url.includes('drive.google.com'))
-          );
-          const rawFiles = sub.files || [];
-          const hasUnarchivedRawFiles = rawFiles.some(f => !f.isDrive && (!f.url || !f.url.includes('drive.google.com')));
-          const hasUnarchivedPayment = sub.buktiPembayaran && (!sub.buktiPembayaran.url || !sub.buktiPembayaran.url.includes('drive.google.com'));
-
-          return !hasF1 || !hasF2 || hasUnarchivedRawFiles || hasUnarchivedPayment || driveFiles.length === 0;
-        }).length;
+        const missingCount = submissions.filter(
+          (sub) => checkSubmissionDriveCompleteness(sub).needsSync
+        ).length;
 
         if (missingCount === 0) return null;
 
@@ -2287,8 +2275,9 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
               </div>
             </div>
             <button
+              type="button"
               onClick={() => {
-                window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+                window.dispatchEvent(new CustomEvent('open-drive-sync-mass'));
               }}
               className="w-full sm:w-auto px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-black uppercase tracking-wider transition shadow-xs flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
             >

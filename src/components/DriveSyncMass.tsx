@@ -19,6 +19,7 @@ import {
   getStandardDriveFolderName,
   getLegacyDriveFolderName
 } from '../utils';
+import { checkSubmissionDriveCompleteness } from '../utils/driveArchiveStatus';
 import { Cloud, Loader2, CheckCircle2, AlertTriangle, Play, RefreshCw, Layers, FolderSync, Trash2, Sparkles } from 'lucide-react';
 
 interface DriveSyncMassProps {
@@ -51,57 +52,21 @@ export const DriveSyncMass: React.FC<DriveSyncMassProps> = ({ submissions, onUpd
   const [attachmentsArchivedCount, setAttachmentsArchivedCount] = useState(0);
 
   const logContainerRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
 
-  // Helper to test if a submission is missing F1, F2, or attachments on Google Drive
-  const checkDriveCompleteness = (sub: Submission) => {
-    if (sub.driveArchived) {
-      return {
-        hasF1: true,
-        hasF2: true,
-        hasUnarchivedRawFiles: false,
-        hasUnarchivedPayment: false,
-        hasUnarchivedPetty: false,
-        isComplete: true,
-        needsSync: false
-      };
-    }
-
-    const driveFiles = sub.googleDriveFiles || [];
-    
-    // Check F1
-    const hasF1 = driveFiles.some(f => 
-      (f.isF1 || (f.name && (f.name.startsWith('F1 -') || f.name.startsWith('F1-') || f.name.toUpperCase() === 'F1.PDF'))) &&
-      (!!f.url && f.url.includes('drive.google.com'))
-    );
-
-    // Check F2
-    const hasF2 = driveFiles.some(f => 
-      (f.isF2 || (f.name && (f.name.startsWith('F2 -') || f.name.startsWith('F2-') || f.name.toUpperCase() === 'F2.PDF'))) &&
-      (!!f.url && f.url.includes('drive.google.com'))
-    );
-
-    // Check attachments from sub.files (if any local file not yet in Drive)
-    const rawFiles = sub.files || [];
-    const hasUnarchivedRawFiles = rawFiles.some(f => !f.isDrive && (!f.url || !f.url.includes('drive.google.com')));
-
-    // Check Bukti Pembayaran
-    const hasUnarchivedPayment = sub.buktiPembayaran && (!sub.buktiPembayaran.url || !sub.buktiPembayaran.url.includes('drive.google.com'));
-
-    // Check Petty cash
-    const hasUnarchivedPetty = sub.isPettyCash && sub.pettyCashFile && (!sub.pettyCashFile.url || !sub.pettyCashFile.url.includes('drive.google.com'));
-
-    const isComplete = hasF1 && hasF2 && !hasUnarchivedRawFiles && !hasUnarchivedPayment && !hasUnarchivedPetty;
-
-    return {
-      hasF1,
-      hasF2,
-      hasUnarchivedRawFiles,
-      hasUnarchivedPayment,
-      hasUnarchivedPetty,
-      isComplete,
-      needsSync: !isComplete
+  useEffect(() => {
+    const onOpenPanel = () => {
+      setIsOpen(true);
+      setTimeout(() => {
+        panelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
     };
-  };
+    window.addEventListener('open-drive-sync-mass', onOpenPanel);
+    return () => window.removeEventListener('open-drive-sync-mass', onOpenPanel);
+  }, []);
+
+  // Helper to test if a submission is missing F1, F2, or attachments on Google Drive (single source of truth)
+  const checkDriveCompleteness = checkSubmissionDriveCompleteness;
 
   // Precomputed stats
   const driveStats = useMemo(() => {
@@ -1211,7 +1176,7 @@ export const DriveSyncMass: React.FC<DriveSyncMassProps> = ({ submissions, onUpd
   };
 
   return (
-    <div className="bg-white border border-stone-150 rounded-2xl shadow-sm p-5 max-w-4xl mx-auto my-6">
+    <div id="drive-sync-mass-panel" ref={panelRef} className="bg-white border border-stone-150 rounded-2xl shadow-sm p-5 max-w-4xl mx-auto my-6">
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-stone-100 pb-4">
         <div className="flex items-center gap-3">
           <div className="p-3 bg-amber-500/10 text-amber-700 rounded-2xl shrink-0">
