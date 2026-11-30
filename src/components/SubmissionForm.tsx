@@ -1500,7 +1500,7 @@ export const SubmissionForm: React.FC<SubmissionFormProps> = ({
     }
   };
 
-  // Deteksi Potensi Double Input Lintas Voucher di Database (Hanya dengan Transaksi Terakhir)
+  // Deteksi Potensi Double Input Lintas Voucher (Ketat: Data Sama + Tanggal Sama + Nomor/Kode Dokumen Sama)
   const potentialDuplicateSubmissions = useMemo(() => {
     return findPotentialDuplicateSubmissions(
       {
@@ -1508,20 +1508,21 @@ export const SubmissionForm: React.FC<SubmissionFormProps> = ({
         total: calculatedGrandTotal,
         tanggal,
         jenisPengajuan,
+        kode,
         items,
         notes,
         id: initialSubmission?.id
       },
       submissions,
-      { onlyCompareWithLastTransaction: false, sameMonthOnly: true }
+      { onlyCompareWithLastTransaction: false, sameMonthOnly: true, sameDateOnly: true, requireSameCode: true }
     );
-  }, [dibayarkanKepada, calculatedGrandTotal, tanggal, jenisPengajuan, items, notes, initialSubmission, submissions]);
+  }, [dibayarkanKepada, calculatedGrandTotal, tanggal, jenisPengajuan, kode, items, notes, initialSubmission, submissions]);
 
   const currentDoubleInputKey = useMemo(() => {
     if (potentialDuplicateSubmissions.length === 0) return '';
     const matchIds = potentialDuplicateSubmissions.map(m => m.submission.id).sort().join('_');
-    return `${normalizeText(dibayarkanKepada)}_${normalizeText(jenisPengajuan)}_${calculatedGrandTotal}_${matchIds}`;
-  }, [dibayarkanKepada, jenisPengajuan, calculatedGrandTotal, potentialDuplicateSubmissions]);
+    return `${String(tanggal || '').trim()}_${String(kode || '').trim()}_${normalizeText(dibayarkanKepada)}_${normalizeText(jenisPengajuan)}_${calculatedGrandTotal}_${matchIds}`;
+  }, [tanggal, kode, dibayarkanKepada, jenisPengajuan, calculatedGrandTotal, potentialDuplicateSubmissions]);
 
   const isDedicatedDisbursement = !!(initialSubmission?.loanId || (initialSubmission as any)?.memoId);
   const hasUnacknowledgedDuplicates = !isDedicatedDisbursement && !isMarkedLegitimateDraft && potentialDuplicateSubmissions.length > 0 && !acknowledgedDoubleInputKeys.includes(currentDoubleInputKey);
@@ -2679,14 +2680,14 @@ export const SubmissionForm: React.FC<SubmissionFormProps> = ({
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-xs font-black uppercase tracking-wider bg-white/20 px-2 py-0.5 rounded-full">
-                    Peringatan Transaksi Pengeluaran
+                    Peringatan Double Input (Tanggal &amp; Kode Sama)
                   </span>
                   <span className="text-[10px] font-mono font-bold bg-amber-900/40 text-amber-100 px-2 py-0.5 rounded-full border border-white/20">
-                    {potentialDuplicateSubmissions.length} Data Terdeteksi di Bulan Ini
+                    {potentialDuplicateSubmissions.length} Data Identik Ditemukan
                   </span>
                 </div>
                 <p className="text-xs text-amber-50 mt-1 font-medium leading-relaxed">
-                  Terdeteksi pengeluaran dengan nama/deskripsi dan nominal yang sama dalam rentang bulan ini: <strong>{potentialDuplicateSubmissions[0].matchedNameOrDescription || potentialDuplicateSubmissions[0].submission.dibayarkanKepada}</strong> (Rp {potentialDuplicateSubmissions[0].matchedNominal.toLocaleString('id-ID')}).
+                  Terdeteksi voucher dengan <strong>Tanggal ({tanggal})</strong>, <strong>Kode ({kode})</strong>, <strong>Penerima ({potentialDuplicateSubmissions[0].matchedNameOrDescription || potentialDuplicateSubmissions[0].submission.dibayarkanKepada})</strong>, dan <strong>Nominal (Rp {potentialDuplicateSubmissions[0].matchedNominal.toLocaleString('id-ID')})</strong> yang sama persis. Ubah nomor/kode dokumen jika ini transaksi berbeda.
                 </p>
               </div>
             </div>
@@ -5378,10 +5379,10 @@ export const SubmissionForm: React.FC<SubmissionFormProps> = ({
                   </button>
                 </div>
                 <h3 className="text-base sm:text-lg font-black text-amber-950">
-                  Konfirmasi: Terdeteksi Potensi Transaksi Dobel
+                  Konfirmasi: Terdeteksi Double Input (Tanggal &amp; Kode Sama)
                 </h3>
                 <p className="text-xs text-amber-800 mt-0.5">
-                  Voucher dengan jenis, nama, atau isi dan nominal serupa sudah pernah diinput sebelumnya.
+                  Voucher dengan Tanggal, Nomor/Kode Dokumen, Penerima, Jenis, dan Nominal yang sama persis sudah ada di sistem. (Jika nomor/kode dokumen berbeda, tidak dianggap duplikat.)
                 </p>
               </div>
             </div>
@@ -5401,7 +5402,7 @@ export const SubmissionForm: React.FC<SubmissionFormProps> = ({
                   <div className="p-3.5 bg-amber-50 rounded-2xl border border-amber-300 text-amber-950 flex items-start gap-2.5">
                     <Info size={18} className="text-amber-700 shrink-0 mt-0.5" />
                     <div className="leading-relaxed">
-                      Sistem menemukan <strong className="text-amber-900 font-bold">{potentialDuplicateSubmissions.length} voucher</strong> yang memiliki kemiripan kuat dengan data yang sedang Anda input. Silakan bandingkan rincian di bawah ini sebelum membuat transaksi baru:
+                      Sistem menemukan <strong className="text-amber-900 font-bold">{potentialDuplicateSubmissions.length} voucher</strong> dengan <strong>Tanggal, Nomor/Kode Dokumen, Data &amp; Nominal sama persis</strong>. Periksa perbandingan di bawah ini (atau ganti Nomor/Kode Dokumen jika memang dokumen berbeda):
                     </div>
                   </div>
 
@@ -5436,11 +5437,16 @@ export const SubmissionForm: React.FC<SubmissionFormProps> = ({
                             <span>🟡 Voucher Baru (Sedang Diinput)</span>
                           </span>
                           <span className="text-[10px] font-mono font-bold bg-amber-200 text-amber-900 px-2 py-0.5 rounded">
-                            Draft Baru
+                            {kode || 'Draft Baru'}
                           </span>
                         </div>
 
                         <div className="space-y-2 text-stone-800">
+                          <div>
+                            <span className="text-[10px] font-mono text-stone-500 uppercase block">Nomor / Kode Dokumen:</span>
+                            <span className="font-mono font-bold text-stone-900">{kode || '-'}</span>
+                          </div>
+
                           <div>
                             <span className="text-[10px] font-mono text-stone-500 uppercase block">Tanggal Pengajuan:</span>
                             <span className="font-bold text-stone-900">{tanggal || '-'}</span>
@@ -5564,6 +5570,11 @@ export const SubmissionForm: React.FC<SubmissionFormProps> = ({
                       Analisis Kecocokan Duplikat:
                     </span>
                     <div className="flex flex-wrap items-center gap-1.5">
+                      {activeMatch.matchedFactors.sameCode && (
+                        <span className="text-[11px] font-bold bg-stone-200 text-stone-900 border border-stone-300 px-2.5 py-1 rounded-lg font-mono">
+                          #️⃣ Kode Sama ({existingSub.kode})
+                        </span>
+                      )}
                       {activeMatch.matchedFactors.sameType && (
                         <span className="text-[11px] font-bold bg-purple-100 text-purple-900 border border-purple-200 px-2.5 py-1 rounded-lg">
                           🏷️ Jenis Pengajuan Sama ({existingSub.jenisPengajuan})

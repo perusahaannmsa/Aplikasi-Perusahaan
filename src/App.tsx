@@ -59,6 +59,13 @@ import { isPettyCashSubmission, getPettyCashCustodian, isInvoiceSubmission, isEx
 import { areNamesSimilar, toTitleCase } from './utils/nameConsolidation';
 import { deleteSubmissionDriveFolder } from './utils/googleDriveCleaner';
 import {
+  buildStrictDuplicateKey,
+  mergeDuplicateSubmissionGroup,
+  getSubmissionTotalValue,
+  TwoWaySyncPreview,
+  TwoWaySyncResult,
+} from './utils/duplicateDetector';
+import {
   hydrateCompanySignersFromServerSettings,
   resolveCompanySignerBundle,
   normalizeSignerCompanyId,
@@ -78,6 +85,7 @@ import {
   persistSubmissionsToLocalCaches,
   purgeAllLocalSubmissionCaches,
   addLocalDeletedSubmissionId,
+  removeLocalDeletedSubmissionId,
   getLocalDeletedSubmissionIds,
   saveLocalDeletedSubmissionIds,
   flushPendingFirestoreDeletes,
@@ -85,6 +93,10 @@ import {
   normalizeCompanyKey,
   getCompanyProfileFromFirestore,
   logoutFromFirebase,
+  recordPortalActivity,
+  clearPortalActivity,
+  isPortalSessionExpired,
+  setPortalSessionExpiredNotice,
   saveActivityLogToFirestore,
   getSubmissionFromFirestore,
   loadNpwpRecordsFromFirestore,
@@ -2122,20 +2134,91 @@ export default function App() {
     );
 
     let isDisposed = false;
+    let isForcingSessionLogout = false;
     let unsubscribe: (() => void) | null = null;
-    const heartbeatTimer = window.setInterval(() => {
-      if (!isPublicPortalUrl && sessionStorage.getItem('NUSANTARA_SESSION_ACTIVE') === 'true') {
-        try {
-          localStorage.setItem('NUSANTARA_ACTIVE_TAB_HEARTBEAT', String(Date.now()));
-        } catch (_) {}
+    let lastActivityWriteMs = 0;
+
+    const forceExpireSession = async () => {
+      if (isPublicPortalUrl || isForcingSessionLogout || isDisposed) return;
+      isForcingSessionLogout = true;
+      try {
+        setPortalSessionExpiredNotice(
+          'Sesi Anda telah berakhir karena aplikasi tidak aktif atau ditutup lebih dari 30 menit. Silakan masukkan E-Mail dan Kata Sandi lagi.'
+        );
+        clearPortalActivity();
+        sessionStorage.removeItem('NUSANTARA_ACTIVE_VIEW');
+        localStorage.removeItem('NUSANTARA_ACTIVE_VIEW');
+        setIsInitialReconcileDone(false);
+        setIsCloudSyncing(false);
+        setUserProfile(null);
+        setAuthUser(null);
+        await logoutFromFirebase().catch(() => {});
+      } finally {
+        isForcingSessionLogout = false;
       }
-    }, 4000);
+    };
+
+    const handleUserInteraction = () => {
+      if (isPublicPortalUrl || isDisposed) return;
+      if (sessionStorage.getItem('NUSANTARA_SESSION_ACTIVE') !== 'true') return;
+      if (isPortalSessionExpired()) {
+        void forceExpireSession();
+        return;
+      }
+      const now = Date.now();
+      if (now - lastActivityWriteMs >= 10000) {
+        lastActivityWriteMs = now;
+        recordPortalActivity();
+      }
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (isPublicPortalUrl || isDisposed) return;
+      if (document.visibilityState === 'hidden') return;
+      if (sessionStorage.getItem('NUSANTARA_SESSION_ACTIVE') === 'true' && isPortalSessionExpired()) {
+        void forceExpireSession();
+      }
+    };
+
+    const handleStorageSync = (e: StorageEvent) => {
+      if (isPublicPortalUrl || isDisposed) return;
+      if (e.key === 'NUSANTARA_LAST_ACTIVITY_AT' && e.newValue === null) {
+        if (sessionStorage.getItem('NUSANTARA_SESSION_ACTIVE') === 'true') {
+          clearPortalActivity();
+          setIsInitialReconcileDone(false);
+          setUserProfile(null);
+          setAuthUser(null);
+        }
+      }
+    };
+
+    window.addEventListener('pointerdown', handleUserInteraction, { passive: true });
+    window.addEventListener('keydown', handleUserInteraction, { passive: true });
+    window.addEventListener('touchstart', handleUserInteraction, { passive: true });
+    window.addEventListener('scroll', handleUserInteraction, { passive: true });
+    window.addEventListener('click', handleUserInteraction, { passive: true });
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('storage', handleStorageSync);
+
+    const sessionTimeoutChecker = window.setInterval(() => {
+      if (!isPublicPortalUrl && sessionStorage.getItem('NUSANTARA_SESSION_ACTIVE') === 'true') {
+        if (isPortalSessionExpired()) {
+          void forceExpireSession();
+        }
+      }
+    }, 15000);
 
     const setupAuthLifecycle = async () => {
       if (isDisposed) return;
 
       unsubscribe = registerAuthChangeListener(async (user) => {
         if (isDisposed) return;
+
+        if (user && !isPublicPortalUrl && isPortalSessionExpired()) {
+          await forceExpireSession();
+          return;
+        }
 
         setAuthUser(user);
         if (!user) {
@@ -2147,9 +2230,8 @@ export default function App() {
           setIsInitialReconcileDone(false);
           if (!isPublicPortalUrl) {
             sessionStorage.setItem('NUSANTARA_SESSION_ACTIVE', 'true');
-            try {
-              localStorage.setItem('NUSANTARA_ACTIVE_TAB_HEARTBEAT', String(Date.now()));
-            } catch (_) {}
+            recordPortalActivity(true);
+            lastActivityWriteMs = Date.now();
           }
 
           // Determine cached company fallback immediately
@@ -2298,7 +2380,15 @@ export default function App() {
 
     return () => {
       isDisposed = true;
-      window.clearInterval(heartbeatTimer);
+      window.clearInterval(sessionTimeoutChecker);
+      window.removeEventListener('pointerdown', handleUserInteraction);
+      window.removeEventListener('keydown', handleUserInteraction);
+      window.removeEventListener('touchstart', handleUserInteraction);
+      window.removeEventListener('scroll', handleUserInteraction);
+      window.removeEventListener('click', handleUserInteraction);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('storage', handleStorageSync);
       if (unsubscribe) unsubscribe();
     };
   }, []);
@@ -2455,6 +2545,293 @@ export default function App() {
         idLows.forEach((id) => next.delete(id));
         return next;
       });
+    }
+  };
+
+  const computeTwoWaySyncPlan = async () => {
+    await resetFirestoreQuotaCooldown().catch(() => {});
+    const [, cloudRes] = await withTimeout(
+      Promise.all([
+        ensureServerBackupLoaded(true),
+        loadSubmissionsFromFirestoreSafe(activeCompForSync),
+      ]),
+      16000,
+      'Memeriksa data Aplikasi & Cloud Firestore'
+    );
+
+    const delIds = getLocalDeletedSubmissionIds();
+    const bestBackup = getBestBackupForCompany(activeCompForSync);
+    const appPool = mergeSubmissionsSafely([submissionsRef.current, bestBackup], delIds);
+    const cloudList = cloudRes.ok ? cloudRes.list : [];
+
+    const appIdSet = new Set(appPool.map((s) => normalizeSubId(s.id)).filter(Boolean));
+    const cloudIdSet = new Set(cloudList.map((s) => normalizeSubId(s.id)).filter(Boolean));
+
+    const countStrictExtraCopies = (list: Submission[]): number => {
+      const groups = new Map<string, number>();
+      list.forEach((s) => {
+        const k = buildStrictDuplicateKey(s, activeCompForSync);
+        if (k) groups.set(k, (groups.get(k) || 0) + 1);
+      });
+      let extra = 0;
+      groups.forEach((cnt) => {
+        if (cnt > 1) extra += cnt - 1;
+      });
+      return extra;
+    };
+
+    const appDuplicateCopiesToRemove = countStrictExtraCopies(appPool);
+    const cloudDuplicateCopiesToRemove = countStrictExtraCopies(cloudList);
+
+    const appStrictKeys = new Set(
+      appPool.map((s) => buildStrictDuplicateKey(s, activeCompForSync)).filter(Boolean) as string[]
+    );
+    const cloudStrictKeys = new Set(
+      cloudList.map((s) => buildStrictDuplicateKey(s, activeCompForSync)).filter(Boolean) as string[]
+    );
+
+    const combinedById = mergeSubmissionsSafely([appPool, cloudList], delIds);
+    const grouped = new Map<string, Submission[]>();
+    combinedById.forEach((sub) => {
+      const strictKey = buildStrictDuplicateKey(sub, activeCompForSync);
+      const groupKey = strictKey || `__id__:${normalizeSubId(sub.id)}`;
+      const arr = grouped.get(groupKey) || [];
+      arr.push(sub);
+      grouped.set(groupKey, arr);
+    });
+
+    const winners: Submission[] = [];
+    const winnersToUpload: Submission[] = [];
+    const losersToDelete: Submission[] = [];
+    const loserGroupKeyMap = new Map<string, string>();
+    const loserIdsToDeleteInCloud: string[] = [];
+    const sampleDuplicateGroups: TwoWaySyncPreview['sampleDuplicateGroups'] = [];
+    let duplicateGroupCount = 0;
+    let missingInAppCount = 0;
+    let missingInCloudCount = 0;
+
+    grouped.forEach((group, groupKey) => {
+      const isStrictGroup = !groupKey.startsWith('__id__:');
+      if (group.length > 1 && isStrictGroup) {
+        duplicateGroupCount++;
+        const { winner, losers, didMergeData } = mergeDuplicateSubmissionGroup(group, cloudIdSet);
+        winners.push(winner);
+        losers.forEach((l) => {
+          losersToDelete.push(l);
+          loserGroupKeyMap.set(normalizeSubId(l.id), groupKey);
+          if (cloudIdSet.has(normalizeSubId(l.id))) {
+            loserIdsToDeleteInCloud.push(l.id);
+          }
+        });
+
+        const winIdLow = normalizeSubId(winner.id);
+        const inCloud = cloudIdSet.has(winIdLow);
+        const inAppStrict = appStrictKeys.has(groupKey);
+        const inCloudStrict = cloudStrictKeys.has(groupKey);
+
+        if (!inAppStrict) missingInAppCount++;
+        if (!inCloudStrict) missingInCloudCount++;
+        if (!inCloud || didMergeData) {
+          winnersToUpload.push(winner);
+        }
+
+        if (sampleDuplicateGroups.length < 20) {
+          sampleDuplicateGroups.push({
+            kode: winner.kode || '-',
+            tanggal: winner.tanggal || '-',
+            dibayarkanKepada: winner.dibayarkanKepada || '-',
+            jenisPengajuan: winner.jenisPengajuan || '-',
+            total: getSubmissionTotalValue(winner),
+            copyCount: group.length,
+          });
+        }
+      } else {
+        const single = group[0];
+        winners.push(single);
+        const idLow = normalizeSubId(single.id);
+        const inCloud = cloudIdSet.has(idLow);
+        const inApp = appIdSet.has(idLow);
+        if (!inApp) missingInAppCount++;
+        if (!inCloud) {
+          missingInCloudCount++;
+          winnersToUpload.push(single);
+        }
+      }
+    });
+
+    const sortedWinners = sortSubmissionsList(winners);
+    const preview: TwoWaySyncPreview = {
+      companyId: activeCompForSync,
+      companyName: activeCompNameForSync,
+      appCountBefore: appPool.length,
+      cloudCountBefore: cloudList.length,
+      cloudOk: cloudRes.ok,
+      cloudError: cloudRes.error,
+      duplicateGroupCount,
+      duplicateCopiesToRemove: losersToDelete.length,
+      appDuplicateCopiesToRemove,
+      cloudDuplicateCopiesToRemove,
+      missingInAppCount,
+      missingInCloudCount,
+      finalCleanTotal: sortedWinners.length,
+      sampleDuplicateGroups,
+    };
+
+    return {
+      preview,
+      winners: sortedWinners,
+      winnersToUpload,
+      losersToDelete,
+      loserGroupKeyMap,
+      loserIdsToDeleteInCloud,
+      confirmedCloudIds: cloudIdSet,
+    };
+  };
+
+  const handlePreviewTwoWaySync = async (): Promise<TwoWaySyncPreview> => {
+    const plan = await computeTwoWaySyncPlan();
+    return plan.preview;
+  };
+
+  const handleExecuteTwoWaySync = async (): Promise<TwoWaySyncResult> => {
+    setIsCloudSyncing(true);
+    setCloudSyncNotice('Memeriksa & menyinkronkan 2 arah (Aplikasi ↔ Cloud Firestore) tanpa kehilangan data...');
+    try {
+      const plan = await computeTwoWaySyncPlan();
+      const {
+        preview,
+        winners,
+        winnersToUpload,
+        losersToDelete,
+        loserGroupKeyMap,
+        confirmedCloudIds,
+      } = plan;
+
+      if (!preview.cloudOk) {
+        const errMsg = preview.cloudError || 'Cloud Firestore belum bisa diakses. Pastikan login & koneksi aktif.';
+        setCloudSyncNotice(`⚠️ Sinkron 2 arah dibatalkan: ${errMsg}`);
+        return {
+          ok: false,
+          error: errMsg,
+          finalCleanTotal: preview.appCountBefore,
+          removedDuplicatesCount: 0,
+          pulledToAppCount: 0,
+          uploadedToCloudCount: 0,
+        };
+      }
+
+      // 1. Pastikan seluruh winner bebas dari tombstone lokal & upload yang belum ada / tergabung ke Firestore dulu
+      winners.forEach((w) => removeLocalDeletedSubmissionId(w.id));
+
+      let uploadedCount = 0;
+      const savedUploadIds = new Set<string>();
+      const failedUploadGroupKeys = new Set<string>();
+
+      if (winnersToUpload.length > 0) {
+        const uploadRes = await restoreSubmissionsToFirestore(winnersToUpload, activeCompForSync, activeCompNameForSync);
+        uploadedCount = uploadRes.successCount || 0;
+        winnersToUpload.slice(0, uploadedCount).forEach((w) => savedUploadIds.add(normalizeSubId(w.id)));
+
+        if (uploadedCount === 0 && winnersToUpload.length > 0) {
+          const errMsg = uploadRes.error || 'Gagal mengupload data ke Cloud Firestore. Pembersihan dibatalkan agar tidak ada data hilang.';
+          markPendingFirestoreIds(winnersToUpload.map((w) => w.id));
+          setCloudSyncNotice(`❌ ${errMsg}`);
+          return {
+            ok: false,
+            error: errMsg,
+            finalCleanTotal: preview.appCountBefore,
+            removedDuplicatesCount: 0,
+            pulledToAppCount: 0,
+            uploadedToCloudCount: 0,
+          };
+        }
+
+        if (uploadedCount < winnersToUpload.length) {
+          const unsaved = winnersToUpload.slice(uploadedCount);
+          markPendingFirestoreIds(unsaved.map((w) => w.id));
+          unsaved.forEach((w) => {
+            const gk = buildStrictDuplicateKey(w, activeCompForSync);
+            if (gk) failedUploadGroupKeys.add(gk);
+          });
+        }
+      }
+
+      // 2. Hanya hapus salinan duplikat yang winner-nya sudah aman di Cloud
+      const safeLosers = losersToDelete.filter((l) => {
+        const gk = loserGroupKeyMap.get(normalizeSubId(l.id));
+        return !gk || !failedUploadGroupKeys.has(gk);
+      });
+      const keptLosers = losersToDelete.filter((l) => !safeLosers.includes(l));
+      const safeLoserIds = safeLosers.map((l) => l.id);
+      const safeLoserCloudIds = safeLosers
+        .filter((l) => confirmedCloudIds.has(normalizeSubId(l.id)))
+        .map((l) => l.id);
+
+      // Catat tombstone hanya untuk salinan duplikat yang dihapus (TIDAK menghapus Google Drive!)
+      safeLoserIds.forEach((id) => addLocalDeletedSubmissionId(id));
+
+      const finalCleanList = sortSubmissionsList([...winners, ...keptLosers]);
+      submissionsRef.current = finalCleanList;
+      serverBackupSubmissionsRef.current = finalCleanList;
+      saveSubmissionsToStorage(finalCleanList);
+
+      // 3. Sinkronkan daftar bersih ke server backend (hapus loser + simpan winner)
+      try {
+        await fetch('/api/sync-submissions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            submissions: finalCleanList,
+            deletedIds: safeLoserIds,
+            clearDeletedIds: winners.map((w) => w.id),
+          }),
+        }).catch(() => {});
+      } catch (_) {}
+
+      // 4. Hapus dokumen duplikat di Cloud Firestore (TANPA menyentuh folder Google Drive)
+      if (safeLoserCloudIds.length > 0) {
+        const CHUNK = 8;
+        for (let i = 0; i < safeLoserCloudIds.length; i += CHUNK) {
+          const chunk = safeLoserCloudIds.slice(i, i + CHUNK);
+          await Promise.all(
+            chunk.map((id) => deleteSubmissionFromFirestore(id).catch(() => null))
+          );
+        }
+      }
+
+      // 5. Perbarui status sinkronisasi Cloud
+      const nextCloudIds = new Set(confirmedCloudIds);
+      savedUploadIds.forEach((id) => nextCloudIds.add(id));
+      safeLoserIds.forEach((id) => nextCloudIds.delete(normalizeSubId(id)));
+      setCloudSyncedIds(nextCloudIds);
+      setHasCloudInventory(true);
+      clearPendingFirestoreIds([...Array.from(savedUploadIds), ...safeLoserIds]);
+      setSyncListenerEpoch((n) => n + 1);
+
+      const summaryText = `✅ Bersih & Tersinkron 2 Arah! ${finalCleanList.length} transaksi bersih di Aplikasi & Firestore (${safeLoserIds.length} duplikat dihapus, ${preview.missingInAppCount} ditarik ke Aplikasi, ${uploadedCount} diupload ke Firestore).`;
+      setCloudSyncNotice(summaryText);
+      setTimeout(() => setCloudSyncNotice(null), 7000);
+
+      return {
+        ok: true,
+        finalCleanTotal: finalCleanList.length,
+        removedDuplicatesCount: safeLoserIds.length,
+        pulledToAppCount: preview.missingInAppCount,
+        uploadedToCloudCount: uploadedCount,
+      };
+    } catch (err: any) {
+      const errMsg = err?.message || String(err);
+      setCloudSyncNotice(`❌ Gagal sinkronisasi 2 arah: ${errMsg}`);
+      return {
+        ok: false,
+        error: errMsg,
+        finalCleanTotal: submissionsRef.current.length,
+        removedDuplicatesCount: 0,
+        pulledToAppCount: 0,
+        uploadedToCloudCount: 0,
+      };
+    } finally {
+      setIsCloudSyncing(false);
     }
   };
 
@@ -3402,9 +3779,8 @@ export default function App() {
       if (getPendingFirestoreSyncCount() > 0 && !isFirestoreQuotaExceeded()) {
         await flushFirestoreQueue().catch(() => {});
       }
-      sessionStorage.removeItem('NUSANTARA_SESSION_ACTIVE');
+      clearPortalActivity();
       sessionStorage.removeItem('NUSANTARA_ACTIVE_VIEW');
-      localStorage.removeItem('NUSANTARA_ACTIVE_TAB_HEARTBEAT');
       localStorage.removeItem('NUSANTARA_ACTIVE_VIEW');
       setViewInternal('list');
       setIsInitialReconcileDone(false);
@@ -3964,9 +4340,7 @@ export default function App() {
       <AuthGate
         onLoginSuccess={(user, initialData) => {
           sessionStorage.setItem('NUSANTARA_SESSION_ACTIVE', 'true');
-          try {
-            localStorage.setItem('NUSANTARA_ACTIVE_TAB_HEARTBEAT', String(Date.now()));
-          } catch (_) {}
+          recordPortalActivity(true);
           setAuthUser(user);
           setViewInternal('list');
           try {
@@ -4392,6 +4766,8 @@ export default function App() {
             onUploadSingleToFirestore={handleUploadSingleToFirestore}
             onUploadSelectedToFirestore={handleUploadSelectedToFirestore}
             onUploadUnsyncedToFirestore={handleUploadUnsyncedToFirestore}
+            onPreviewTwoWaySync={handlePreviewTwoWaySync}
+            onExecuteTwoWaySync={handleExecuteTwoWaySync}
             onBulkUpdateSubmissions={handleBulkUpdateSubmissions}
             unsyncedSubmissionIds={unsyncedSubmissionIds}
             cloudSyncedIds={cloudSyncedIds}

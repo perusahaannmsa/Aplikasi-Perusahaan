@@ -9,7 +9,7 @@ import {
   saveConnectedDrives,
 } from '../firebase';
 
-import { getOrCreateNestedFolder } from '../lib/googleWorkspaceAbsen';
+import { getOrCreateNestedFolder, trashDriveFileOrFolder } from '../lib/googleWorkspaceAbsen';
 
 export type DriveModuleKey = 'absen' | 'voucher' | 'memo' | 'pinjaman' | 'pph23';
 
@@ -17,16 +17,20 @@ export interface ScopedDriveCategory {
   key: DriveModuleKey;
   label: string;
   folderName: string;
+  directSubfolderName?: string;
   legacyFolderNames?: string[];
   description: string;
 }
 
+const EXCLUDED_ABSENSI_FOLDER_NAMES = new Set(['Cadangan-Data-Absensi']);
+
 export const SCOPED_DRIVE_CATEGORIES: ScopedDriveCategory[] = [
   {
     key: 'absen',
-    label: 'Absen Karyawan',
+    label: 'Absen Karyawan (Uang Makan)',
     folderName: 'ABSENSI-NMSA-APP',
-    description: 'Laporan absensi harian, uang makan, rekening koran & petty cash lapangan.',
+    directSubfolderName: 'Laporan-Absensi-Uang-Makan',
+    description: 'Langsung membuka folder Laporan-Absensi-Uang-Makan tanpa melalui folder cadangan data absensi.',
   },
   {
     key: 'voucher',
@@ -75,6 +79,7 @@ export interface ScopedRootFolderStatus {
   category: ScopedDriveCategory;
   exists: boolean;
   folder: ScopedDriveFile | null;
+  deprecatedBackupFolder?: ScopedDriveFile | null;
 }
 
 export interface RegisteredAccountStorageSnapshot {
@@ -243,37 +248,101 @@ export const loadRegisteredAccountScopedDrive = async (
   );
 
   const allowedFolderIds = new Set<string>();
-  const roots: ScopedRootFolderStatus[] = SCOPED_DRIVE_CATEGORIES.map((category) => {
-    const acceptedNames = new Set([category.folderName, ...(category.legacyFolderNames || [])]);
-    const matches = allowedFolders.filter((f) => acceptedNames.has(f.name));
-    // Prefer canonical primary folderName over legacy if both exist
-    matches.sort((a, b) => {
-      if (a.name === category.folderName && b.name !== category.folderName) return -1;
-      if (b.name === category.folderName && a.name !== category.folderName) return 1;
-      return 0;
-    });
-    // Register all matching root folder IDs (so nested browsing works reliably), and pick primary
-    matches.forEach((m) => {
-      if (m.id) allowedFolderIds.add(m.id);
-    });
-    const best = matches[0] || null;
-    return {
-      category,
-      exists: Boolean(best),
-      folder: best
-        ? {
-            id: best.id,
-            name: best.name,
-            mimeType: best.mimeType,
-            isFolder: true,
-            modifiedTime: best.modifiedTime,
-            webViewLink:
-              best.webViewLink || `https://drive.google.com/drive/folders/${best.id}`,
-            parents: best.parents,
+  const roots: ScopedRootFolderStatus[] = await Promise.all(
+    SCOPED_DRIVE_CATEGORIES.map(async (category) => {
+      const acceptedNames = new Set([category.folderName, ...(category.legacyFolderNames || [])]);
+      const matches = allowedFolders.filter((f) => acceptedNames.has(f.name));
+      // Prefer canonical primary folderName over legacy if both exist
+      matches.sort((a, b) => {
+        if (a.name === category.folderName && b.name !== category.folderName) return -1;
+        if (b.name === category.folderName && a.name !== category.folderName) return 1;
+        return 0;
+      });
+      // Register all matching root folder IDs (so nested browsing works reliably), and pick primary
+      matches.forEach((m) => {
+        if (m.id) allowedFolderIds.add(m.id);
+      });
+      const best = matches[0] || null;
+
+      // If category specifies directSubfolderName (e.g. absen -> Laporan-Absensi-Uang-Makan),
+      // resolve straight into that target folder and detect deprecated Cadangan-Data-Absensi if present.
+      if (best && category.directSubfolderName) {
+        try {
+          const safeParentId = String(best.id).replace(/'/g, "\\'");
+          const subQ = `'${safeParentId}' in parents and mimeType = '${FOLDER_MIME}' and trashed = false`;
+          const subUrl =
+            `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(subQ)}` +
+            `&spaces=drive&pageSize=30&orderBy=modifiedTime desc` +
+            `&fields=files(id,name,mimeType,modifiedTime,webViewLink,parents)`;
+          const subRes = await fetch(subUrl, {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          if (subRes.ok) {
+            const subData = await subRes.json();
+            const subFiles: any[] = Array.isArray(subData?.files) ? subData.files : [];
+            const directTarget = subFiles.find(
+              (sf) => sf && sf.name === category.directSubfolderName
+            );
+            const deprecatedBackup = subFiles.find(
+              (sf) => sf && EXCLUDED_ABSENSI_FOLDER_NAMES.has(sf.name)
+            );
+            if (directTarget?.id) {
+              allowedFolderIds.add(directTarget.id);
+            }
+            return {
+              category,
+              exists: Boolean(directTarget),
+              folder: directTarget
+                ? {
+                    id: directTarget.id,
+                    name: directTarget.name,
+                    mimeType: directTarget.mimeType,
+                    isFolder: true,
+                    modifiedTime: directTarget.modifiedTime,
+                    webViewLink:
+                      directTarget.webViewLink ||
+                      `https://drive.google.com/drive/folders/${directTarget.id}`,
+                    parents: directTarget.parents,
+                  }
+                : null,
+              deprecatedBackupFolder: deprecatedBackup
+                ? {
+                    id: deprecatedBackup.id,
+                    name: deprecatedBackup.name,
+                    mimeType: deprecatedBackup.mimeType,
+                    isFolder: true,
+                    modifiedTime: deprecatedBackup.modifiedTime,
+                    webViewLink:
+                      deprecatedBackup.webViewLink ||
+                      `https://drive.google.com/drive/folders/${deprecatedBackup.id}`,
+                    parents: deprecatedBackup.parents,
+                  }
+                : null,
+            };
           }
-        : null,
-    };
-  });
+        } catch (subErr) {
+          console.warn(`Gagal membaca subfolder langsung ${category.directSubfolderName}:`, subErr);
+        }
+      }
+
+      return {
+        category,
+        exists: Boolean(best),
+        folder: best
+          ? {
+              id: best.id,
+              name: best.name,
+              mimeType: best.mimeType,
+              isFolder: true,
+              modifiedTime: best.modifiedTime,
+              webViewLink:
+                best.webViewLink || `https://drive.google.com/drive/folders/${best.id}`,
+              parents: best.parents,
+            }
+          : null,
+      };
+    })
+  );
 
   return {
     email: cleanEmail,
@@ -349,27 +418,29 @@ export const fetchScopedFolderChildren = async (
       const data = await res.json();
       const raw: any[] = Array.isArray(data?.files) ? data.files : [];
 
-      return raw.map((f) => {
-        const isFolder = f.mimeType === FOLDER_MIME;
-        if (isFolder && f.id) {
-          allowedFolderIds.add(f.id);
-        }
-        return {
-          id: f.id,
-          name: f.name,
-          mimeType: f.mimeType || 'application/octet-stream',
-          isFolder,
-          size: f.size ? parseInt(String(f.size), 10) : undefined,
-          modifiedTime: f.modifiedTime,
-          webViewLink:
-            f.webViewLink ||
-            (isFolder
-              ? `https://drive.google.com/drive/folders/${f.id}`
-              : `https://drive.google.com/file/d/${f.id}/view`),
-          webContentLink: f.webContentLink,
-          parents: f.parents,
-        };
-      });
+      return raw
+        .filter((f) => !(f && EXCLUDED_ABSENSI_FOLDER_NAMES.has(f.name)))
+        .map((f) => {
+          const isFolder = f.mimeType === FOLDER_MIME;
+          if (isFolder && f.id) {
+            allowedFolderIds.add(f.id);
+          }
+          return {
+            id: f.id,
+            name: f.name,
+            mimeType: f.mimeType || 'application/octet-stream',
+            isFolder,
+            size: f.size ? parseInt(String(f.size), 10) : undefined,
+            modifiedTime: f.modifiedTime,
+            webViewLink:
+              f.webViewLink ||
+              (isFolder
+                ? `https://drive.google.com/drive/folders/${f.id}`
+                : `https://drive.google.com/file/d/${f.id}/view`),
+            webContentLink: f.webContentLink,
+            parents: f.parents,
+          };
+        });
     },
     {
       actionName: 'Baca Isi Folder Google Drive',
@@ -392,20 +463,45 @@ export const initializeScopedRootFolder = async (
   if (!category) {
     throw new Error(`Kategori folder '${moduleKey}' tidak dikenali.`);
   }
+  const targetPath = category.directSubfolderName
+    ? [category.folderName, category.directSubfolderName]
+    : [category.folderName];
+  const targetDisplayName = category.directSubfolderName || category.folderName;
+
   const folderId = await executeDriveApiWithAutoRefresh(
-    async (liveToken) => getOrCreateNestedFolder(liveToken || token, [category.folderName]),
+    async (liveToken) => getOrCreateNestedFolder(liveToken || token, targetPath),
     {
-      actionName: `Siapkan Folder ${category.folderName}`,
+      actionName: `Siapkan Folder ${targetDisplayName}`,
       targetEmail: cleanEmail,
       interactiveIfRequired: true,
     }
   );
   return {
     id: folderId,
-    name: category.folderName,
+    name: targetDisplayName,
     mimeType: FOLDER_MIME,
     isFolder: true,
     modifiedTime: new Date().toISOString(),
     webViewLink: `https://drive.google.com/drive/folders/${folderId}`,
   };
 };
+
+/**
+ * Moves a deprecated backup folder (such as Cadangan-Data-Absensi) to Google Drive Trash.
+ */
+export const removeDeprecatedDriveFolder = async (
+  accountEmail: string,
+  folderId: string
+): Promise<void> => {
+  const cleanEmail = (accountEmail || '').trim().toLowerCase();
+  const token = await assertRegisteredAccountAndGetToken(cleanEmail);
+  await executeDriveApiWithAutoRefresh(
+    async (liveToken) => trashDriveFileOrFolder(liveToken || token, folderId),
+    {
+      actionName: 'Hapus Folder Cadangan-Data-Absensi',
+      targetEmail: cleanEmail,
+      interactiveIfRequired: true,
+    }
+  );
+};
+

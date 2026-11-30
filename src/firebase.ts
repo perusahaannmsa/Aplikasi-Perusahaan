@@ -932,7 +932,7 @@ export const initializeFirebaseApp = (_customConfig?: any): boolean => {
     firestoreDb = createSafeFirestoreInstance(firebaseApp, dbId);
     registerFirestoreInstance(firestoreDb);
     firebaseAuth = getAuth(firebaseApp);
-    // Keep primary Firebase Auth session permanently persisted across refreshes & new tabs
+    // Keep Firebase Auth persistence so F5 / <30min reopen works, while enforcing 30-minute inactivity timeout
     setPersistence(firebaseAuth, browserLocalPersistence).catch(() => {});
     
     // Register listener for auth states
@@ -942,7 +942,7 @@ export const initializeFirebaseApp = (_customConfig?: any): boolean => {
       console.log('📡 Auth State Modified. User logged in:', user ? user.email : 'NONE');
       if (user) {
         resetFirestorePermissionDenied();
-        if (!isFirestoreQuotaExceeded()) {
+        if (!isFirestoreQuotaExceeded() && !isPortalSessionExpired()) {
           testConnection();
         }
       }
@@ -1383,6 +1383,68 @@ function handleFirestoreError(error: unknown, operationType: OperationType, path
   }
 }
 
+// ═════════ PORTAL LOGIN SESSION TIMEOUT (30 MENIT) ═════════
+export const PORTAL_SESSION_TIMEOUT_MS = 30 * 60 * 1000; // 30 menit
+const PORTAL_LAST_ACTIVITY_KEY = 'NUSANTARA_LAST_ACTIVITY_AT';
+const PORTAL_SESSION_EXPIRED_NOTICE_KEY = 'NUSANTARA_SESSION_EXPIRED_NOTICE';
+
+export const recordPortalActivity = (clearExpiredNotice = false): void => {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(PORTAL_LAST_ACTIVITY_KEY, String(Date.now()));
+    if (clearExpiredNotice) {
+      sessionStorage.removeItem(PORTAL_SESSION_EXPIRED_NOTICE_KEY);
+    }
+  } catch (_) {}
+};
+
+export const clearPortalActivity = (): void => {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(PORTAL_LAST_ACTIVITY_KEY);
+    localStorage.removeItem('NUSANTARA_ACTIVE_TAB_HEARTBEAT');
+    sessionStorage.removeItem('NUSANTARA_SESSION_ACTIVE');
+  } catch (_) {}
+};
+
+export const setPortalSessionExpiredNotice = (message: string): void => {
+  if (typeof window === 'undefined') return;
+  try {
+    sessionStorage.setItem(PORTAL_SESSION_EXPIRED_NOTICE_KEY, message);
+  } catch (_) {}
+};
+
+export const consumePortalSessionExpiredNotice = (): string | null => {
+  if (typeof window === 'undefined') return null;
+  try {
+    const msg = sessionStorage.getItem(PORTAL_SESSION_EXPIRED_NOTICE_KEY);
+    if (msg) {
+      sessionStorage.removeItem(PORTAL_SESSION_EXPIRED_NOTICE_KEY);
+    }
+    return msg;
+  } catch (_) {
+    return null;
+  }
+};
+
+export const isPortalSessionExpired = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  try {
+    const rawLast = localStorage.getItem(PORTAL_LAST_ACTIVITY_KEY);
+    if (!rawLast) {
+      // If user has never recorded activity under the 30-min policy, require fresh login
+      return true;
+    }
+    const lastTs = Number(rawLast);
+    if (!Number.isFinite(lastTs) || lastTs <= 0) {
+      return true;
+    }
+    return Date.now() - lastTs > PORTAL_SESSION_TIMEOUT_MS;
+  } catch (_) {
+    return false;
+  }
+};
+
 // Firebase Auth API Wrappers
 export const loginToFirebase = async (email: string, password: string): Promise<User> => {
   if (!firebaseAuth) {
@@ -1394,10 +1456,14 @@ export const loginToFirebase = async (email: string, password: string): Promise<
   }
   try {
     await setPersistence(firebaseAuth, browserLocalPersistence).catch(() => {});
+    // Record fresh session timestamp BEFORE signInWithEmailAndPassword fires onAuthStateChanged
+    recordPortalActivity(true);
     const creds = await signInWithEmailAndPassword(firebaseAuth, cleanEmail, password);
     currentUser = creds.user;
+    recordPortalActivity(true);
     return creds.user;
   } catch (error) {
+    clearPortalActivity();
     console.error('Authentication Failed:', error);
     throw error;
   }
@@ -1447,6 +1513,7 @@ export const ensureUserProfile = async (
 };
 
 export const logoutFromFirebase = async (): Promise<void> => {
+  clearPortalActivity();
   if (!firebaseAuth) return;
   await signOut(firebaseAuth);
   currentUser = null;

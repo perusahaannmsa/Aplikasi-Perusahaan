@@ -3,10 +3,10 @@ import { createPortal } from 'react-dom';
 import { Submission, ActivityLog } from '../types';
 import { formatRupiah, formatDateIndonesian, isPettyCashSubmission, getPettyCashCustodian, isInvoiceSubmission, sortSubmissionsDescending } from '../utils';
 import { getVoucherShareLink } from '../utils/appLinks';
-import { Search, Eye, Edit2, Trash2, Calendar, MapPin, DollarSign, Plus, Copy, RefreshCw, Cloud, CloudUpload, FileText, Database, History, FileSpreadsheet, CheckCircle, AlertCircle, Printer, Check, ExternalLink, Coins, User, Bell, ChevronDown, Sparkles, Share2, Send, MoreVertical, Receipt, Building2, X, AlertTriangle, Info, Layers, Filter, CreditCard, Star, Download, RotateCcw, SlidersHorizontal, EyeOff } from 'lucide-react';
+import { Search, Eye, Edit2, Trash2, Calendar, MapPin, DollarSign, Plus, Copy, RefreshCw, Cloud, CloudUpload, FileText, Database, History, FileSpreadsheet, CheckCircle, AlertCircle, Printer, Check, ExternalLink, Coins, User, Bell, ChevronDown, Sparkles, Share2, Send, MoreVertical, Receipt, Building2, X, AlertTriangle, Info, Layers, Filter, CreditCard, Star, Download, RotateCcw, SlidersHorizontal, EyeOff, ArrowLeftRight, Loader2 } from 'lucide-react';
 import { loadActivityLogsFromFirestore, isFirebaseConfigured, triggerGoogleDriveAutoRefresh } from '../firebase';
 import { LiveClock } from './LiveClock';
-import { normalizeText, extractYearMonth, normalizeExactTransactionCode } from '../utils/duplicateDetector';
+import { normalizeText, extractYearMonth, normalizeExactTransactionCode, normalizeExactDateKey, getSubmissionTotalValue, TwoWaySyncPreview, TwoWaySyncResult } from '../utils/duplicateDetector';
 import { F1SignaturesBlock } from './F1SignaturesBlock';
 import { SignerSettingsModal, SignerConfigItem } from './SignerSettingsModal';
 import {
@@ -45,6 +45,8 @@ interface SubmissionsListProps {
   onUploadSingleToFirestore?: (submission: Submission) => void;
   onUploadSelectedToFirestore?: (submissions: Submission[]) => void;
   onUploadUnsyncedToFirestore?: () => void;
+  onPreviewTwoWaySync?: () => Promise<TwoWaySyncPreview>;
+  onExecuteTwoWaySync?: () => Promise<TwoWaySyncResult>;
   unsyncedSubmissionIds?: Set<string>;
   cloudSyncedIds?: Set<string>;
   uploadingSubmissionIds?: Set<string>;
@@ -82,6 +84,8 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
   onUploadSingleToFirestore,
   onUploadSelectedToFirestore,
   onUploadUnsyncedToFirestore,
+  onPreviewTwoWaySync,
+  onExecuteTwoWaySync,
   unsyncedSubmissionIds,
   cloudSyncedIds,
   uploadingSubmissionIds,
@@ -250,6 +254,53 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
   );
   const [isListPrintPreviewOpen, setIsListPrintPreviewOpen] = useState(false);
   const [isListSignerModalOpen, setIsListSignerModalOpen] = useState(false);
+
+  const [isTwoWaySyncModalOpen, setIsTwoWaySyncModalOpen] = useState(false);
+  const [twoWaySyncPreview, setTwoWaySyncPreview] = useState<TwoWaySyncPreview | null>(null);
+  const [isLoadingTwoWayPreview, setIsLoadingTwoWayPreview] = useState(false);
+  const [isExecutingTwoWaySync, setIsExecutingTwoWaySync] = useState(false);
+  const [twoWaySyncResult, setTwoWaySyncResult] = useState<TwoWaySyncResult | null>(null);
+  const [twoWaySyncError, setTwoWaySyncError] = useState<string | null>(null);
+
+  const handleOpenTwoWaySyncModal = async () => {
+    setIsTwoWaySyncModalOpen(true);
+    setTwoWaySyncResult(null);
+    setTwoWaySyncError(null);
+    setTwoWaySyncPreview(null);
+    if (!onPreviewTwoWaySync) {
+      setTwoWaySyncError('Fitur sinkronisasi 2 arah belum tersedia.');
+      return;
+    }
+    setIsLoadingTwoWayPreview(true);
+    try {
+      const preview = await onPreviewTwoWaySync();
+      setTwoWaySyncPreview(preview);
+    } catch (err: any) {
+      setTwoWaySyncError(err?.message || 'Gagal memeriksa data Aplikasi & Cloud Firestore.');
+    } finally {
+      setIsLoadingTwoWayPreview(false);
+    }
+  };
+
+  const handleConfirmExecuteTwoWaySync = async () => {
+    if (!onExecuteTwoWaySync || isExecutingTwoWaySync) return;
+    setIsExecutingTwoWaySync(true);
+    setTwoWaySyncError(null);
+    try {
+      const res = await onExecuteTwoWaySync();
+      setTwoWaySyncResult(res);
+      if (!res.ok) {
+        setTwoWaySyncError(res.error || 'Sinkronisasi 2 arah gagal diselesaikan.');
+      } else if (onPreviewTwoWaySync) {
+        const refreshed = await onPreviewTwoWaySync().catch(() => null);
+        if (refreshed) setTwoWaySyncPreview(refreshed);
+      }
+    } catch (err: any) {
+      setTwoWaySyncError(err?.message || 'Terjadi kesalahan saat menyinkronkan data.');
+    } finally {
+      setIsExecutingTwoWaySync(false);
+    }
+  };
 
   useEffect(() => {
     const syncListSigners = () => {
@@ -521,7 +572,8 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
     };
   }, [acknowledgedDuplicateIds, checkedDiffDateIds, acknowledgedAllHistoryTimestamp]);
 
-  // Seluruh kelompok duplikat ketat (100% sama: Bulan sama + Kode Transaksi 100% sama + Penerima sama + Jenis Transaksi sama + Total Nominal sama)
+  // Seluruh kelompok duplikat KETAT (100% sama: Tanggal exact sama + Kode Transaksi 100% sama + Penerima sama + Jenis Transaksi sama + Total Nominal sama)
+  // Jika tanggal berbeda ATAU nomor/kode dokumen berbeda, tidak dianggap duplikat.
   const duplicateClusters = useMemo(() => {
     if (!submissions || submissions.length < 2) return [];
 
@@ -537,18 +589,19 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
 
     submissions.forEach(sub => {
       if (!sub || !sub.id) return;
-      const yearMonth = extractYearMonth(sub.tanggal);
-      const subTotal = (sub.items || []).reduce((acc, it) => acc + (Number(it.total) || 0), 0) || (sub as any).nominal || 0;
+      const exactDate = normalizeExactDateKey(sub.tanggal);
+      const yearMonth = extractYearMonth(sub.tanggal) || exactDate.substring(0, 7);
+      const subTotal = getSubmissionTotalValue(sub);
       const cleanRec = normalizeText(sub.dibayarkanKepada);
       const cleanJenis = normalizeText(sub.jenisPengajuan);
       const exactKode = normalizeExactTransactionCode(sub.kode);
-      if (!yearMonth || !cleanRec || !cleanJenis || !exactKode || exactKode === '-' || subTotal <= 0) return;
+      if (!exactDate || !cleanRec || !cleanJenis || !exactKode || exactKode === '-' || subTotal <= 0) return;
 
-      const key = `${yearMonth}|${exactKode}|${cleanRec}|${cleanJenis}|${subTotal}`;
+      const key = `${exactDate}|${exactKode}|${cleanRec}|${cleanJenis}|${subTotal}`;
       if (!map.has(key)) {
         map.set(key, {
           key,
-          yearMonth,
+          yearMonth: exactDate || yearMonth || '-',
           kode: exactKode,
           recipientName: sub.dibayarkanKepada || 'Tanpa Nama',
           jenisPengajuan: sub.jenisPengajuan || '-',
@@ -568,7 +621,7 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
       .sort((a, b) => b.submissions.length - a.submissions.length);
   }, [submissions]);
 
-  // Seluruh ID yang terkelompok 100% sama dalam bulan yang sama
+  // Seluruh ID yang terkelompok 100% sama (Tanggal sama + Kode sama + Data & Nominal sama)
   const duplicateSubmissionIds = useMemo(() => {
     const ids = new Set<string>();
     duplicateClusters.forEach(cluster => {
@@ -577,17 +630,13 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
     return ids;
   }, [duplicateClusters]);
 
-  // Deteksi transaksi duplikat KETAT (berdasarkan bulan yang sama):
-  // 1) 100% Sama Semua (Tanggal sama + Kode Transaksi 100% sama angka/huruf/garis miring + Nominal sama + Penerima sama + Jenis Transaksi sama)
-  // 2) Sama Bulan & Transaksi 100%, Beda Tanggal (Bulan YYYY-MM sama + Kode Transaksi 100% sama + Nominal sama + Penerima sama + Jenis Transaksi sama, tanggal berbeda)
-  // 3) No-Kode Voucher Duplikat 100% sama di bulan yang sama (opsional di dropdown)
-  // Transaksi yang sudah ditandai SAH dikecualikan sebelum menghitung pasangan aktif.
+  // Deteksi transaksi duplikat KETAT:
+  // Duplikat HANYA jika Tanggal sama + Kode Transaksi 100% sama + Nominal sama + Penerima sama + Jenis Transaksi sama.
+  // Beda tanggal atau beda kode dokumen BUKAN duplikat (tetap tersimpan sebagai opsi cek sekunder di dropdown).
   const duplicateInspection = useMemo(() => {
     const exactSameGroups = new Map<string, Submission[]>();
     const sameMonthTxGroups = new Map<string, Submission[]>();
     const codeMonthGroups = new Map<string, Submission[]>();
-
-    const normalizeDateKey = (rawDate?: string) => String(rawDate || '').trim().substring(0, 10);
 
     (submissions || []).forEach((sub) => {
       if (!sub || !sub.id) return;
@@ -596,8 +645,8 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
       const yearMonth = extractYearMonth(sub.tanggal);
       if (!yearMonth) return;
 
-      const exactDate = normalizeDateKey(sub.tanggal);
-      const subTotal = (sub.items || []).reduce((acc, it) => acc + (Number(it.total) || 0), 0) || Number((sub as any).nominal) || 0;
+      const exactDate = normalizeExactDateKey(sub.tanggal);
+      const subTotal = getSubmissionTotalValue(sub);
       const cleanRec = normalizeText(sub.dibayarkanKepada);
       const cleanJenis = normalizeText(sub.jenisPengajuan);
       const exactKode = normalizeExactTransactionCode(sub.kode);
@@ -632,14 +681,10 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
     const groupCountMap = new Map<string, number>();
     let duplicateGroupCount = 0;
 
-    exactSameGroups.forEach((group) => {
+    exactSameGroups.forEach((group, exactKey) => {
       if (group.length >= 2) {
         duplicateGroupCount++;
-        const first = group[0];
-        const ym = extractYearMonth(first.tanggal) || '';
-        const total = (first.items || []).reduce((acc, it) => acc + (Number(it.total) || 0), 0) || Number((first as any).nominal) || 0;
-        const firstKode = normalizeExactTransactionCode(first.kode);
-        const sortClusterKey = `STRICT:${ym}|${firstKode}|${total}|${normalizeText(first.dibayarkanKepada)}|${normalizeText(first.jenisPengajuan)}`;
+        const sortClusterKey = `STRICT:${exactKey}`;
         group.forEach((s) => {
           exactSameIds.add(s.id);
           groupSortKeyMap.set(s.id, sortClusterKey);
@@ -649,15 +694,15 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
     });
 
     sameMonthTxGroups.forEach((group, monthTxKey) => {
-      const distinctDates = new Set(group.map((s) => normalizeDateKey(s.tanggal)).filter(Boolean));
+      const distinctDates = new Set(group.map((s) => normalizeExactDateKey(s.tanggal)).filter(Boolean));
       if (group.length >= 2 && distinctDates.size >= 2) {
-        const hasNewGroup = group.some((s) => !exactSameIds.has(s.id));
-        if (hasNewGroup) duplicateGroupCount++;
-        const sortClusterKey = `STRICT:${monthTxKey}`;
+        const sortClusterKey = `DIFFDATE:${monthTxKey}`;
         group.forEach((s) => {
           sameMonthDiffDateIds.add(s.id);
-          groupSortKeyMap.set(s.id, sortClusterKey);
-          groupCountMap.set(s.id, Math.max(groupCountMap.get(s.id) || 0, group.length));
+          if (!groupSortKeyMap.has(s.id)) {
+            groupSortKeyMap.set(s.id, sortClusterKey);
+            groupCountMap.set(s.id, group.length);
+          }
         });
       }
     });
@@ -674,8 +719,8 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
       }
     });
 
-    // Gabungan ketat utama sesuai permintaan: 100% Sama (Tgl & Kode Sama) + Sama Bulan & Transaksi & Kode (Beda Tanggal)
-    const allDuplicateIds = new Set<string>([...exactSameIds, ...sameMonthDiffDateIds]);
+    // Utama: HANYA transaksi yang benar-benar duplikat (Tanggal sama + Kode dokumen sama + Data & Nominal sama)
+    const allDuplicateIds = new Set<string>([...exactSameIds]);
 
     return {
       exactSameIds,
@@ -2179,6 +2224,18 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
             >
               {showOnlyUnsynced || firestoreFilter === 'unsynced' ? 'Tampilkan Semua' : `Lihat Belum di Firestore (${unsyncedCount})`}
             </button>
+            {onPreviewTwoWaySync && (
+              <button
+                type="button"
+                onClick={handleOpenTwoWaySyncModal}
+                disabled={isCloudSyncing}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black transition shadow-3xs cursor-pointer disabled:opacity-50"
+                title="Cek, rapikan duplikat & sinkronkan 2 arah (Aplikasi ↔ Firestore) agar 0 duplikat & 0 data hilang"
+              >
+                <ArrowLeftRight size={13} />
+                <span>Rapikan Duplikat &amp; Sinkron 2 Arah</span>
+              </button>
+            )}
             {onUploadUnsyncedToFirestore && (
               <button
                 type="button"
@@ -2553,18 +2610,15 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
                       ⭐ Prioritas Dibayar Selanjutnya ({priorityPaySummary.count})
                     </option>
                   </optgroup>
-                  <optgroup label="Filter Duplikat Ketat (100% Sama · Bulan Sama)">
-                    <option value="dup_any_duplicate">
-                      Semua Terfilter Duplikat ({duplicateInspection.allDuplicateIds.size})
-                    </option>
+                  <optgroup label="Filter Duplikat Ketat (Tanggal, Kode & Data Sama)">
                     <option value="dup_exact_same">
-                      100% Sama Tgl, Kode, Nominal, Penerima &amp; Jenis ({duplicateInspection.exactSameIds.size})
+                      Duplikat Identik: Tgl, Kode, Data &amp; Nominal Sama ({duplicateInspection.exactSameIds.size})
                     </option>
                     <option value="dup_same_month_diff_date">
-                      Bulan Sama &amp; 100% Sama (Kode, Nominal, Penerima, Jenis), Beda Tgl ({duplicateInspection.sameMonthDiffDateIds.size})
+                      Cek Sekunder: Beda Tanggal di Bulan Sama ({duplicateInspection.sameMonthDiffDateIds.size})
                     </option>
                     <option value="dup_same_code">
-                      Kode Transaksi 100% Sama di Bulan Sama ({duplicateInspection.sameCodeIds.size})
+                      Cek Sekunder: No-Kode Sama di Bulan Sama ({duplicateInspection.sameCodeIds.size})
                     </option>
                   </optgroup>
                   <optgroup label="Cek Kode / Transaksi (Bulan Sama, Beda Tanggal)">
@@ -2588,20 +2642,20 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
               </div>
 
               {/* Quick One-Click Toggle Button: Filter Transaksi Duplikat Ketat */}
-              <div className="self-end">
+              <div className="self-end flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
                   onClick={() => {
                     if (duplicateFilterMode !== 'all') {
                       setDuplicateFilterMode('all');
                     } else {
-                      setDuplicateFilterMode('any_duplicate');
+                      setDuplicateFilterMode('exact_same');
                       setDiffDateFilter('all');
                       setFirestoreFilter('all');
                       setShowOnlyUnsynced(false);
                     }
                   }}
-                  title="Tampilkan hanya transaksi yang 100% sama (Tanggal, Kode Transaksi angka/huruf/garis miring, Nominal, Penerima & Jenis Transaksi) serta yang 100% sama di bulan sama namun beda tanggal"
+                  title="Tampilkan hanya transaksi yang 100% sama (Tanggal Sama, Kode Dokumen Sama, Nominal, Penerima & Jenis Transaksi Sama)"
                   className={`px-3 py-2 text-xs font-bold font-mono rounded-xl transition flex items-center gap-1.5 cursor-pointer shadow-3xs whitespace-nowrap border ${
                     duplicateFilterMode !== 'all'
                       ? 'bg-rose-600 text-white border-rose-700 shadow-xs'
@@ -2613,6 +2667,23 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
                   <Layers size={13} />
                   <span>Filter Duplikat ({duplicateInspection.allDuplicateIds.size})</span>
                 </button>
+
+                {onPreviewTwoWaySync && (
+                  <button
+                    type="button"
+                    onClick={handleOpenTwoWaySyncModal}
+                    disabled={isCloudSyncing}
+                    title="Bersihkan duplikat di Aplikasi & Firestore lalu sinkronkan data yang kurang di kedua arah (tanpa kehilangan data)"
+                    className={`px-3 py-2 text-xs font-bold rounded-xl transition flex items-center gap-1.5 cursor-pointer shadow-3xs whitespace-nowrap border disabled:opacity-50 ${
+                      duplicateInspection.allDuplicateIds.size > 0 || unsyncedCount > 0
+                        ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
+                        : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300'
+                    }`}
+                  >
+                    <ArrowLeftRight size={13} />
+                    <span>Rapikan &amp; Sinkron 2 Arah</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -2769,11 +2840,11 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
             <div className="space-y-1">
               <div>
                 <span className="font-black text-rose-950 block sm:inline">
-                  Filter Duplikat Ketat (100% Sama · Bulan Sama) Aktif:
+                  Filter Duplikat Ketat (Data, Tanggal &amp; Kode Sama) Aktif:
                 </span>{' '}
                 <span>
                   Menampilkan <strong>{filteredSubmissions.length} voucher</strong>
-                  {searchTerm.trim() ? ` (disaring kata kunci "${searchTerm.trim()}" dari ${duplicateInspection.allDuplicateIds.size} duplikat)` : ''} yang 100% sama (Tanggal, Kode Transaksi angka/huruf/garis miring, Nominal, Penerima &amp; Jenis Transaksi) atau sama persis di bulan yang sama namun berbeda tanggal.
+                  {searchTerm.trim() ? ` (disaring kata kunci "${searchTerm.trim()}" dari ${duplicateInspection.allDuplicateIds.size} duplikat)` : ''} yang 100% sama (Tanggal, Kode Dokumen, Nominal, Penerima &amp; Jenis Transaksi). Transaksi dengan kode dokumen atau tanggal berbeda tidak dianggap duplikat.
                 </span>
               </div>
               {searchTerm.trim() && filteredSubmissions.length === 0 && duplicateInspection.allDuplicateIds.size > 0 && (
@@ -2793,52 +2864,43 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
               <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
                 <button
                   type="button"
-                  onClick={() => setDuplicateFilterMode('any_duplicate')}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold font-mono cursor-pointer border transition ${
-                    duplicateFilterMode === 'any_duplicate'
-                      ? 'bg-rose-600 text-white border-rose-700'
-                      : 'bg-white hover:bg-rose-50 text-stone-700 border-stone-300'
-                  }`}
-                >
-                  Semua Terfilter ({duplicateInspection.allDuplicateIds.size})
-                </button>
-                <button
-                  type="button"
                   onClick={() => setDuplicateFilterMode('exact_same')}
                   className={`px-2.5 py-1 rounded-lg text-[11px] font-bold font-mono cursor-pointer border transition ${
-                    duplicateFilterMode === 'exact_same'
+                    duplicateFilterMode === 'exact_same' || duplicateFilterMode === 'any_duplicate'
                       ? 'bg-rose-600 text-white border-rose-700'
                       : 'bg-white hover:bg-rose-50 text-stone-700 border-stone-300'
                   }`}
                 >
-                  100% Sama Semua ({duplicateInspection.exactSameIds.size})
+                  Duplikat Sama Semua ({duplicateInspection.exactSameIds.size})
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setDuplicateFilterMode('same_month_diff_date')}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold font-mono cursor-pointer border transition ${
-                    duplicateFilterMode === 'same_month_diff_date'
-                      ? 'bg-amber-600 text-white border-amber-700'
-                      : 'bg-white hover:bg-amber-50 text-stone-700 border-stone-300'
-                  }`}
-                >
-                  Bulan Sama, Beda Tanggal ({duplicateInspection.sameMonthDiffDateIds.size})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDuplicateFilterMode('same_code')}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold font-mono cursor-pointer border transition ${
-                    duplicateFilterMode === 'same_code'
-                      ? 'bg-rose-600 text-white border-rose-700'
-                      : 'bg-white hover:bg-rose-50 text-stone-700 border-stone-300'
-                  }`}
-                >
-                  No-Kode Duplikat ({duplicateInspection.sameCodeIds.size})
-                </button>
+                {duplicateInspection.sameMonthDiffDateIds.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setDuplicateFilterMode('same_month_diff_date')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold font-mono cursor-pointer border transition ${
+                      duplicateFilterMode === 'same_month_diff_date'
+                        ? 'bg-amber-600 text-white border-amber-700'
+                        : 'bg-white hover:bg-amber-50 text-stone-600 border-stone-300'
+                    }`}
+                  >
+                    Info: Beda Tanggal ({duplicateInspection.sameMonthDiffDateIds.size})
+                  </button>
+                )}
               </div>
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0 self-end lg:self-auto">
+          <div className="flex flex-wrap items-center gap-2 shrink-0 self-end lg:self-auto">
+            {onPreviewTwoWaySync && (
+              <button
+                type="button"
+                onClick={handleOpenTwoWaySyncModal}
+                disabled={isCloudSyncing}
+                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-xl text-xs shadow-3xs transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+              >
+                <ArrowLeftRight size={13} />
+                <span>Rapikan Duplikat &amp; Sinkron 2 Arah</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -6316,6 +6378,21 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
+                {onPreviewTwoWaySync && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsDuplicateModalOpen(false);
+                      handleOpenTwoWaySyncModal();
+                    }}
+                    className="px-3.5 py-2 text-xs font-black rounded-xl transition cursor-pointer border flex items-center gap-1.5 shadow-sm bg-sky-600 hover:bg-sky-700 text-white border-sky-700 active:scale-95"
+                    title="Bersihkan duplikat secara otomatis & sinkronkan 2 arah dengan Firestore tanpa menghapus Google Drive"
+                  >
+                    <ArrowLeftRight size={14} />
+                    <span>Rapikan Otomatis &amp; Sinkron 2 Arah</span>
+                  </button>
+                )}
+
                 {/* Tombol Utama: Transaksi Ini Seluruhnya Tidak Dobel (Set 0 & Abaikan Riwayat Ini) */}
                 {activeDuplicateSubmissionIds.size > 0 ? (
                   <button
@@ -6623,7 +6700,20 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
                   ? `Menampilkan ${activeDuplicateSubmissionIds.size} voucher terdeteksi serupa.` 
                   : `Seluruh ${duplicateSubmissionIds.size} voucher riwayat telah ditandai sah (0 dobel).`}
               </span>
-              <div className="flex items-center gap-2 w-full sm:w-auto">
+              <div className="flex items-center gap-2 w-full sm:w-auto flex-wrap">
+                {onPreviewTwoWaySync && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsDuplicateModalOpen(false);
+                      handleOpenTwoWaySyncModal();
+                    }}
+                    className="w-full sm:w-auto px-4 py-2.5 bg-sky-600 hover:bg-sky-700 text-white font-black rounded-xl transition cursor-pointer shadow-xs flex items-center justify-center gap-1.5"
+                  >
+                    <ArrowLeftRight size={14} />
+                    <span>Rapikan &amp; Sinkron 2 Arah</span>
+                  </button>
+                )}
                 {activeDuplicateSubmissionIds.size > 0 && (
                   <button
                     type="button"
@@ -6642,6 +6732,234 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
                   Tutup Rekap
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL RAPIKAN DUPLIKAT & SINKRONISASI 2 ARAH (APLIKASI ↔ FIRESTORE) */}
+      {isTwoWaySyncModalOpen && (
+        <div className="fixed inset-0 z-[100] bg-stone-900/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto animate-fade-in font-sans print:hidden">
+          <div className="relative w-full max-w-2xl bg-white rounded-3xl shadow-2xl border border-stone-200 overflow-hidden flex flex-col max-h-[90vh] my-auto">
+            {/* Header */}
+            <div className="p-5 sm:p-6 bg-gradient-to-r from-emerald-700 via-teal-600 to-sky-700 text-white flex items-start justify-between gap-3 border-b border-emerald-800">
+              <div className="flex items-start gap-3">
+                <div className="p-2.5 rounded-2xl bg-white/20 border border-white/30 shrink-0 mt-0.5">
+                  <ArrowLeftRight size={22} />
+                </div>
+                <div>
+                  <span className="text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-white/20 border border-white/25 inline-block mb-1">
+                    Anti-Duplikat &amp; Anti-Data Hilang
+                  </span>
+                  <h3 className="text-base sm:text-lg font-black leading-tight">
+                    Rapikan Duplikat &amp; Sinkron 2 Arah (Aplikasi ↔ Firestore)
+                  </h3>
+                  <p className="text-xs text-emerald-50 mt-1 leading-relaxed">
+                    Duplikat hanya dibersihkan jika <strong>Tanggal, Kode Dokumen, Data &amp; Nominal sama persis</strong>. Lampiran &amp; Google Drive otomatis digabung agar tidak ada data hilang.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isExecutingTwoWaySync && setIsTwoWaySyncModalOpen(false)}
+                disabled={isExecutingTwoWaySync}
+                className="p-1.5 rounded-xl hover:bg-white/15 transition cursor-pointer disabled:opacity-40"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="p-5 sm:p-6 overflow-y-auto space-y-4 text-xs text-stone-700">
+              {isLoadingTwoWayPreview ? (
+                <div className="py-12 flex flex-col items-center justify-center gap-3 text-center">
+                  <Loader2 size={32} className="text-emerald-600 animate-spin" />
+                  <p className="font-bold text-stone-800 text-sm">Memeriksa data di Aplikasi &amp; Cloud Firestore...</p>
+                  <p className="text-stone-500">Menghitung salinan duplikat dan data yang belum tersinkron di kedua arah.</p>
+                </div>
+              ) : twoWaySyncError && !twoWaySyncPreview ? (
+                <div className="p-4 rounded-2xl bg-rose-50 border border-rose-300 text-rose-900 space-y-2">
+                  <div className="font-black flex items-center gap-2">
+                    <AlertTriangle size={16} />
+                    <span>Gagal Memeriksa Data</span>
+                  </div>
+                  <p>{twoWaySyncError}</p>
+                </div>
+              ) : twoWaySyncPreview ? (
+                <>
+                  {!twoWaySyncPreview.cloudOk && (
+                    <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-300 text-rose-900 flex items-start gap-2.5">
+                      <AlertTriangle size={18} className="shrink-0 mt-0.5 text-rose-600" />
+                      <div>
+                        <p className="font-black">Cloud Firestore Sedang Tidak Bisa Diakses</p>
+                        <p className="mt-0.5">{twoWaySyncPreview.cloudError || 'Pastikan login & koneksi Firebase aktif sebelum menjalankan sinkron 2 arah.'}</p>
+                      </div>
+                    </div>
+                  )}
+
+                  {twoWaySyncResult?.ok && (
+                    <div className="p-4 rounded-2xl bg-emerald-50 border-2 border-emerald-400 text-emerald-950 space-y-1.5">
+                      <div className="font-black text-sm flex items-center gap-2 text-emerald-800">
+                        <CheckCircle size={18} className="text-emerald-600" />
+                        <span>Selesai! Aplikasi &amp; Firestore Kini 100% Bersih &amp; Sama</span>
+                      </div>
+                      <p className="leading-relaxed">
+                        Total <strong>{twoWaySyncResult.finalCleanTotal} transaksi</strong> bersih tersimpan di Aplikasi &amp; Cloud Firestore (<strong>{twoWaySyncResult.removedDuplicatesCount}</strong> salinan duplikat dibersihkan, <strong>{twoWaySyncResult.pulledToAppCount}</strong> ditarik dari Firestore ke Aplikasi, <strong>{twoWaySyncResult.uploadedToCloudCount}</strong> diupload ke Firestore).
+                      </p>
+                    </div>
+                  )}
+
+                  {twoWaySyncError && (
+                    <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-300 text-rose-900">
+                      <span className="font-bold">⚠️ Peringatan: </span>{twoWaySyncError}
+                    </div>
+                  )}
+
+                  {/* Summary Comparison Cards */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="p-3.5 rounded-2xl bg-stone-50 border border-stone-200">
+                      <div className="text-[10px] font-mono uppercase tracking-wider text-stone-500 font-bold">
+                        Data di Aplikasi Saat Ini
+                      </div>
+                      <div className="text-xl font-black text-stone-900 mt-1 tabular-nums">
+                        {twoWaySyncPreview.appCountBefore} Transaksi
+                      </div>
+                      <div className="text-[11px] text-stone-600 mt-1">
+                        {twoWaySyncPreview.appDuplicateCopiesToRemove > 0
+                          ? `⚠️ ${twoWaySyncPreview.appDuplicateCopiesToRemove} salinan dobel akan dirapikan`
+                          : '✓ Tidak ada duplikat di Aplikasi'}
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 rounded-2xl bg-sky-50/70 border border-sky-200">
+                      <div className="text-[10px] font-mono uppercase tracking-wider text-sky-700 font-bold">
+                        Data di Cloud Firestore Saat Ini
+                      </div>
+                      <div className="text-xl font-black text-sky-950 mt-1 tabular-nums">
+                        {twoWaySyncPreview.cloudOk ? `${twoWaySyncPreview.cloudCountBefore} Transaksi` : 'Belum Terhubung'}
+                      </div>
+                      <div className="text-[11px] text-sky-800 mt-1">
+                        {!twoWaySyncPreview.cloudOk
+                          ? 'Menunggu koneksi Firestore'
+                          : twoWaySyncPreview.cloudDuplicateCopiesToRemove > 0
+                          ? `⚠️ ${twoWaySyncPreview.cloudDuplicateCopiesToRemove} salinan dobel akan dirapikan`
+                          : '✓ Tidak ada duplikat di Firestore'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Action Plan */}
+                  <div className="p-4 rounded-2xl bg-amber-50/60 border border-amber-200 space-y-2.5">
+                    <div className="font-black text-stone-900 text-xs uppercase tracking-wide">
+                      Ringkasan Tindakan Otomatis:
+                    </div>
+                    <ul className="space-y-1.5 text-stone-800">
+                      <li className="flex items-center justify-between gap-2 py-1 border-b border-amber-200/70">
+                        <span>🧹 Salinan duplikat identik yang dibersihkan (Tanggal + Kode + Data sama)</span>
+                        <span className="font-mono font-black px-2 py-0.5 rounded-lg bg-white border border-amber-300 tabular-nums">
+                          {twoWaySyncPreview.duplicateCopiesToRemove}
+                        </span>
+                      </li>
+                      <li className="flex items-center justify-between gap-2 py-1 border-b border-amber-200/70">
+                        <span>⬇️ Data ada di Firestore, belum ada di Aplikasi (ditarik ke Aplikasi)</span>
+                        <span className="font-mono font-black px-2 py-0.5 rounded-lg bg-white border border-sky-300 text-sky-900 tabular-nums">
+                          {twoWaySyncPreview.missingInAppCount}
+                        </span>
+                      </li>
+                      <li className="flex items-center justify-between gap-2 py-1 border-b border-amber-200/70">
+                        <span>⬆️ Data ada di Aplikasi, belum ada di Firestore (diupload ke Firestore)</span>
+                        <span className="font-mono font-black px-2 py-0.5 rounded-lg bg-white border border-orange-300 text-orange-900 tabular-nums">
+                          {twoWaySyncPreview.missingInCloudCount}
+                        </span>
+                      </li>
+                      <li className="flex items-center justify-between gap-2 pt-1 font-black text-emerald-900">
+                        <span>✅ Hasil akhir bersih (identik di Aplikasi &amp; Firestore, 0 duplikat)</span>
+                        <span className="font-mono text-sm px-2.5 py-0.5 rounded-lg bg-emerald-100 border border-emerald-300 tabular-nums">
+                          {twoWaySyncPreview.finalCleanTotal} Transaksi
+                        </span>
+                      </li>
+                    </ul>
+                    <p className="text-[11px] text-stone-600 pt-1">
+                      🔒 Aman: Sebelum menghapus salinan ganda, seluruh file Google Drive, lampiran, dan status Lunas digabung ke dokumen utama. Folder Google Drive Anda <strong>tidak akan dihapus</strong>. Transaksi dengan nomor/kode dokumen berbeda atau tanggal berbeda tidak akan digabung/dihapus.
+                    </p>
+                  </div>
+
+                  {/* Sample Duplicate Groups */}
+                  {twoWaySyncPreview.sampleDuplicateGroups.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="font-bold text-stone-800">
+                        Contoh Kelompok Duplikat Identik yang Akan Digabung ({twoWaySyncPreview.duplicateGroupCount} kelompok):
+                      </div>
+                      <div className="max-h-44 overflow-y-auto rounded-2xl border border-stone-200 divide-y divide-stone-100 bg-white">
+                        {twoWaySyncPreview.sampleDuplicateGroups.map((grp, idx) => (
+                          <div key={idx} className="px-3.5 py-2 flex items-center justify-between gap-2 text-[11px]">
+                            <div className="min-w-0">
+                              <div className="font-bold text-stone-900 truncate">
+                                {grp.kode} • {grp.dibayarkanKepada}
+                              </div>
+                              <div className="text-stone-500">
+                                {grp.tanggal} • {grp.jenisPengajuan}
+                              </div>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <div className="font-mono font-bold text-stone-900">
+                                Rp {formatRupiah(grp.total)}
+                              </div>
+                              <div className="text-[10px] font-mono text-rose-700 font-bold">
+                                {grp.copyCount}x salinan → 1 bersih
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : null}
+            </div>
+
+            {/* Footer */}
+            <div className="p-4 sm:p-5 bg-stone-50 border-t border-stone-200 flex flex-col sm:flex-row items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setIsTwoWaySyncModalOpen(false)}
+                disabled={isExecutingTwoWaySync}
+                className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-white hover:bg-stone-100 text-stone-700 font-bold border border-stone-300 text-xs transition cursor-pointer disabled:opacity-50"
+              >
+                {twoWaySyncResult?.ok ? 'Tutup' : 'Batal'}
+              </button>
+              {twoWaySyncPreview && twoWaySyncPreview.cloudOk && !twoWaySyncResult?.ok && (
+                <button
+                  type="button"
+                  onClick={handleConfirmExecuteTwoWaySync}
+                  disabled={
+                    isExecutingTwoWaySync ||
+                    isLoadingTwoWayPreview ||
+                    (twoWaySyncPreview.duplicateCopiesToRemove === 0 &&
+                      twoWaySyncPreview.missingInAppCount === 0 &&
+                      twoWaySyncPreview.missingInCloudCount === 0)
+                  }
+                  className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs shadow-sm transition cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-2"
+                >
+                  {isExecutingTwoWaySync ? (
+                    <>
+                      <Loader2 size={14} className="animate-spin" />
+                      <span>Menyinkronkan 2 Arah...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Check size={14} />
+                      <span>
+                        {twoWaySyncPreview.duplicateCopiesToRemove === 0 &&
+                        twoWaySyncPreview.missingInAppCount === 0 &&
+                        twoWaySyncPreview.missingInCloudCount === 0
+                          ? 'Sudah Bersih & Tersinkron'
+                          : 'Jalankan Sekarang (Bersihkan & Sinkron 2 Arah)'}
+                      </span>
+                    </>
+                  )}
+                </button>
+              )}
             </div>
           </div>
         </div>

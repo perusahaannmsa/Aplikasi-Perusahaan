@@ -9,7 +9,8 @@ import {
   getUserProfileFromFirestore,
   switchToProductionDatabase,
   switchToAppletDatabase,
-  getActiveFirebaseProjectId
+  getActiveFirebaseProjectId,
+  consumePortalSessionExpiredNotice
 } from '../firebase';
 import { Submission } from '../types';
 import { NusantaraLogo } from './NusantaraLogo';
@@ -57,6 +58,11 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onLoginSuccess }) => {
 
     setMode('login');
     setActiveProjectId(getActiveFirebaseProjectId());
+
+    const expiredNotice = consumePortalSessionExpiredNotice();
+    if (expiredNotice) {
+      setStatusMsg({ type: 'info', text: expiredNotice });
+    }
   }, []);
 
   const handleSwitchToNmsaProd = () => {

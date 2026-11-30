@@ -167,18 +167,11 @@ class GoogleDriveAutoBackupService {
   }
 
   /**
-   * 1. Backup Absensi Karyawan to Google Drive (Separate Dedicated Folder: ABSENSI-NMSA-APP)
+   * 1. Backup Absensi Karyawan to Google Drive (Direct to ABSENSI-NMSA-APP/Laporan-Absensi-Uang-Makan)
    * Matches "Cetak PDF Aktif" exact layout and format with official PDF.
    */
   public async backupAbsensi(customData?: any): Promise<{ success: boolean; url?: string; error?: string }> {
     const today = new Date().toISOString().split('T')[0];
-    const currentYear = new Date().getFullYear().toString();
-    const currentMonthIdx = new Date().getMonth();
-    const monthNamesIndo = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
-    const monthNum = String(currentMonthIdx + 1).padStart(2, "0");
-    const monthFolderName = `${monthNum} - ${monthNamesIndo[currentMonthIdx]}`;
-    const fileName = customData?.fileName || `Absensi_Karyawan_NMSA_${today}.pdf`;
-    const folderPath = `ABSENSI-NMSA-APP/Cadangan-Data-Absensi/${currentYear}/${monthFolderName}`;
 
     try {
       // Calculate current week Monday to Friday in local time
@@ -199,6 +192,19 @@ class GoogleDriveAutoBackupService {
 
       const weekStartDate = customData?.weekStartDate || fmtDate(mondayDate);
       const weekEndDate = customData?.weekEndDate || fmtDate(fridayDate);
+
+      const [yStr, mStr, dStr] = weekStartDate.split('-');
+      const currentYear = yStr || now.getFullYear().toString();
+      const monthNamesIndo = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
+      const mIdx = Math.max(0, Math.min(11, (parseInt(mStr, 10) || (now.getMonth() + 1)) - 1));
+      const monthNum = String(mIdx + 1).padStart(2, "0");
+      const monthFolderName = `${monthNum} - ${monthNamesIndo[mIdx]}`;
+      const dayNum = parseInt(dStr || "1", 10);
+      const weekOrder = Math.min(5, Math.max(1, Math.ceil(dayNum / 7)));
+      const weekOrderStr = String(weekOrder).padStart(2, "0");
+      const periodFolderName = `${weekOrderStr} - Periode ${weekStartDate} s.d. ${weekEndDate}`;
+      const fileName = customData?.fileName || `Rekap_Uang_Makan_${weekStartDate}_s.d._${weekEndDate}.pdf`;
+      const folderPath = `ABSENSI-NMSA-APP/Laporan-Absensi-Uang-Makan/${currentYear}/${monthFolderName}/${periodFolderName}`;
 
       // Extract records, workers, and signatures
       let recordsList = customData?.records;
@@ -301,9 +307,10 @@ class GoogleDriveAutoBackupService {
       const result = await this.withDriveToken(async (token) => {
         const folderId = await getOrCreateNestedFolder(token, [
           'ABSENSI-NMSA-APP',
-          'Cadangan-Data-Absensi',
+          'Laporan-Absensi-Uang-Makan',
           currentYear,
-          monthFolderName
+          monthFolderName,
+          periodFolderName
         ]);
 
         const uploadRes = await uploadFileToDrive(token, folderId, fileName, pdfBlob);
@@ -353,8 +360,8 @@ class GoogleDriveAutoBackupService {
         id: `log-absen-err-${Date.now()}`,
         timestamp: new Date().toISOString(),
         module: 'Absensi',
-        fileName,
-        folderPath,
+        fileName: `Rekap_Uang_Makan_${today}.pdf`,
+        folderPath: `ABSENSI-NMSA-APP/Laporan-Absensi-Uang-Makan/${new Date().getFullYear()}`,
         status: 'failed',
         errorMessage: err?.message || 'Gagal mengunggah ke Google Drive'
       });

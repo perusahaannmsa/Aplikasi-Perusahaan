@@ -24,6 +24,39 @@ export interface DuplicateSubmissionMatch {
   matchedNameOrDescription?: string;
 }
 
+export interface TwoWaySyncPreview {
+  companyId: string;
+  companyName: string;
+  appCountBefore: number;
+  cloudCountBefore: number;
+  cloudOk: boolean;
+  cloudError?: string;
+  duplicateGroupCount: number;
+  duplicateCopiesToRemove: number;
+  appDuplicateCopiesToRemove: number;
+  cloudDuplicateCopiesToRemove: number;
+  missingInAppCount: number;
+  missingInCloudCount: number;
+  finalCleanTotal: number;
+  sampleDuplicateGroups: Array<{
+    kode: string;
+    tanggal: string;
+    dibayarkanKepada: string;
+    jenisPengajuan: string;
+    total: number;
+    copyCount: number;
+  }>;
+}
+
+export interface TwoWaySyncResult {
+  ok: boolean;
+  error?: string;
+  finalCleanTotal: number;
+  removedDuplicatesCount: number;
+  pulledToAppCount: number;
+  uploadedToCloudCount: number;
+}
+
 /**
  * Normalizes text for robust comparison (lowercase, trimmed, collapsed spaces, stripped punctuation)
  */
@@ -121,6 +154,224 @@ export function extractYearMonth(dateStr?: string): string | null {
   return null;
 }
 
+/**
+ * Extracts exact YYYY-MM-DD date string for strict same-date duplicate comparison
+ */
+export function normalizeExactDateKey(dateStr?: string): string {
+  if (!dateStr) return '';
+  const trimmed = String(dateStr).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
+    return trimmed.substring(0, 10);
+  }
+  if (/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(trimmed)) {
+    const parts = trimmed.split('/');
+    return `${parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}`;
+  }
+  const d = new Date(trimmed);
+  if (!isNaN(d.getTime())) {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+  return trimmed.substring(0, 10);
+}
+
+/**
+ * Computes normalized total nominal of a submission
+ */
+export function getSubmissionTotalValue(sub?: Partial<Submission> | null): number {
+  if (!sub) return 0;
+  const itemsTotal = Array.isArray(sub.items) && sub.items.length > 0
+    ? sub.items.reduce((acc, it) => acc + (Number(it.total) || 0), 0)
+    : 0;
+  const rawVal = itemsTotal > 0
+    ? itemsTotal
+    : (Number((sub as any).nominal) || Number((sub as any).total) || 0);
+  return Math.round(rawVal * 100) / 100;
+}
+
+/**
+ * Strict identity key for duplicate vouchers:
+ * Duplicate ONLY when company + exact date + exact document code + recipient + type + nominal are ALL identical.
+ * If document code (kode) OR date is different, returns a different key (never merged/deleted as duplicate).
+ */
+export function buildStrictDuplicateKey(
+  sub?: Partial<Submission> | null,
+  fallbackCompanyId: string = 'nmsa'
+): string | null {
+  if (!sub || !sub.id) return null;
+  const compRaw = String(sub.companyId || fallbackCompanyId || 'nmsa').toLowerCase().trim();
+  const comp = (!compRaw || compRaw === 'nmsa' || compRaw.includes('nusantara mineral sukses abadi')) ? 'nmsa' : compRaw;
+  const exactDate = normalizeExactDateKey(sub.tanggal);
+  const exactKode = normalizeExactTransactionCode(sub.kode);
+  const cleanRec = normalizeText(sub.dibayarkanKepada);
+  const cleanJenis = normalizeText(sub.jenisPengajuan);
+  const total = getSubmissionTotalValue(sub);
+
+  if (!exactDate || !exactKode || exactKode === '-' || !cleanRec || !cleanJenis || total <= 0) {
+    return null;
+  }
+
+  return `${comp}|${exactDate}|${exactKode}|${total}|${cleanRec}|${cleanJenis}`;
+}
+
+/**
+ * Losslessly merges a group of strict-duplicate submissions into a single richest winner
+ * (combining Drive files, attachments, payment proof, Bupot links, and Lunas status).
+ */
+export function mergeDuplicateSubmissionGroup(
+  group: Submission[],
+  cloudSyncedIds?: Set<string>
+): {
+  winner: Submission;
+  losers: Submission[];
+  didMergeData: boolean;
+} {
+  if (group.length <= 1) {
+    return { winner: group[0], losers: [], didMergeData: false };
+  }
+
+  const scoreSubmission = (s: Submission): [number, number, number, number] => {
+    const idLow = String(s.id || '').toLowerCase().trim();
+    const isSynced = cloudSyncedIds ? (cloudSyncedIds.has(idLow) ? 1 : 0) : 0;
+    const isLunas = s.status === 'Lunas' ? 1 : 0;
+    const assetCount =
+      (Array.isArray(s.googleDriveFiles) ? s.googleDriveFiles.length : 0) +
+      (Array.isArray(s.files) ? s.files.length : 0) +
+      (s.buktiPembayaran ? 2 : 0) +
+      (s.pettyCashFile ? 1 : 0) +
+      (s.bupotDriveUrl ? 1 : 0) +
+      (s.googleDriveFolderId ? 1 : 0);
+    const tsRaw = s.updatedAt || s.createdAt || s.tanggal || '';
+    const tsParsed = tsRaw ? Date.parse(String(tsRaw)) : 0;
+    const ts = isNaN(tsParsed) ? 0 : tsParsed;
+    return [isSynced, isLunas, assetCount, ts];
+  };
+
+  const sorted = [...group].sort((a, b) => {
+    const sa = scoreSubmission(a);
+    const sb = scoreSubmission(b);
+    for (let i = 0; i < sa.length; i++) {
+      if (sb[i] !== sa[i]) return sb[i] - sa[i];
+    }
+    return String(a.id || '').localeCompare(String(b.id || ''));
+  });
+
+  const baseWinner = sorted[0];
+  const losers = sorted.slice(1);
+
+  const driveMap = new Map<string, any>();
+  const fileMap = new Map<string, any>();
+  const addDriveFile = (f: any) => {
+    if (!f) return;
+    const k = String(f.url || f.name || '').trim().toLowerCase();
+    if (!k) return;
+    if (!driveMap.has(k)) driveMap.set(k, f);
+  };
+  const addRawFile = (f: any) => {
+    if (!f) return;
+    const k = String(f.url || f.name || '').trim().toLowerCase();
+    if (!k) return;
+    if (!fileMap.has(k)) fileMap.set(k, f);
+  };
+
+  (baseWinner.googleDriveFiles || []).forEach(addDriveFile);
+  (baseWinner.files || []).forEach(addRawFile);
+  const initialDriveCount = driveMap.size;
+  const initialFileCount = fileMap.size;
+
+  let mergedStatus = baseWinner.status;
+  let mergedBukti = baseWinner.buktiPembayaran;
+  let mergedPetty = baseWinner.pettyCashFile;
+  let mergedDriveUrl = baseWinner.googleDriveFileUrl;
+  let mergedDriveName = baseWinner.googleDriveFileName;
+  let mergedFolderId = baseWinner.googleDriveFolderId;
+  let mergedBupotUrl = baseWinner.bupotDriveUrl;
+  let mergedBupotFile = baseWinner.bupotFileName;
+  let mergedBupotNum = baseWinner.bupotNumber;
+  let mergedNotes = baseWinner.notes;
+  let mergedItems = baseWinner.items;
+  let didMergeData = false;
+
+  for (const loser of losers) {
+    (loser.googleDriveFiles || []).forEach(addDriveFile);
+    (loser.files || []).forEach(addRawFile);
+
+    if (!mergedBukti && loser.buktiPembayaran) {
+      mergedBukti = loser.buktiPembayaran;
+      didMergeData = true;
+    }
+    if (!mergedPetty && loser.pettyCashFile) {
+      mergedPetty = loser.pettyCashFile;
+      didMergeData = true;
+    }
+    if (!mergedDriveUrl && loser.googleDriveFileUrl) {
+      mergedDriveUrl = loser.googleDriveFileUrl;
+      didMergeData = true;
+    }
+    if (!mergedDriveName && loser.googleDriveFileName) {
+      mergedDriveName = loser.googleDriveFileName;
+      didMergeData = true;
+    }
+    if (!mergedFolderId && loser.googleDriveFolderId) {
+      mergedFolderId = loser.googleDriveFolderId;
+      didMergeData = true;
+    }
+    if (!mergedBupotUrl && loser.bupotDriveUrl) {
+      mergedBupotUrl = loser.bupotDriveUrl;
+      didMergeData = true;
+    }
+    if (!mergedBupotFile && loser.bupotFileName) {
+      mergedBupotFile = loser.bupotFileName;
+      didMergeData = true;
+    }
+    if (!mergedBupotNum && loser.bupotNumber) {
+      mergedBupotNum = loser.bupotNumber;
+      didMergeData = true;
+    }
+    if ((!mergedNotes || !mergedNotes.trim()) && loser.notes && loser.notes.trim()) {
+      mergedNotes = loser.notes;
+      didMergeData = true;
+    }
+    if ((!mergedItems || mergedItems.length === 0) && Array.isArray(loser.items) && loser.items.length > 0) {
+      mergedItems = loser.items;
+      didMergeData = true;
+    }
+    if (mergedStatus !== 'Lunas' && (loser.status === 'Lunas' || loser.buktiPembayaran)) {
+      mergedStatus = 'Lunas';
+      didMergeData = true;
+    }
+  }
+
+  if (driveMap.size > initialDriveCount || fileMap.size > initialFileCount) {
+    didMergeData = true;
+  }
+
+  const mergedDriveFiles = Array.from(driveMap.values());
+  const mergedFiles = Array.from(fileMap.values());
+
+  const winner: Submission = {
+    ...baseWinner,
+    status: mergedStatus,
+    ...(mergedDriveFiles.length > 0 ? { googleDriveFiles: mergedDriveFiles } : {}),
+    ...(mergedFiles.length > 0 ? { files: mergedFiles } : {}),
+    ...(mergedBukti ? { buktiPembayaran: mergedBukti } : {}),
+    ...(mergedPetty ? { pettyCashFile: mergedPetty } : {}),
+    ...(mergedDriveUrl ? { googleDriveFileUrl: mergedDriveUrl } : {}),
+    ...(mergedDriveName ? { googleDriveFileName: mergedDriveName } : {}),
+    ...(mergedFolderId ? { googleDriveFolderId: mergedFolderId } : {}),
+    ...(mergedBupotUrl ? { bupotDriveUrl: mergedBupotUrl } : {}),
+    ...(mergedBupotFile ? { bupotFileName: mergedBupotFile } : {}),
+    ...(mergedBupotNum ? { bupotNumber: mergedBupotNum } : {}),
+    ...(mergedNotes !== undefined ? { notes: mergedNotes } : {}),
+    ...(mergedItems !== undefined ? { items: mergedItems } : {}),
+    updatedAt: didMergeData ? new Date().toISOString() : baseWinner.updatedAt,
+  };
+
+  return { winner, losers, didMergeData };
+}
+
 export function findPotentialDuplicateSubmissions(
   current: {
     dibayarkanKepada?: string;
@@ -136,6 +387,7 @@ export function findPotentialDuplicateSubmissions(
   options?: {
     onlyCompareWithLastTransaction?: boolean;
     sameMonthOnly?: boolean;
+    sameDateOnly?: boolean;
     requireSameCode?: boolean;
   }
 ): DuplicateSubmissionMatch[] {
@@ -158,11 +410,17 @@ export function findPotentialDuplicateSubmissions(
   let candidates = existingSubmissions.filter(s => !current.id || s.id !== current.id);
   if (candidates.length === 0) return [];
 
+  const sameDateOnly = options?.sameDateOnly ?? false;
   const sameMonthOnly = options?.sameMonthOnly ?? true;
   const onlyCompareWithLast = options?.onlyCompareWithLastTransaction ?? false;
 
-  // Wajib dalam bulan yang sama (YYYY-MM) sesuai tanggal transaksi yang sedang diinput/diedit
-  if (sameMonthOnly) {
+  if (sameDateOnly) {
+    const curDate = normalizeExactDateKey(current.tanggal);
+    if (!curDate) return [];
+    candidates = candidates.filter(s => normalizeExactDateKey(s.tanggal) === curDate);
+    if (candidates.length === 0) return [];
+  } else if (sameMonthOnly) {
+    // Wajib dalam bulan yang sama (YYYY-MM) sesuai tanggal transaksi yang sedang diinput/diedit
     const curYM = extractYearMonth(current.tanggal);
     if (!curYM) return [];
     candidates = candidates.filter(s => extractYearMonth(s.tanggal) === curYM);

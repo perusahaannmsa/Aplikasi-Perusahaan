@@ -11171,7 +11171,7 @@ export function AbsensiHarianNmsa({
                               <ShieldCheck className="w-4 h-4" />
                               <span>{autoBackupSettings.autoSyncAbsen ? 'Upload Otomatis Aktif' : 'Upload Dinonaktifkan'}</span>
                             </button>
-                            <span className="text-[10px] text-slate-500">Folder: ABSENSI-NMSA-APP / Cadangan-Data-Absensi</span>
+                            <span className="text-[10px] text-slate-500">Folder: ABSENSI-NMSA-APP / Laporan-Absensi-Uang-Makan</span>
                           </div>
                         </div>
 
@@ -11675,7 +11675,7 @@ export function AbsensiHarianNmsa({
                         Proteksi Data dari Kehilangan Saat Update
                       </p>
                       <p className="text-xs text-emerald-800 leading-relaxed">
-                        Data absensi, uang makan, dan database karyawan disimpan secara terpusat di akun Google Drive Anda. Folder penyimpanan: <span className="font-mono font-bold">Voucher-APP / NMSA / CADANGAN_DATABASE_HARIAN / {new Date().getFullYear()} /</span>
+                        Data absensi, uang makan, dan database karyawan disimpan secara terpusat di akun Google Drive Anda. Folder penyimpanan: <span className="font-mono font-bold">ABSENSI-NMSA-APP / Laporan-Absensi-Uang-Makan / {new Date().getFullYear()} /</span>
                       </p>
                       {autoBackupSettings.lastBackupDate && (
                         <p className="text-[11px] font-mono text-emerald-700 font-semibold pt-1">

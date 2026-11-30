@@ -22,6 +22,7 @@ import {
   getDriveMimeBadge,
   initializeScopedRootFolder,
   loadRegisteredAccountScopedDrive,
+  removeDeprecatedDriveFolder,
 } from '../utils/googleDriveScopedBrowser';
 import {
   AlertTriangle,
@@ -50,6 +51,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  Trash2,
   Users,
   X,
 } from 'lucide-react';
@@ -112,6 +114,8 @@ export const GoogleDriveBrowser: React.FC<GoogleDriveBrowserProps> = ({
   const [rootError, setRootError] = useState<string | null>(null);
   const [isConnecting, setIsConnecting] = useState(false);
   const [initializingModule, setInitializingModule] = useState<DriveModuleKey | null>(null);
+  const [confirmDeleteBackupFolder, setConfirmDeleteBackupFolder] = useState<ScopedDriveFile | null>(null);
+  const [isDeletingBackupFolder, setIsDeletingBackupFolder] = useState(false);
 
   // Drill-down folder navigation
   const [breadcrumbs, setBreadcrumbs] = useState<BreadcrumbNode[]>([]);
@@ -317,6 +321,28 @@ export const GoogleDriveBrowser: React.FC<GoogleDriveBrowserProps> = ({
       });
     } finally {
       setInitializingModule(null);
+    }
+  };
+
+  const handleTrashDeprecatedBackupFolder = async (folder: ScopedDriveFile) => {
+    if (!selectedEmail || !folder?.id) return;
+    setIsDeletingBackupFolder(true);
+    setAccountFeedback(null);
+    try {
+      await removeDeprecatedDriveFolder(selectedEmail, folder.id);
+      setConfirmDeleteBackupFolder(null);
+      await loadAccountRoot(selectedEmail);
+      setAccountFeedback({
+        type: 'success',
+        text: `Folder '${folder.name}' berhasil dihapus (dipindahkan ke Sampah Google Drive). Sekarang folder Absen langsung menuju Laporan-Absensi-Uang-Makan.`,
+      });
+    } catch (err: any) {
+      setAccountFeedback({
+        type: 'error',
+        text: err?.message || `Gagal menghapus folder '${folder.name}'.`,
+      });
+    } finally {
+      setIsDeletingBackupFolder(false);
     }
   };
 
@@ -685,7 +711,10 @@ export const GoogleDriveBrowser: React.FC<GoogleDriveBrowserProps> = ({
                         {root.category.label}
                       </h3>
                       <div className="text-[11px] font-mono font-bold text-stone-500 mt-0.5">
-                        Folder: {root.category.folderName}
+                        Folder:{' '}
+                        {root.category.directSubfolderName
+                          ? `${root.category.folderName} / ${root.category.directSubfolderName}`
+                          : root.category.folderName}
                       </div>
                       <p className="text-xs text-stone-500 mt-1.5 leading-relaxed">
                         {root.category.description}
@@ -695,6 +724,48 @@ export const GoogleDriveBrowser: React.FC<GoogleDriveBrowserProps> = ({
                     {root.folder?.modifiedTime && (
                       <div className="text-[11px] font-mono text-stone-400">
                         Pembaruan terakhir: {formatModifiedDate(root.folder.modifiedTime)}
+                      </div>
+                    )}
+
+                    {root.deprecatedBackupFolder && (
+                      <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 space-y-2">
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-rose-900 font-semibold">
+                          <span>Ditemukan folder lama: <code className="font-mono">{root.deprecatedBackupFolder.name}</code></span>
+                        </div>
+                        {confirmDeleteBackupFolder?.id === root.deprecatedBackupFolder.id ? (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isDeletingBackupFolder}
+                              onClick={() => handleTrashDeprecatedBackupFolder(root.deprecatedBackupFolder!)}
+                              className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold transition cursor-pointer disabled:opacity-50"
+                            >
+                              {isDeletingBackupFolder ? (
+                                <Loader2 size={12} className="animate-spin" />
+                              ) : (
+                                <Trash2 size={12} />
+                              )}
+                              <span>{isDeletingBackupFolder ? 'Menghapus...' : 'Ya, Hapus Folder'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isDeletingBackupFolder}
+                              onClick={() => setConfirmDeleteBackupFolder(null)}
+                              className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-stone-100 border border-stone-200 text-stone-700 text-[11px] font-bold cursor-pointer"
+                            >
+                              Batal
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteBackupFolder(root.deprecatedBackupFolder!)}
+                            className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white hover:bg-rose-100 border border-rose-300 text-rose-800 text-[11px] font-bold transition cursor-pointer"
+                          >
+                            <Trash2 size={12} />
+                            <span>Hapus Folder Cadangan-Data-Absensi</span>
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -708,7 +779,9 @@ export const GoogleDriveBrowser: React.FC<GoogleDriveBrowserProps> = ({
                           className="flex-1 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-stone-950 font-black text-xs transition cursor-pointer"
                         >
                           <Folder size={14} />
-                          <span>Buka Folder</span>
+                          <span>
+                            {root.category.directSubfolderName ? 'Buka Laporan Uang Makan' : 'Buka Folder'}
+                          </span>
                         </button>
                         {root.folder.webViewLink && (
                           <a
@@ -727,7 +800,10 @@ export const GoogleDriveBrowser: React.FC<GoogleDriveBrowserProps> = ({
                       <button
                         type="button"
                         onClick={() =>
-                          handleInitializeRootFolder(root.category.key, root.category.folderName)
+                          handleInitializeRootFolder(
+                            root.category.key,
+                            root.category.directSubfolderName || root.category.folderName
+                          )
                         }
                         disabled={isInitializing}
                         className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold transition cursor-pointer disabled:opacity-50"
@@ -752,7 +828,7 @@ export const GoogleDriveBrowser: React.FC<GoogleDriveBrowserProps> = ({
             <ShieldCheck size={18} className="text-emerald-700 shrink-0" />
             <span>
               <strong>Pembatasan Privasi Aktif:</strong> Aplikasi hanya membaca 5 folder utama di atas (
-              <code className="font-mono text-stone-800">ABSENSI-NMSA-APP</code>,{' '}
+              <code className="font-mono text-stone-800">ABSENSI-NMSA-APP/Laporan-Absensi-Uang-Makan</code>,{' '}
               <code className="font-mono text-stone-800">Voucher-APP</code>,{' '}
               <code className="font-mono text-stone-800">ARSIP-INTERNAL-MEMO-NMSA</code>,{' '}
               <code className="font-mono text-stone-800">PINJAMAN-KARYAWAN-NMSA</code>, dan{' '}

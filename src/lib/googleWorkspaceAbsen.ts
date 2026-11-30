@@ -261,3 +261,17 @@ export async function downloadDriveFileContent(accessToken: string, fileId: stri
   return await res.text();
 }
 
+// Helper to move a file or folder in Google Drive to Trash
+export async function trashDriveFileOrFolder(accessToken: string, fileId: string): Promise<void> {
+  const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`, {
+    method: "PATCH",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ trashed: true }),
+  });
+  await handleApiError(res, "menghapus folder/berkas Google Drive");
+}
+
+
