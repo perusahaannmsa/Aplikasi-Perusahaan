@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { AgendaItem, AgendaCategory, AgendaPriority, AgendaRecurrence, Submission } from '../types';
+import { AgendaItem, AgendaCategory, AgendaPriority, AgendaRecurrence, NpwpRecord, Submission } from '../types';
 import { 
   Calendar as CalendarIcon, 
   CheckCircle2, 
@@ -44,11 +44,14 @@ import {
 import { formatDateIndonesian, formatRupiah, isInvoiceSubmission, formatTransactionsSummaryNote } from '../utils';
 import { LiveClock } from './LiveClock';
 import { agendaSound, SoundMelodyType, requestAgendaNotificationPermission } from '../utils/agendaAudioAlert';
+import { CoretaxVoucherViewerModal } from './CoretaxVoucherViewerModal';
 
 interface AgendaManagerProps {
   agendaItems: AgendaItem[];
   onSaveAgendaItems: (items: AgendaItem[]) => void;
   submissions: Submission[];
+  npwpRecords?: NpwpRecord[];
+  onSaveNpwpRecords?: (records: NpwpRecord[]) => Promise<{ firestoreSynced: boolean; error?: string }> | void;
   userProfile: any;
   onOpenSubmissionForPrint?: (sub: Submission) => void;
   onClose: () => void;
@@ -80,6 +83,8 @@ export function AgendaManager({
   agendaItems,
   onSaveAgendaItems,
   submissions,
+  npwpRecords = [],
+  onSaveNpwpRecords,
   userProfile,
   onOpenSubmissionForPrint,
   onClose,
@@ -125,6 +130,11 @@ export function AgendaManager({
   const [voucherFilterMode, setVoucherFilterMode] = useState<'invoice_only' | 'all'>('invoice_only');
   const [voucherSearchQuery, setVoucherSearchQuery] = useState('');
   const [selectedSubmissionNoteView, setSelectedSubmissionNoteView] = useState<Submission | null>(null);
+  const [coretaxViewerState, setCoretaxViewerState] = useState<{
+    title: string;
+    submissions: Submission[];
+    focusedId?: string | null;
+  } | null>(null);
   const [formAssignedTo, setFormAssignedTo] = useState(userProfile?.fullName || 'Nur Wahyudi');
 
   const todayStr = new Date().toISOString().split('T')[0];
@@ -894,10 +904,23 @@ export function AgendaManager({
                 const linkedCodes = item.linkedVoucherCodes && item.linkedVoucherCodes.length > 0
                   ? item.linkedVoucherCodes
                   : (item.voucherCode ? item.voucherCode.split(',').map(s => s.trim()).filter(Boolean) : []);
+                const findSubByCode = (code: string) => {
+                  const norm = code.trim().toLowerCase();
+                  return submissions.find(
+                    s =>
+                      s.id === code ||
+                      (s.kode || '').trim().toLowerCase() === norm ||
+                      (s.invoiceNumber || '').trim().toLowerCase() === norm
+                  );
+                };
+                const seenSubIds = new Set<string>();
                 const linkedSubs = linkedCodes
-                  .map(c => submissions.find(s => s.kode === c || s.id === c))
-                  .filter((s): s is Submission => Boolean(s));
-                const linkedSub = linkedSubs[0] || null;
+                  .map(c => findSubByCode(c))
+                  .filter((s): s is Submission => {
+                    if (!s || seenSubIds.has(s.id)) return false;
+                    seenSubIds.add(s.id);
+                    return true;
+                  });
 
                 return (
                   <div
@@ -969,7 +992,7 @@ export function AgendaManager({
                           {linkedCodes.length > 0 && (
                             <div className="flex items-center gap-1 flex-wrap">
                               {linkedCodes.map(code => {
-                                const subMatch = submissions.find(s => s.kode === code || s.id === code);
+                                const subMatch = findSubByCode(code);
                                 const isInv = subMatch ? isInvoiceSubmission(subMatch) : false;
                                 const hasNote = Boolean(subMatch?.notes?.trim());
                                 return (
@@ -985,12 +1008,16 @@ export function AgendaManager({
                                     <button
                                       type="button"
                                       onClick={() => {
-                                        if (subMatch && onOpenSubmissionForPrint) {
-                                          onOpenSubmissionForPrint(subMatch);
+                                        if (subMatch) {
+                                          setCoretaxViewerState({
+                                            title: item.title,
+                                            submissions: linkedSubs.length > 0 ? linkedSubs : [subMatch],
+                                            focusedId: subMatch.id,
+                                          });
                                         }
                                       }}
                                       className="hover:underline cursor-pointer"
-                                      title={subMatch ? `Buka voucher ${code} (${subMatch.dibayarkanKepada})` : code}
+                                      title={subMatch ? `Lihat F1, Invoice & NPWP ${code} (${subMatch.dibayarkanKepada})` : code}
                                     >
                                       {code}
                                     </button>
@@ -1078,11 +1105,18 @@ export function AgendaManager({
                         </>
                       )}
 
-                      {linkedSubs.length > 0 && onOpenSubmissionForPrint && (
+                      {linkedSubs.length > 0 && (
                         <button
-                          onClick={() => onOpenSubmissionForPrint(linkedSubs[0])}
+                          type="button"
+                          onClick={() =>
+                            setCoretaxViewerState({
+                              title: item.title,
+                              submissions: linkedSubs,
+                              focusedId: null,
+                            })
+                          }
                           className="px-2.5 py-1.5 text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 rounded-xl transition cursor-pointer flex items-center gap-1 shadow-3xs"
-                          title={linkedSubs.length > 1 ? `Buka voucher transaksi (${linkedSubs.length} terhubung)` : 'Lihat Voucher Transaksi Terkait'}
+                          title={linkedSubs.length > 1 ? `Tampilkan ${linkedSubs.length} Voucher (F1 & Invoice) + NPWP untuk Coretax` : 'Lihat F1, Invoice & NPWP untuk Coretax'}
                         >
                           <FileText size={12} className="text-amber-600" />
                           <span>{linkedSubs.length > 1 ? `${linkedSubs.length} Voucher` : 'Voucher'}</span>
@@ -1955,6 +1989,18 @@ export function AgendaManager({
           </div>
         </div>
       )}
+
+      <CoretaxVoucherViewerModal
+        isOpen={Boolean(coretaxViewerState)}
+        onClose={() => setCoretaxViewerState(null)}
+        title={coretaxViewerState?.title}
+        submissions={coretaxViewerState?.submissions || []}
+        npwpRecords={npwpRecords}
+        userProfile={userProfile}
+        focusedSubmissionId={coretaxViewerState?.focusedId}
+        onOpenFullPrint={onOpenSubmissionForPrint}
+        onSaveNpwpRecords={onSaveNpwpRecords}
+      />
 
     </div>
   );

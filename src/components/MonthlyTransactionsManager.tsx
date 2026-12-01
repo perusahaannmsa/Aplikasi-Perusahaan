@@ -2,8 +2,10 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AgendaItem,
   MonthlyRecurringTransaction,
+  NpwpRecord,
   Submission,
 } from '../types';
+import { isVendorOrCompanyMatch } from '../utils';
 import {
   MONTHLY_TRANSACTION_PRESETS,
   MonthlyDetectionResult,
@@ -20,6 +22,7 @@ import {
   isExplicitBuktiPotongInvoice,
 } from '../utils/agendaTaxSync';
 import { AgendaManager } from './AgendaManager';
+import { CoretaxVoucherViewerModal } from './CoretaxVoucherViewerModal';
 import {
   ArrowLeft,
   CalendarClock,
@@ -62,6 +65,8 @@ interface MonthlyTransactionsManagerProps {
   onBackToList: () => void;
   agendaItems?: AgendaItem[];
   onSaveAgendaItems?: (items: AgendaItem[]) => void;
+  npwpRecords?: NpwpRecord[];
+  onSaveNpwpRecords?: (records: NpwpRecord[]) => Promise<{ firestoreSynced: boolean; error?: string }> | void;
   initialSubTab?: 'all' | 'recurring' | 'bupot_djp' | 'agenda';
   onSubTabChange?: (tab: 'all' | 'recurring' | 'bupot_djp' | 'agenda') => void;
 }
@@ -114,6 +119,8 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
   onBackToList,
   agendaItems = [],
   onSaveAgendaItems,
+  npwpRecords = [],
+  onSaveNpwpRecords,
   initialSubTab = 'all',
   onSubTabChange,
 }) => {
@@ -123,6 +130,7 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'executed' | 'overdue' | 'paused'>('all');
   const [agendaAddTrigger, setAgendaAddTrigger] = useState(0);
+  const [coretaxPreviewSub, setCoretaxPreviewSub] = useState<Submission | null>(null);
 
   // States for DJP Bukti Potong (< Tgl 5)
   const [bupotSearchQuery, setBupotSearchQuery] = useState('');
@@ -1471,6 +1479,21 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-stone-600">
                           <span>Tanggal Transaksi: <strong>{sub.tanggal}</strong></span>
                           <span>Masa Pajak: <strong>{taxDue.monthName} {taxDue.year}</strong></span>
+                          {(() => {
+                            const matchedNpwp = npwpRecords.find((r) =>
+                              isVendorOrCompanyMatch(r.companyName, sub.dibayarkanKepada)
+                            );
+                            const npwpText = matchedNpwp?.npwpNumber || sub.vendorNpwp;
+                            return npwpText ? (
+                              <span className="text-emerald-800 font-mono font-bold bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
+                                NPWP: {npwpText}
+                              </span>
+                            ) : (
+                              <span className="text-rose-700 font-medium">
+                                NPWP belum di Daftar NPWP
+                              </span>
+                            );
+                          })()}
                           {sub.bupotNumber && (
                             <span className="text-emerald-700 font-mono font-bold">
                               No. Bukti Potong: {sub.bupotNumber}
@@ -1490,6 +1513,16 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setCoretaxPreviewSub(sub)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-950 border border-amber-200 text-xs font-bold cursor-pointer transition"
+                          title="Tampilkan F1, Invoice & NPWP Perusahaan untuk input ke Coretax"
+                        >
+                          <Receipt size={13} className="text-amber-600" />
+                          <span>F1 &amp; Invoice (Coretax)</span>
+                        </button>
+
                         <button
                           type="button"
                           onClick={() => onViewVoucher(sub)}
@@ -1605,6 +1638,8 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
             agendaItems={agendaItems}
             onSaveAgendaItems={onSaveAgendaItems}
             submissions={submissions}
+            npwpRecords={npwpRecords}
+            onSaveNpwpRecords={onSaveNpwpRecords}
             userProfile={userProfile}
             onOpenSubmissionForPrint={onViewVoucher}
             onClose={onBackToList}
@@ -1903,6 +1938,16 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
           </div>
         </div>
       )}
+      <CoretaxVoucherViewerModal
+        isOpen={Boolean(coretaxPreviewSub)}
+        onClose={() => setCoretaxPreviewSub(null)}
+        title={coretaxPreviewSub ? `F1, Invoice & NPWP — ${coretaxPreviewSub.dibayarkanKepada}` : undefined}
+        submissions={coretaxPreviewSub ? [coretaxPreviewSub] : []}
+        npwpRecords={npwpRecords}
+        userProfile={userProfile}
+        onOpenFullPrint={onViewVoucher}
+        onSaveNpwpRecords={onSaveNpwpRecords}
+      />
     </div>
   );
 };

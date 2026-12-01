@@ -5177,6 +5177,8 @@ export default function App() {
             onBackToList={() => setView('list')}
             agendaItems={agendaItems}
             onSaveAgendaItems={handleSaveAgendaItems}
+            npwpRecords={npwpRecords}
+            onSaveNpwpRecords={handleSaveNpwpRecords}
             initialSubTab={view === 'agenda' ? 'all' : bulananInitialTab}
             onSubTabChange={(tab) => setBulananInitialTab(tab)}
           />
