@@ -17,7 +17,10 @@ import {
   registerFirestoreInstance,
   loadWorkersFromFirestore,
   saveWorkerToFirestore,
+  saveWorkerToFirestoreWithStatus,
   deleteWorkerFromFirestore,
+  deleteWorkerFromFirestoreWithStatus,
+  WorkerFirestoreWriteResult,
   saveWorkersListToFirestore,
   subscribeToWorkersMasterFromFirestore,
   mergeWorkerListsSafely,
@@ -43,13 +46,16 @@ import {
 export {
   loadWorkersFromFirestore,
   saveWorkerToFirestore,
+  saveWorkerToFirestoreWithStatus,
   deleteWorkerFromFirestore,
+  deleteWorkerFromFirestoreWithStatus,
   saveWorkersListToFirestore,
   subscribeToWorkersMasterFromFirestore,
   mergeWorkerListsSafely,
   getDeletedWorkerIds,
   saveDeletedWorkerIds
 };
+export type { WorkerFirestoreWriteResult };
 
 // Reuse unified initialized Auth & Firestore instances from ../firebase (with memoryLocalCache + long polling auto-detect)
 export const auth = getSharedFirebaseAuth()!;

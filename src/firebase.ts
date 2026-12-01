@@ -5470,6 +5470,7 @@ export const mergeWorkerListsSafely = (
           role: pickBestRole(existing.role, w.role),
           division: existing.division || w.division,
           workerCategory: existing.workerCategory || w.workerCategory || 'ho',
+          isActive: existing.isActive ?? w.isActive ?? true,
           phoneNumber: existing.phoneNumber || w.phoneNumber,
           bankName: existing.bankName || w.bankName,
           bankAccount: existing.bankAccount || w.bankAccount,
@@ -5710,17 +5711,41 @@ export const subscribeToWorkersMasterFromFirestore = (
   }
 };
 
-export const saveWorkerToFirestore = async (worker: Worker): Promise<boolean> => {
-  if (!worker || !worker.id) return false;
+export interface WorkerFirestoreWriteResult {
+  savedToCloud: boolean;
+  writesUsed: number;
+  deletesUsed: number;
+  targets: string[];
+  quotaExceeded?: boolean;
+  permissionDenied?: boolean;
+  error?: string;
+}
 
-  const updatedWorker: Worker = { ...worker, updatedAt: worker.updatedAt || Date.now() };
+export const saveWorkerToFirestoreWithStatus = async (
+  worker: Worker,
+  workersListOverride?: Worker[]
+): Promise<WorkerFirestoreWriteResult> => {
+  if (!worker || !worker.id) {
+    return { savedToCloud: false, writesUsed: 0, deletesUsed: 0, targets: [], error: 'Data karyawan tidak valid.' };
+  }
+
+  const updatedWorker: Worker = {
+    ...worker,
+    isActive: worker.isActive ?? true,
+    updatedAt: worker.updatedAt || Date.now(),
+  };
   const deletedIds = removeDeletedWorkerId(updatedWorker.id);
 
   // 1. Simpan ke localStorage & unified-storage segera
   let updatedList: Worker[] = [];
   try {
-    const stored = localStorage.getItem('karyawan_uang_makan') || localStorage.getItem('workers_v1');
-    const existingList: Worker[] = stored ? JSON.parse(stored) : [];
+    let existingList: Worker[] = [];
+    if (Array.isArray(workersListOverride) && workersListOverride.length > 0) {
+      existingList = workersListOverride;
+    } else {
+      const stored = localStorage.getItem('karyawan_uang_makan') || localStorage.getItem('workers_v1');
+      existingList = stored ? JSON.parse(stored) : [];
+    }
     updatedList = mergeWorkerListsSafely([updatedWorker], existingList, deletedIds);
     localStorage.setItem('karyawan_uang_makan', JSON.stringify(updatedList));
     localStorage.setItem('workers_v1', JSON.stringify(updatedList));
@@ -5734,11 +5759,37 @@ export const saveWorkerToFirestore = async (worker: Worker): Promise<boolean> =>
     updatedList = [updatedWorker];
   }
 
-  if (!isFirebaseConfigured() || !firestoreDb || !hasAuthenticatedFirebaseUser() || isFirestoreQuotaExceeded() || isFirestorePermissionDenied()) {
-    return false;
+  if (!isFirebaseConfigured() || !firestoreDb) {
+    return { savedToCloud: false, writesUsed: 0, deletesUsed: 0, targets: [], error: 'Firebase Firestore belum terkonfigurasi.' };
+  }
+  if (!hasAuthenticatedFirebaseUser()) {
+    return { savedToCloud: false, writesUsed: 0, deletesUsed: 0, targets: [], error: 'Sesi login Firebase Auth belum aktif.' };
+  }
+  if (isFirestoreQuotaExceeded()) {
+    return {
+      savedToCloud: false,
+      writesUsed: 0,
+      deletesUsed: 0,
+      targets: [],
+      quotaExceeded: true,
+      error: 'Kuota tulis harian gratis Firebase (Spark) sedang penuh / cooldown sementara.'
+    };
+  }
+  if (isFirestorePermissionDenied()) {
+    return {
+      savedToCloud: false,
+      writesUsed: 0,
+      deletesUsed: 0,
+      targets: [],
+      permissionDenied: true,
+      error: 'Izin tulis Firebase Firestore ditolak (periksa Security Rules).'
+    };
   }
 
   let saved = false;
+  let writesUsed = 0;
+  const targets: string[] = [];
+  let lastError = '';
 
   // 2. Simpan ke attendance/workers_master (utama & selalu diizinkan oleh rules Firestore)
   try {
@@ -5748,25 +5799,46 @@ export const saveWorkerToFirestore = async (worker: Worker): Promise<boolean> =>
       totalWorkers: updatedList.length,
       updatedAt: new Date().toISOString()
     });
-    await setDoc(doc(firestoreDb, 'attendance', 'workers_master'), masterPayload, { merge: true });
+    await withTimeout(
+      setDoc(doc(firestoreDb, 'attendance', 'workers_master'), masterPayload, { merge: true }),
+      10000,
+      `Simpan master karyawan ${updatedWorker.name}`
+    );
     recordFirestoreWrites(1);
+    writesUsed += 1;
+    targets.push('attendance/workers_master');
     saved = true;
-    console.log(`☁️ [Worker Firestore] Karyawan "${updatedWorker.name}" (${updatedWorker.id}) tersimpan ke Firestore (workers_master).`);
-  } catch (error) {
+    console.log(`☁️ [Worker Firestore] Karyawan "${updatedWorker.name}" (${updatedWorker.id}, isActive=${updatedWorker.isActive}) tersimpan ke Firestore (workers_master).`);
+  } catch (error: any) {
     markFirestoreQuotaExceeded(error);
     markFirestorePermissionDenied(error);
+    lastError = error?.message || String(error);
     if (!isFirestorePermissionError(error)) {
       console.warn(`Gagal menyimpan workers_master untuk ${updatedWorker.id}:`, error);
     }
-    return false;
+    return {
+      savedToCloud: false,
+      writesUsed,
+      deletesUsed: 0,
+      targets,
+      quotaExceeded: isFirestoreQuotaExceeded(),
+      permissionDenied: isFirestorePermissionDenied(),
+      error: lastError,
+    };
   }
 
   // 3. Simpan juga ke koleksi 'workers/{id}' jika workers_master berhasil
-  if (saved && !isFirestorePermissionDenied()) {
+  if (saved && !isFirestorePermissionDenied() && !isFirestoreQuotaExceeded()) {
     try {
       const cleanWorker = cleanUndefined(updatedWorker);
-      await setDoc(doc(firestoreDb, 'workers', updatedWorker.id), cleanWorker, { merge: true });
+      await withTimeout(
+        setDoc(doc(firestoreDb, 'workers', updatedWorker.id), cleanWorker, { merge: true }),
+        8000,
+        `Simpan dokumen karyawan ${updatedWorker.id}`
+      );
       recordFirestoreWrites(1);
+      writesUsed += 1;
+      targets.push(`workers/${updatedWorker.id}`);
     } catch (error: any) {
       if (!isFirestorePermissionError(error)) {
         markFirestoreQuotaExceeded(error);
@@ -5774,63 +5846,135 @@ export const saveWorkerToFirestore = async (worker: Worker): Promise<boolean> =>
     }
   }
 
-  return saved;
+  return {
+    savedToCloud: saved,
+    writesUsed,
+    deletesUsed: 0,
+    targets,
+    quotaExceeded: isFirestoreQuotaExceeded(),
+    permissionDenied: isFirestorePermissionDenied(),
+    error: saved ? undefined : lastError,
+  };
 };
 
-export const deleteWorkerFromFirestore = async (workerId: string): Promise<boolean> => {
-  if (!workerId) return false;
+export const saveWorkerToFirestore = async (
+  worker: Worker,
+  workersListOverride?: Worker[]
+): Promise<boolean> => {
+  const res = await saveWorkerToFirestoreWithStatus(worker, workersListOverride);
+  return res.savedToCloud;
+};
 
-  const deletedIds = addDeletedWorkerId(workerId);
+export const deleteWorkerFromFirestoreWithStatus = async (
+  workerId: string,
+  remainingWorkersOverride?: Worker[],
+  deletedIdsOverride?: string[]
+): Promise<WorkerFirestoreWriteResult> => {
+  if (!workerId) {
+    return { savedToCloud: false, writesUsed: 0, deletesUsed: 0, targets: [], error: 'ID karyawan tidak valid.' };
+  }
+
+  const deletedIds = deletedIdsOverride
+    ? saveDeletedWorkerIds([...deletedIdsOverride, workerId])
+    : addDeletedWorkerId(workerId);
 
   // 1. Hapus dari localStorage & unified-storage segera
   let remaining: Worker[] = [];
   try {
-    const stored = localStorage.getItem('karyawan_uang_makan') || localStorage.getItem('workers_v1');
-    if (stored) {
-      const list: Worker[] = JSON.parse(stored);
-      remaining = list.filter(w => w.id !== workerId);
-      localStorage.setItem('karyawan_uang_makan', JSON.stringify(remaining));
-      localStorage.setItem('workers_v1', JSON.stringify(remaining));
-
-      apiFetch('/api/unified-storage', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workers: remaining, deletedWorkerIds: deletedIds })
-      }).catch(() => {});
+    if (Array.isArray(remainingWorkersOverride)) {
+      remaining = remainingWorkersOverride.filter((w) => w && w.id !== workerId);
+    } else {
+      const stored = localStorage.getItem('karyawan_uang_makan') || localStorage.getItem('workers_v1');
+      if (stored) {
+        const list: Worker[] = JSON.parse(stored);
+        remaining = list.filter(w => w.id !== workerId);
+      }
     }
+    localStorage.setItem('karyawan_uang_makan', JSON.stringify(remaining));
+    localStorage.setItem('workers_v1', JSON.stringify(remaining));
+
+    apiFetch('/api/unified-storage', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workers: remaining, deletedWorkerIds: deletedIds })
+    }).catch(() => {});
   } catch (_) {}
 
-  if (!isFirebaseConfigured() || !firestoreDb || !hasAuthenticatedFirebaseUser() || isFirestoreQuotaExceeded() || isFirestorePermissionDenied()) {
-    return false;
+  if (!isFirebaseConfigured() || !firestoreDb) {
+    return { savedToCloud: false, writesUsed: 0, deletesUsed: 0, targets: [], error: 'Firebase Firestore belum terkonfigurasi.' };
+  }
+  if (!hasAuthenticatedFirebaseUser()) {
+    return { savedToCloud: false, writesUsed: 0, deletesUsed: 0, targets: [], error: 'Sesi login Firebase Auth belum aktif.' };
+  }
+  if (isFirestoreQuotaExceeded()) {
+    return {
+      savedToCloud: false,
+      writesUsed: 0,
+      deletesUsed: 0,
+      targets: [],
+      quotaExceeded: true,
+      error: 'Kuota tulis/hapus harian gratis Firebase sedang penuh / cooldown sementara.'
+    };
+  }
+  if (isFirestorePermissionDenied()) {
+    return {
+      savedToCloud: false,
+      writesUsed: 0,
+      deletesUsed: 0,
+      targets: [],
+      permissionDenied: true,
+      error: 'Izin tulis Firebase Firestore ditolak.'
+    };
   }
 
   let deleted = false;
+  let writesUsed = 0;
+  let deletesUsed = 0;
+  const targets: string[] = [];
+  let lastError = '';
 
   // 2. Perbarui attendance/workers_master dengan daftar terbaru & tombstone deletedWorkerIds
   try {
-    await setDoc(doc(firestoreDb, 'attendance', 'workers_master'), cleanUndefined({
-      workers: remaining,
-      deletedWorkerIds: deletedIds,
-      totalWorkers: remaining.length,
-      updatedAt: new Date().toISOString()
-    }), { merge: true });
+    await withTimeout(
+      setDoc(doc(firestoreDb, 'attendance', 'workers_master'), cleanUndefined({
+        workers: remaining,
+        deletedWorkerIds: deletedIds,
+        totalWorkers: remaining.length,
+        updatedAt: new Date().toISOString()
+      }), { merge: true }),
+      10000,
+      `Hapus karyawan ${workerId} di workers_master`
+    );
     recordFirestoreWrites(1);
+    writesUsed += 1;
+    targets.push('attendance/workers_master');
     deleted = true;
     console.log(`🗑️ [Worker Firestore] Karyawan ${workerId} dihapus & dicatat di Firestore (workers_master).`);
-  } catch (error) {
+  } catch (error: any) {
     markFirestoreQuotaExceeded(error);
     markFirestorePermissionDenied(error);
+    lastError = error?.message || String(error);
     if (!isFirestorePermissionError(error)) {
       console.warn(`Gagal memperbarui workers_master saat hapus ${workerId}:`, error);
     }
-    return false;
+    return {
+      savedToCloud: false,
+      writesUsed,
+      deletesUsed,
+      targets,
+      quotaExceeded: isFirestoreQuotaExceeded(),
+      permissionDenied: isFirestorePermissionDenied(),
+      error: lastError,
+    };
   }
 
   // 3. Hapus dokumen tunggal di koleksi 'workers' bila diizinkan
-  if (deleted && !isFirestorePermissionDenied()) {
+  if (deleted && !isFirestorePermissionDenied() && !isFirestoreQuotaExceeded()) {
     try {
-      await deleteDoc(doc(firestoreDb, 'workers', workerId));
+      await withTimeout(deleteDoc(doc(firestoreDb, 'workers', workerId)), 8000, `Hapus dokumen workers/${workerId}`);
       recordFirestoreDeletes(1);
+      deletesUsed += 1;
+      targets.push(`workers/${workerId}`);
     } catch (error: any) {
       if (!isFirestorePermissionError(error)) {
         markFirestoreQuotaExceeded(error);
@@ -5838,7 +5982,20 @@ export const deleteWorkerFromFirestore = async (workerId: string): Promise<boole
     }
   }
 
-  return deleted;
+  return {
+    savedToCloud: deleted,
+    writesUsed,
+    deletesUsed,
+    targets,
+    quotaExceeded: isFirestoreQuotaExceeded(),
+    permissionDenied: isFirestorePermissionDenied(),
+    error: deleted ? undefined : lastError,
+  };
+};
+
+export const deleteWorkerFromFirestore = async (workerId: string): Promise<boolean> => {
+  const res = await deleteWorkerFromFirestoreWithStatus(workerId);
+  return res.savedToCloud;
 };
 
 

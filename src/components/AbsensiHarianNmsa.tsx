@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
+import { createPortal } from "react-dom";
 import { PettyCashHoldersModal } from "./PettyCashHoldersModal";
 import { 
   Calendar, 
@@ -87,7 +88,7 @@ import { INITIAL_WORKERS, INDONESIAN_DAYS, COMMON_CATEGORIES } from "../constant
 import { triggerExcelDownload } from "../lib/excelGenerator";
 import { triggerAttendanceExcelDownload, printWeeklyReportPDF, generateAttendanceExcelBlob } from "../lib/attendanceSheetGenerator";
 import { getOrCreateFolder, getOrCreateNestedFolder, uploadFileToDrive, exportAttendanceToGoogleSheet } from "../lib/googleWorkspaceAbsen";
-import { initAuth, googleSignIn, googleSignOut, getFreshGoogleToken, saveGoogleToken, saveAttendanceToFirestore, loadAttendanceFromFirestore, subscribeToAttendanceFromFirestore, clearLegacyAbsenRecordsForDates, loadWorkersFromFirestore, saveWorkerToFirestore, deleteWorkerFromFirestore, saveWorkersListToFirestore, subscribeToWorkersMasterFromFirestore, mergeWorkerListsSafely, getDeletedWorkerIds, saveDeletedWorkerIds, hasAbsenAuthUser } from "../lib/firebaseAbsen";
+import { initAuth, googleSignIn, googleSignOut, getFreshGoogleToken, saveGoogleToken, saveAttendanceToFirestore, loadAttendanceFromFirestore, subscribeToAttendanceFromFirestore, clearLegacyAbsenRecordsForDates, loadWorkersFromFirestore, saveWorkerToFirestore, saveWorkerToFirestoreWithStatus, deleteWorkerFromFirestore, deleteWorkerFromFirestoreWithStatus, type WorkerFirestoreWriteResult, saveWorkersListToFirestore, subscribeToWorkersMasterFromFirestore, mergeWorkerListsSafely, getDeletedWorkerIds, saveDeletedWorkerIds, hasAbsenAuthUser } from "../lib/firebaseAbsen";
 import { saveSubmissionToFirestore, saveAbsenDataToFirestore, ensureValidDriveToken, getActiveGoogleDriveAccount, getConnectedDrives, getStoredGoogleDriveToken, getMasterDriveEmail, executeDriveApiWithAutoRefresh, getOrRenewDriveToken, triggerGoogleDriveAutoRefresh, isFirestoreQuotaExceeded, markFirestoreQuotaExceeded, isFirestorePermissionDenied, markFirestorePermissionDenied, isFirestorePermissionError, getFirestoreQuotaMetrics, FirestoreQuotaMetrics, LOCKED_MASTER_DRIVE_EMAIL } from "../firebase";
 import { googleDriveAutoBackup, BackupSyncLog, DriveAutoBackupSettings } from "../utils/googleDriveAutoBackup";
 import { SignaturePad } from "./SignaturePad";
@@ -1264,7 +1265,11 @@ export function AbsensiHarianNmsa({
   const [newLapanganWorkerName, setNewLapanganWorkerName] = useState<string>("");
   const [newLapanganWorkerRole, setNewLapanganWorkerRole] = useState<string>("Staff Lapangan");
   const [editingLapanganTarget, setEditingLapanganTarget] = useState<{ originalName: string; name: string; role: string } | null>(null);
-  const [workerActionFeedback, setWorkerActionFeedback] = useState<{ type: "success" | "info"; text: string } | null>(null);
+  const [workerActionFeedback, setWorkerActionFeedback] = useState<{
+    type: "success" | "warning" | "info";
+    text: string;
+    subtext?: string;
+  } | null>(null);
 
   useEffect(() => {
     const syncCustodians = (e?: Event) => {
@@ -2111,6 +2116,58 @@ export function AbsensiHarianNmsa({
   const [editWorkerBankAccount, setEditWorkerBankAccount] = useState("");
   const [editWorkerPhoneNumber, setEditWorkerPhoneNumber] = useState("");
   const [editWorkerNik, setEditWorkerNik] = useState("");
+
+  // Floating Action Menu & Firebase Quota Confirmation Modal states (Karyawan HO)
+  const [openWorkerActionMenuId, setOpenWorkerActionMenuId] = useState<string | null>(null);
+  const [workerActionMenuPos, setWorkerActionMenuPos] = useState<{ top?: number; bottom?: number; right: number } | null>(null);
+  const [workerConfirmModal, setWorkerConfirmModal] = useState<{
+    action: "deactivate" | "activate" | "delete";
+    worker: Worker;
+  } | null>(null);
+  const [isSavingWorkerToFirebase, setIsSavingWorkerToFirebase] = useState<boolean>(false);
+
+  const openWorkerActionDropdown = (workerId: string, triggerEl: HTMLElement) => {
+    if (openWorkerActionMenuId === workerId) {
+      setOpenWorkerActionMenuId(null);
+      setWorkerActionMenuPos(null);
+      return;
+    }
+    const rect = triggerEl.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const openUpward = spaceBelow < 220;
+    setWorkerActionMenuPos({
+      top: openUpward ? undefined : rect.bottom + 6,
+      bottom: openUpward ? window.innerHeight - rect.top + 6 : undefined,
+      right: Math.max(12, window.innerWidth - rect.right),
+    });
+    setOpenWorkerActionMenuId(workerId);
+  };
+
+  useEffect(() => {
+    if (!openWorkerActionMenuId) return;
+    const handleOutside = (e: MouseEvent) => {
+      const target = e.target as HTMLElement;
+      if (!target.closest(".worker-action-menu-root")) {
+        setOpenWorkerActionMenuId(null);
+        setWorkerActionMenuPos(null);
+      }
+    };
+    const handleKeyOrScroll = (e: Event) => {
+      if (e instanceof KeyboardEvent && e.key !== "Escape") return;
+      setOpenWorkerActionMenuId(null);
+      setWorkerActionMenuPos(null);
+    };
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleKeyOrScroll);
+    window.addEventListener("scroll", handleKeyOrScroll, true);
+    window.addEventListener("resize", handleKeyOrScroll);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleKeyOrScroll);
+      window.removeEventListener("scroll", handleKeyOrScroll, true);
+      window.removeEventListener("resize", handleKeyOrScroll);
+    };
+  }, [openWorkerActionMenuId]);
 
   // Initialize Google Drive token sync on mount (decoupled from primary Firebase Auth)
   useEffect(() => {
@@ -4620,11 +4677,19 @@ export function AbsensiHarianNmsa({
     triggerExcelDownload(activeWorkspaceReport.transactions, activeWorkspaceReport.summary, cleanFileName);
   };
 
-  // --- Workers Management Actions (Cross-Device Synchronized) ---
-  const handleAddWorker = (e: React.FormEvent) => {
+  // --- Workers Management Actions (Cross-Device Synchronized with Firebase Quota Tracking) ---
+  const showWorkerFeedbackNotice = (feedback: { type: "success" | "warning" | "info"; text: string; subtext?: string }) => {
+    setWorkerActionFeedback(feedback);
+    setTimeout(() => {
+      setWorkerActionFeedback((prev) => (prev?.text === feedback.text ? null : prev));
+    }, 9000);
+  };
+
+  const handleAddWorker = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newWorkerName || !newWorkerName.trim()) return;
+    if (!newWorkerName || !newWorkerName.trim() || isSavingWorkerToFirebase) return;
     lastUserInteractionTimeRef.current = Date.now();
+    setIsSavingWorkerToFirebase(true);
 
     // Generate safe sequential ID without duplicates or deleted tombstone collisions
     const knownDeletedIds = getDeletedWorkerIds();
@@ -4686,19 +4751,35 @@ export function AbsensiHarianNmsa({
     setNewWorkerPhoneNumber("");
     setNewWorkerNik("");
 
-    // 1. Simpan permanen ke Firestore (attendance/workers_master + koleksi 'workers')
-    saveWorkerToFirestore(newWorker).catch((err) =>
-      console.warn("Firestore worker save notice:", err)
-    );
-    saveWorkersListToFirestore(updatedWorkers).catch(() => {});
+    try {
+      // 1. Simpan permanen ke Firestore (attendance/workers_master + koleksi 'workers')
+      const fbResult: WorkerFirestoreWriteResult = await saveWorkerToFirestoreWithStatus(newWorker, updatedWorkers);
+      syncStateToServer(updatedWorkers, updatedRecords, weeklyReports).catch((err) =>
+        console.warn("Server worker sync error:", err)
+      );
 
-    // 2. Broadcast sync to Firestore and Server immediately so all devices receive it
-    saveAttendanceToFirestore(updatedRecords, updatedWorkers, weeklyReports).catch((err) =>
-      console.warn("Firestore attendance sync error:", err)
-    );
-    syncStateToServer(updatedWorkers, updatedRecords, weeklyReports).catch((err) =>
-      console.warn("Server worker sync error:", err)
-    );
+      setShowAddWorkerModal(false);
+      const metrics = getFirestoreQuotaMetrics();
+      if (fbResult.savedToCloud) {
+        showWorkerFeedbackNotice({
+          type: "success",
+          text: `Karyawan "${newWorker.name}" (${newWorker.id}) berhasil ditambahkan & tersimpan di Firebase Firestore.`,
+          subtext: `Request Firebase: +${fbResult.writesUsed} write dipakai • Total kuota write hari ini: ${metrics.writes.toLocaleString("id-ID")}/${metrics.maxDailyWrites.toLocaleString("id-ID")}.`,
+        });
+      } else {
+        showWorkerFeedbackNotice({
+          type: "warning",
+          text: `Karyawan "${newWorker.name}" (${newWorker.id}) ditambahkan secara lokal, namun gagal tersimpan ke Firebase Firestore.`,
+          subtext: fbResult.quotaExceeded
+            ? `Kuota harian Firebase Firestore penuh (${metrics.writes.toLocaleString("id-ID")}/${metrics.maxDailyWrites.toLocaleString("id-ID")} write). Data akan disinkronkan saat kuota tersedia.`
+            : fbResult.permissionDenied
+            ? "Akses tulis Firestore ditolak (periksa login akun Firebase resmi)."
+            : fbResult.error || "Periksa koneksi internet atau status login Firebase Anda.",
+        });
+      }
+    } finally {
+      setIsSavingWorkerToFirebase(false);
+    }
   };
 
   const handleOpenEditWorker = (worker: Worker) => {
@@ -4712,10 +4793,11 @@ export function AbsensiHarianNmsa({
     setEditWorkerNik(worker.nik || "");
   };
 
-  const handleSaveEditWorker = (e: React.FormEvent) => {
+  const handleSaveEditWorker = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingWorker || !editWorkerName) return;
+    if (!editingWorker || !editWorkerName || isSavingWorkerToFirebase) return;
     lastUserInteractionTimeRef.current = Date.now();
+    setIsSavingWorkerToFirebase(true);
 
     let targetUpdated: Worker | null = null;
     const updatedWorkers = workers.map((w) => {
@@ -4741,99 +4823,148 @@ export function AbsensiHarianNmsa({
       window.dispatchEvent(new CustomEvent("nmsa-workers-updated", { detail: { workers: updatedWorkers } }));
     } catch (_) {}
 
-    setEditingWorker(null);
+    try {
+      const fbResult = targetUpdated
+        ? await saveWorkerToFirestoreWithStatus(targetUpdated, updatedWorkers)
+        : { savedToCloud: false, writesUsed: 0, deletesUsed: 0, targets: [], quotaExceeded: false, permissionDenied: false };
+      syncStateToServer(updatedWorkers, attendanceRecords, weeklyReports).catch(() => {});
 
-    // Simpan perubahan ke Firestore (attendance/workers_master & koleksi workers)
-    if (targetUpdated) {
-      saveWorkerToFirestore(targetUpdated).catch(() => {});
+      const savedName = targetUpdated?.name || editWorkerName.trim();
+      setEditingWorker(null);
+      const metrics = getFirestoreQuotaMetrics();
+      if (fbResult.savedToCloud) {
+        showWorkerFeedbackNotice({
+          type: "success",
+          text: `Perubahan data "${savedName}" berhasil disimpan ke Firebase Firestore.`,
+          subtext: `Request Firebase: +${fbResult.writesUsed} write dipakai • Kuota write hari ini: ${metrics.writes.toLocaleString("id-ID")}/${metrics.maxDailyWrites.toLocaleString("id-ID")}.`,
+        });
+      } else {
+        showWorkerFeedbackNotice({
+          type: "warning",
+          text: `Perubahan data "${savedName}" disimpan di perangkat ini, namun sinkronisasi ke Firebase gagal.`,
+          subtext: fbResult.quotaExceeded
+            ? `Kuota write harian Firebase penuh (${metrics.writes.toLocaleString("id-ID")}/${metrics.maxDailyWrites.toLocaleString("id-ID")}).`
+            : fbResult.error || "Silakan cek koneksi atau status login Firebase Anda.",
+        });
+      }
+    } finally {
+      setIsSavingWorkerToFirebase(false);
     }
-    saveWorkersListToFirestore(updatedWorkers).catch(() => {});
-    saveAttendanceToFirestore(attendanceRecords, updatedWorkers, weeklyReports).catch(() => {});
-    syncStateToServer(updatedWorkers, attendanceRecords, weeklyReports).catch(() => {});
   };
 
   const handleToggleWorkerActive = (workerId: string) => {
     const existingWorker = workers.find((w) => w.id === workerId);
     if (!existingWorker) return;
     const willBeActive = existingWorker.isActive === false;
-    if (
-      !willBeActive &&
-      !window.confirm(
-        `Nonaktifkan "${existingWorker.name}"?\n\nKaryawan yang dinonaktifkan otomatis TIDAK lagi terhitung dalam daftar Karyawan Aktif maupun perhitungan Uang Makan.`
-      )
-    ) {
-      return;
-    }
-
-    lastUserInteractionTimeRef.current = Date.now();
-    let targetToggled: Worker | null = null;
-    const updatedWorkers = workers.map((w) => {
-      if (w.id === workerId) {
-        targetToggled = { ...w, isActive: willBeActive, updatedAt: Date.now() };
-        return targetToggled;
-      }
-      return w;
+    setOpenWorkerActionMenuId(null);
+    setWorkerActionMenuPos(null);
+    setWorkerConfirmModal({
+      action: willBeActive ? "activate" : "deactivate",
+      worker: existingWorker,
     });
-    setWorkers(updatedWorkers);
-    try {
-      localStorage.setItem("karyawan_uang_makan", JSON.stringify(updatedWorkers));
-      localStorage.setItem("workers_v1", JSON.stringify(updatedWorkers));
-      window.dispatchEvent(new CustomEvent("nmsa-workers-updated", { detail: { workers: updatedWorkers } }));
-    } catch (_) {}
-
-    if (targetToggled) {
-      saveWorkerToFirestore(targetToggled).catch(() => {});
-    }
-    saveWorkersListToFirestore(updatedWorkers).catch(() => {});
-    saveAttendanceToFirestore(attendanceRecords, updatedWorkers, weeklyReports).catch(() => {});
-    syncStateToServer(updatedWorkers, attendanceRecords, weeklyReports).catch(() => {});
-
-    setWorkerActionFeedback({
-      type: willBeActive ? "success" : "info",
-      text: willBeActive
-        ? `"${existingWorker.name}" diaktifkan kembali dan masuk dalam daftar Karyawan Aktif & Uang Makan.`
-        : `"${existingWorker.name}" telah dinonaktifkan. Karyawan ini tidak lagi dihitung ke daftar Karyawan Aktif maupun Uang Makan.`,
-    });
-    setTimeout(() => setWorkerActionFeedback(null), 5500);
   };
 
   const handleRemoveWorker = (workerId: string) => {
     const existingWorker = workers.find((w) => w.id === workerId);
-    const label = existingWorker?.name || workerId;
-    if (
-      !window.confirm(
-        `Hapus karyawan "${label}" secara permanen?\n\nData karyawan ini akan dihapus dari daftar Karyawan Aktif dan tidak lagi dihitung ke dalam Uang Makan.`
-      )
-    ) {
-      return;
-    }
-    lastUserInteractionTimeRef.current = Date.now();
-    const updatedWorkers = workers.filter((w) => w.id !== workerId);
-    const updatedRecords = attendanceRecords.filter((r) => r.workerId !== workerId);
-    const nextDeleted = Array.from(new Set([...getDeletedWorkerIds(), workerId]));
-    saveDeletedWorkerIds(nextDeleted);
-    setWorkers(updatedWorkers);
-    setAttendanceRecords(updatedRecords);
-    try {
-      localStorage.setItem("karyawan_uang_makan", JSON.stringify(updatedWorkers));
-      localStorage.setItem("workers_v1", JSON.stringify(updatedWorkers));
-      localStorage.setItem("absensi_uang_makan_records", JSON.stringify(updatedRecords));
-      window.dispatchEvent(new CustomEvent("nmsa-workers-updated", { detail: { workers: updatedWorkers } }));
-    } catch (_) {}
-
-    // Hapus dokumen karyawan dari Firestore (attendance/workers_master + koleksi 'workers')
-    deleteWorkerFromFirestore(workerId).catch((err) =>
-      console.warn("Firestore worker delete error:", err)
-    );
-    saveWorkersListToFirestore(updatedWorkers, nextDeleted).catch(() => {});
-    saveAttendanceToFirestore(updatedRecords, updatedWorkers, weeklyReports).catch(() => {});
-    syncStateToServer(updatedWorkers, updatedRecords, weeklyReports).catch(() => {});
-
-    setWorkerActionFeedback({
-      type: "info",
-      text: `"${label}" telah dihapus dari daftar karyawan dan dikeluarkan dari perhitungan Uang Makan.`,
+    if (!existingWorker) return;
+    setOpenWorkerActionMenuId(null);
+    setWorkerActionMenuPos(null);
+    setWorkerConfirmModal({
+      action: "delete",
+      worker: existingWorker,
     });
-    setTimeout(() => setWorkerActionFeedback(null), 5500);
+  };
+
+  const executeConfirmedWorkerAction = async () => {
+    if (!workerConfirmModal || isSavingWorkerToFirebase) return;
+    const { action, worker } = workerConfirmModal;
+    lastUserInteractionTimeRef.current = Date.now();
+    setIsSavingWorkerToFirebase(true);
+
+    try {
+      if (action === "deactivate" || action === "activate") {
+        const willBeActive = action === "activate";
+        let targetToggled: Worker | null = null;
+        const updatedWorkers = workers.map((w) => {
+          if (w.id === worker.id) {
+            targetToggled = { ...w, isActive: willBeActive, updatedAt: Date.now() };
+            return targetToggled;
+          }
+          return w;
+        });
+
+        setWorkers(updatedWorkers);
+        try {
+          localStorage.setItem("karyawan_uang_makan", JSON.stringify(updatedWorkers));
+          localStorage.setItem("workers_v1", JSON.stringify(updatedWorkers));
+          window.dispatchEvent(new CustomEvent("nmsa-workers-updated", { detail: { workers: updatedWorkers } }));
+        } catch (_) {}
+
+        const fbResult = targetToggled
+          ? await saveWorkerToFirestoreWithStatus(targetToggled, updatedWorkers)
+          : { savedToCloud: false, writesUsed: 0, deletesUsed: 0, targets: [], quotaExceeded: false, permissionDenied: false };
+        syncStateToServer(updatedWorkers, attendanceRecords, weeklyReports).catch(() => {});
+
+        setWorkerConfirmModal(null);
+        const metrics = getFirestoreQuotaMetrics();
+        if (fbResult.savedToCloud) {
+          showWorkerFeedbackNotice({
+            type: willBeActive ? "success" : "info",
+            text: willBeActive
+              ? `"${worker.name}" diaktifkan kembali & tersimpan di Firebase (masuk daftar Aktif & Uang Makan).`
+              : `"${worker.name}" telah dinonaktifkan & tetap tersimpan di Firebase (tab Non-aktif, keluar dari Uang Makan).`,
+            subtext: `Request Firebase: +${fbResult.writesUsed} write dipakai • Kuota write hari ini: ${metrics.writes.toLocaleString("id-ID")}/${metrics.maxDailyWrites.toLocaleString("id-ID")}.`,
+          });
+        } else {
+          showWorkerFeedbackNotice({
+            type: "warning",
+            text: `Status "${worker.name}" diubah secara lokal menjadi ${willBeActive ? "Aktif" : "Non-aktif"}, tetapi gagal tersimpan di Firebase Firestore.`,
+            subtext: fbResult.quotaExceeded
+              ? `Kuota write harian Firebase terlampaui (${metrics.writes.toLocaleString("id-ID")}/${metrics.maxDailyWrites.toLocaleString("id-ID")}).`
+              : fbResult.permissionDenied
+              ? "Akses tulis Firestore ditolak (pastikan login akun Firebase resmi)."
+              : fbResult.error || "Periksa koneksi internet Anda.",
+          });
+        }
+      } else if (action === "delete") {
+        const label = worker.name || worker.id;
+        const updatedWorkers = workers.filter((w) => w.id !== worker.id);
+        const updatedRecords = attendanceRecords.filter((r) => r.workerId !== worker.id);
+        const nextDeleted = Array.from(new Set([...getDeletedWorkerIds(), worker.id]));
+        saveDeletedWorkerIds(nextDeleted);
+        setWorkers(updatedWorkers);
+        setAttendanceRecords(updatedRecords);
+        try {
+          localStorage.setItem("karyawan_uang_makan", JSON.stringify(updatedWorkers));
+          localStorage.setItem("workers_v1", JSON.stringify(updatedWorkers));
+          localStorage.setItem("absensi_uang_makan_records", JSON.stringify(updatedRecords));
+          window.dispatchEvent(new CustomEvent("nmsa-workers-updated", { detail: { workers: updatedWorkers } }));
+        } catch (_) {}
+
+        const fbResult = await deleteWorkerFromFirestoreWithStatus(worker.id, updatedWorkers, nextDeleted);
+        syncStateToServer(updatedWorkers, updatedRecords, weeklyReports).catch(() => {});
+
+        setWorkerConfirmModal(null);
+        const metrics = getFirestoreQuotaMetrics();
+        if (fbResult.savedToCloud) {
+          showWorkerFeedbackNotice({
+            type: "info",
+            text: `"${label}" telah dihapus permanen dari daftar karyawan dan Firebase Firestore.`,
+            subtext: `Request Firebase: +${fbResult.writesUsed} write & +${fbResult.deletesUsed} delete • Kuota hari ini: ${metrics.writes.toLocaleString("id-ID")} write / ${metrics.deletes.toLocaleString("id-ID")} delete.`,
+          });
+        } else {
+          showWorkerFeedbackNotice({
+            type: "warning",
+            text: `"${label}" dihapus dari perangkat ini, namun penghapusan di Firebase Firestore belum berhasil.`,
+            subtext: fbResult.quotaExceeded
+              ? "Kuota harian Firebase Firestore sudah penuh."
+              : fbResult.error || "Periksa koneksi internet atau status login Firebase Anda.",
+          });
+        }
+      }
+    } finally {
+      setIsSavingWorkerToFirebase(false);
+    }
   };
 
   const handleTriggerCronManual = async () => {
@@ -10664,20 +10795,34 @@ export function AbsensiHarianNmsa({
 
               {workerActionFeedback && (
                 <div
-                  className={`mb-4 p-3 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 ${
+                  className={`mb-4 p-3.5 rounded-xl border text-xs flex items-start justify-between gap-3 shadow-xs ${
                     workerActionFeedback.type === "success"
-                      ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                      ? "bg-emerald-50 border-emerald-200 text-emerald-950"
+                      : workerActionFeedback.type === "warning"
+                      ? "bg-rose-50 border-rose-200 text-rose-950"
                       : "bg-amber-50 border-amber-200 text-amber-950"
                   }`}
                 >
-                  <div className="flex items-center gap-2">
-                    <ShieldCheck className="w-4 h-4 shrink-0" />
-                    <span>{workerActionFeedback.text}</span>
+                  <div className="flex items-start gap-2.5">
+                    {workerActionFeedback.type === "warning" ? (
+                      <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
+                    ) : workerActionFeedback.type === "success" ? (
+                      <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
+                    ) : (
+                      <Database className="w-4 h-4 shrink-0 text-amber-700 mt-0.5" />
+                    )}
+                    <div className="space-y-0.5">
+                      <div className="font-bold leading-snug">{workerActionFeedback.text}</div>
+                      {workerActionFeedback.subtext && (
+                        <div className="text-[11px] font-medium opacity-90">{workerActionFeedback.subtext}</div>
+                      )}
+                    </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => setWorkerActionFeedback(null)}
-                    className="text-slate-500 hover:text-slate-800 cursor-pointer"
+                    className="text-slate-500 hover:text-slate-800 cursor-pointer p-0.5"
+                    aria-label="Tutup pemberitahuan"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -10793,7 +10938,14 @@ export function AbsensiHarianNmsa({
                       }
 
                       return displayedWorkers.map((worker) => (
-                      <tr key={worker.id} className="hover:bg-slate-50/50">
+                      <tr
+                        key={worker.id}
+                        className={
+                          worker.isActive === false
+                            ? "bg-slate-50/75 opacity-80 hover:bg-slate-100/70 transition-colors"
+                            : "hover:bg-slate-50/50 transition-colors"
+                        }
+                      >
                         <td className="py-3.5 px-4">
                           <div className="flex items-center gap-3">
                             {worker.photoUrl ? (
@@ -10930,35 +11082,19 @@ export function AbsensiHarianNmsa({
                           </div>
                         </td>
                         <td className="py-3.5 px-4 text-center">
-                          <div className="flex items-center justify-center gap-1.5">
+                          <div className="worker-action-menu-root inline-flex justify-center">
                             <button
-                              onClick={() => handleOpenEditWorker(worker)}
-                              className="p-1.5 rounded-lg text-slate-500 hover:text-indigo-700 hover:bg-indigo-50 transition cursor-pointer"
-                              title="Edit Data Karyawan HO & Jabatan"
-                            >
-                              <Edit className="w-4 h-4" />
-                            </button>
-                            <button
-                              onClick={() => handleToggleWorkerActive(worker.id)}
-                              className={`p-1.5 rounded-lg transition cursor-pointer ${
-                                worker.isActive !== false
-                                  ? "text-amber-600 hover:text-amber-800 hover:bg-amber-50"
-                                  : "text-emerald-600 hover:text-emerald-800 hover:bg-emerald-50"
+                              type="button"
+                              onClick={(e) => openWorkerActionDropdown(worker.id, e.currentTarget)}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition cursor-pointer ${
+                                openWorkerActionMenuId === worker.id
+                                  ? "bg-indigo-600 text-white border-indigo-600 shadow-xs"
+                                  : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50 hover:border-slate-300 shadow-2xs"
                               }`}
-                              title={
-                                worker.isActive !== false
-                                  ? "Nonaktifkan (Keluarkan dari Uang Makan)"
-                                  : "Aktifkan Kembali ke Daftar Uang Makan"
-                              }
+                              title="Buka pilihan aksi karyawan (Edit, Non-aktifkan, Hapus)"
                             >
-                              {worker.isActive !== false ? <UserX className="w-4 h-4" /> : <UserCheck className="w-4 h-4" />}
-                            </button>
-                            <button
-                              onClick={() => handleRemoveWorker(worker.id)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition cursor-pointer"
-                              title="Hapus Karyawan HO"
-                            >
-                              <Trash className="w-4 h-4" />
+                              <span>Tindakan</span>
+                              <MoreVertical className="w-3.5 h-3.5" />
                             </button>
                           </div>
                         </td>
@@ -12600,10 +12736,7 @@ export function AbsensiHarianNmsa({
                 </div>
 
                 <form 
-                  onSubmit={(e) => {
-                    handleAddWorker(e);
-                    setShowAddWorkerModal(false);
-                  }} 
+                  onSubmit={handleAddWorker} 
                   className="p-6 space-y-4"
                 >
                   <div>
@@ -12668,12 +12801,59 @@ export function AbsensiHarianNmsa({
                     />
                   </div>
 
+                  {(() => {
+                    const qMetrics = getFirestoreQuotaMetrics();
+                    const quotaFull = isFirestoreQuotaExceeded() || qMetrics.isQuotaExceeded;
+                    return (
+                      <div
+                        className={`p-3 rounded-xl border text-[11px] leading-relaxed ${
+                          quotaFull
+                            ? "bg-rose-50 border-rose-200 text-rose-900"
+                            : "bg-amber-50 border-amber-200 text-amber-950"
+                        }`}
+                      >
+                        <div className="flex items-start gap-2">
+                          <AlertTriangle
+                            className={`w-4 h-4 shrink-0 mt-0.5 ${
+                              quotaFull ? "text-rose-600" : "text-amber-600"
+                            }`}
+                          />
+                          <div className="space-y-1">
+                            <div className="font-bold">
+                              {quotaFull
+                                ? "Peringatan: Kuota Harian Firebase Firestore Penuh!"
+                                : "Peringatan Request & Kuota Firebase"}
+                            </div>
+                            <p>
+                              Menambahkan karyawan baru akan langsung mengirim <strong>+2 request write</strong> ke{" "}
+                              <strong>Firebase Firestore</strong> agar data karyawan tersimpan permanen lintas perangkat.
+                            </p>
+                            <div className="text-[10px] font-mono opacity-90">
+                              Kuota Write Hari Ini: {qMetrics.writes.toLocaleString("id-ID")} /{" "}
+                              {qMetrics.maxDailyWrites.toLocaleString("id-ID")}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   <button
                     type="submit"
-                    className="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-2.5 rounded-lg font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 shadow-sm shadow-indigo-100"
+                    disabled={isSavingWorkerToFirebase}
+                    className="w-full bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-400 text-white py-2.5 rounded-lg font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 shadow-sm shadow-indigo-100"
                   >
-                    <Plus className="w-4 h-4" />
-                    <span>Daftarkan Karyawan HO</span>
+                    {isSavingWorkerToFirebase ? (
+                      <>
+                        <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                        <span>Menyimpan ke Firebase...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="w-4 h-4" />
+                        <span>Daftarkan &amp; Simpan ke Firebase</span>
+                      </>
+                    )}
                   </button>
                 </form>
 
@@ -12767,6 +12947,18 @@ export function AbsensiHarianNmsa({
                     />
                   </div>
 
+                  {(() => {
+                    const qMetrics = getFirestoreQuotaMetrics();
+                    return (
+                      <div className="p-2.5 rounded-xl border bg-amber-50/90 border-amber-200 text-amber-950 text-[11px] flex items-start gap-2">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                        <div>
+                          Menyimpan perubahan mengirim <strong>+2 request write</strong> ke Firebase Firestore (kuota hari ini: {qMetrics.writes.toLocaleString("id-ID")}/{qMetrics.maxDailyWrites.toLocaleString("id-ID")}).
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   <div className="flex gap-3 pt-2">
                     <button
                       type="button"
@@ -12777,10 +12969,20 @@ export function AbsensiHarianNmsa({
                     </button>
                     <button
                       type="submit"
-                      className="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white py-2 rounded-lg font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 shadow-sm shadow-indigo-100"
+                      disabled={isSavingWorkerToFirebase}
+                      className="flex-1 bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-400 text-white py-2 rounded-lg font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 shadow-sm shadow-indigo-100"
                     >
-                      <CheckCircle className="w-4 h-4" />
-                      <span>Simpan Perubahan</span>
+                      {isSavingWorkerToFirebase ? (
+                        <>
+                          <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                          <span>Menyimpan...</span>
+                        </>
+                      ) : (
+                        <>
+                          <CheckCircle className="w-4 h-4" />
+                          <span>Simpan Perubahan</span>
+                        </>
+                      )}
                     </button>
                   </div>
                 </form>
@@ -12788,6 +12990,263 @@ export function AbsensiHarianNmsa({
             </div>
           )}
         </AnimatePresence>
+
+        {/* FLOATING DROPDOWN ACTION MENU (PORTAL) FOR KARYAWAN HO */}
+        {openWorkerActionMenuId &&
+          workerActionMenuPos &&
+          (() => {
+            const targetWorker = workers.find((w) => w.id === openWorkerActionMenuId);
+            if (!targetWorker) return null;
+            const isActive = targetWorker.isActive !== false;
+            return createPortal(
+              <div
+                className="worker-action-menu-root fixed z-[9999] w-60 bg-white rounded-xl shadow-2xl border border-slate-200 py-1.5 text-xs text-slate-700"
+                style={{
+                  top: workerActionMenuPos.top !== undefined ? `${workerActionMenuPos.top}px` : undefined,
+                  bottom: workerActionMenuPos.bottom !== undefined ? `${workerActionMenuPos.bottom}px` : undefined,
+                  right: `${workerActionMenuPos.right}px`,
+                }}
+              >
+                <div className="px-3.5 py-2 border-b border-slate-100 bg-slate-50/70">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[10px] text-slate-500">ID: {targetWorker.id}</span>
+                    <span
+                      className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                        isActive
+                          ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                          : "bg-slate-200 text-slate-700"
+                      }`}
+                    >
+                      {isActive ? "Aktif" : "Non-aktif"}
+                    </span>
+                  </div>
+                  <div className="font-bold text-slate-900 truncate mt-0.5">{targetWorker.name}</div>
+                </div>
+
+                <div className="py-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenWorkerActionMenuId(null);
+                      setWorkerActionMenuPos(null);
+                      handleOpenEditWorker(targetWorker);
+                    }}
+                    className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-indigo-50 text-indigo-700 font-semibold transition cursor-pointer"
+                  >
+                    <Edit className="w-3.5 h-3.5 shrink-0" />
+                    <span>Edit Data Karyawan</span>
+                  </button>
+
+                  {isActive ? (
+                    <button
+                      type="button"
+                      onClick={() => handleToggleWorkerActive(targetWorker.id)}
+                      className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-amber-50 text-amber-700 font-semibold transition cursor-pointer"
+                    >
+                      <UserX className="w-3.5 h-3.5 shrink-0" />
+                      <span>Non-aktifkan Karyawan</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleToggleWorkerActive(targetWorker.id)}
+                      className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-emerald-50 text-emerald-700 font-semibold transition cursor-pointer"
+                    >
+                      <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                      <span>Aktifkan Kembali</span>
+                    </button>
+                  )}
+
+                  <div className="my-1 border-t border-slate-100" />
+
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveWorker(targetWorker.id)}
+                    className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-rose-50 text-rose-600 font-semibold transition cursor-pointer"
+                  >
+                    <Trash className="w-3.5 h-3.5 shrink-0" />
+                    <span>Hapus Permanen</span>
+                  </button>
+                </div>
+              </div>,
+              document.body
+            );
+          })()}
+
+        {/* KONFIRMASI & PERINGATAN KUOTA FIREBASE (NON-AKTIFKAN / AKTIFKAN / HAPUS KARYAWAN) */}
+        {workerConfirmModal &&
+          (() => {
+            const { action, worker } = workerConfirmModal;
+            const qMetrics = getFirestoreQuotaMetrics();
+            const quotaFull = isFirestoreQuotaExceeded() || qMetrics.isQuotaExceeded;
+            const isDelete = action === "delete";
+            const isDeactivate = action === "deactivate";
+
+            return createPortal(
+              <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-[9999]">
+                <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
+                  <div
+                    className={`px-5 py-4 border-b flex items-center justify-between ${
+                      isDelete
+                        ? "bg-rose-50 border-rose-100"
+                        : isDeactivate
+                        ? "bg-amber-50 border-amber-100"
+                        : "bg-emerald-50 border-emerald-100"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <div
+                        className={`w-9 h-9 rounded-xl flex items-center justify-center ${
+                          isDelete
+                            ? "bg-rose-100 text-rose-600"
+                            : isDeactivate
+                            ? "bg-amber-100 text-amber-700"
+                            : "bg-emerald-100 text-emerald-700"
+                        }`}
+                      >
+                        {isDelete ? (
+                          <Trash className="w-4 h-4" />
+                        ) : isDeactivate ? (
+                          <UserX className="w-4 h-4" />
+                        ) : (
+                          <UserCheck className="w-4 h-4" />
+                        )}
+                      </div>
+                      <div>
+                        <h3 className="font-bold text-slate-900 text-sm">
+                          {isDelete
+                            ? "Hapus Karyawan Permanen"
+                            : isDeactivate
+                            ? "Non-aktifkan Karyawan HO"
+                            : "Aktifkan Kembali Karyawan HO"}
+                        </h3>
+                        <p className="text-[11px] font-mono text-slate-500">ID: {worker.id}</p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => !isSavingWorkerToFirebase && setWorkerConfirmModal(null)}
+                      className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="p-5 space-y-3.5 text-xs text-slate-700">
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1">
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-500">Nama Karyawan:</span>
+                        <span className="font-bold text-slate-900">{worker.name}</span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-500">Jabatan / Divisi:</span>
+                        <span className="font-semibold text-slate-800">
+                          {worker.role || "Staff HO"}
+                          {worker.division ? ` • ${worker.division}` : ""}
+                        </span>
+                      </div>
+                    </div>
+
+                    {isDeactivate && (
+                      <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-blue-950 text-[11px] leading-relaxed">
+                        <strong>Status Non-aktif Tersimpan di Firebase:</strong> Data karyawan ini{" "}
+                        <strong>tidak dihapus</strong> dan tetap tersimpan di Firebase Firestore (dapat dilihat di tab{" "}
+                        <strong>Non-aktif</strong>), namun otomatis dikeluarkan dari daftar{" "}
+                        <strong>Karyawan Aktif</strong> dan perhitungan <strong>Uang Makan</strong>.
+                      </div>
+                    )}
+
+                    {action === "activate" && (
+                      <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950 text-[11px] leading-relaxed">
+                        Karyawan akan diaktifkan kembali di Firebase Firestore dan masuk ke dalam daftar{" "}
+                        <strong>Karyawan Aktif</strong> serta perhitungan <strong>Uang Makan</strong>.
+                      </div>
+                    )}
+
+                    {isDelete && (
+                      <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-950 text-[11px] leading-relaxed">
+                        <strong>Perhatian:</strong> Data karyawan beserta catatan kehadirannya akan{" "}
+                        <strong>dihapus permanen</strong> dari aplikasi dan Firebase Firestore. Jika hanya ingin menghentikan Uang Makan tanpa menghapus riwayat, gunakan opsi <strong>Non-aktifkan Karyawan</strong>.
+                      </div>
+                    )}
+
+                    <div
+                      className={`p-3 rounded-xl border text-[11px] leading-relaxed ${
+                        quotaFull
+                          ? "bg-rose-50 border-rose-300 text-rose-950"
+                          : "bg-amber-50 border-amber-200 text-amber-950"
+                      }`}
+                    >
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle
+                          className={`w-4 h-4 shrink-0 mt-0.5 ${
+                            quotaFull ? "text-rose-600" : "text-amber-600"
+                          }`}
+                        />
+                        <div className="space-y-1">
+                          <div className="font-bold">
+                            {quotaFull
+                              ? "Peringatan: Kuota Harian Firebase Firestore Habis!"
+                              : "Peringatan Pemakaian Request & Kuota Firebase"}
+                          </div>
+                          <p>
+                            Tindakan ini akan mengirimkan request{" "}
+                            <strong>{isDelete ? "1 write + 1 delete" : "+2 write"}</strong> ke{" "}
+                            <strong>Firebase Firestore</strong> untuk memperbarui data karyawan secara permanen.
+                          </p>
+                          <div className="text-[10px] font-mono opacity-90">
+                            Pemakaian Hari Ini: {qMetrics.writes.toLocaleString("id-ID")}/
+                            {qMetrics.maxDailyWrites.toLocaleString("id-ID")} write •{" "}
+                            {qMetrics.deletes.toLocaleString("id-ID")}/
+                            {qMetrics.maxDailyDeletes.toLocaleString("id-ID")} delete
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={isSavingWorkerToFirebase}
+                        onClick={() => setWorkerConfirmModal(null)}
+                        className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs transition cursor-pointer"
+                      >
+                        Batal
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSavingWorkerToFirebase}
+                        onClick={executeConfirmedWorkerAction}
+                        className={`px-4 py-2 rounded-xl text-white font-bold text-xs transition flex items-center gap-1.5 cursor-pointer shadow-sm ${
+                          isDelete
+                            ? "bg-rose-600 hover:bg-rose-700 disabled:bg-rose-400"
+                            : isDeactivate
+                            ? "bg-amber-600 hover:bg-amber-700 disabled:bg-amber-400"
+                            : "bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400"
+                        }`}
+                      >
+                        {isSavingWorkerToFirebase ? (
+                          <>
+                            <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                            <span>Menyimpan ke Firebase...</span>
+                          </>
+                        ) : (
+                          <span>
+                            {isDelete
+                              ? "Ya, Hapus Permanen"
+                              : isDeactivate
+                              ? "Ya, Non-aktifkan & Simpan"
+                              : "Ya, Aktifkan & Simpan"}
+                          </span>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>,
+              document.body
+            );
+          })()}
 
         {/* BULK WA SHARING OVERLAY MODAL */}
         <AnimatePresence>
