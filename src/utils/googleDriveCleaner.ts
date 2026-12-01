@@ -10,6 +10,11 @@ export interface DriveFolderInfo {
   webViewLink?: string;
   extractedKode?: string;
   voucherNumber?: string;
+  jenisPengajuan?: string;
+  penerima?: string;
+  transactionDate?: string;
+  dateSource?: 'folder_path' | 'modified_time';
+  folderPath?: string;
   isOrphaned?: boolean;
 }
 
@@ -35,10 +40,193 @@ const isStructuralFolderName = (name?: string): boolean => {
   if (!n) return true;
   const lower = n.toLowerCase();
   if (lower === 'voucher-app' || lower === 'my drive' || lower === 'drive saya') return true;
+  if (lower === 'nmsa' || lower === 'ipn' || lower === 'nh' || lower === 'petty cash' || lower === 'sppd' || lower === 'absensi' || lower === 'npwp' || lower === 'pinjaman') return true;
   if (/^20\d{2}$/.test(n)) return true;
   if (/^\d{1,2}$/.test(n)) return true;
   if (/^\d{1,2}\.\s*(januari|februari|maret|april|mei|juni|juli|agustus|september|oktober|november|desember)$/i.test(n)) return true;
   return false;
+};
+
+/**
+ * Subfolder lampiran di dalam folder transaksi (TIDAK BOLEH dianggap sebagai folder transaksi terpisah)
+ */
+const isSubAssetFolderName = (name?: string): boolean => {
+  const n = (name || '').trim().toLowerCase();
+  if (!n) return true;
+  return (
+    n === 'bukti pembayaran' ||
+    n === 'bukti transfer' ||
+    n === 'bukti bayar' ||
+    n === 'lampiran' ||
+    n === 'dokumen' ||
+    n === 'attachments' ||
+    n === 'f1' ||
+    n === 'f2'
+  );
+};
+
+/**
+ * Memastikan folder benar-benar folder transaksi (mengandung pola kode voucher atau "Pembayaran-")
+ */
+const isTransactionFolderCandidate = (name?: string): boolean => {
+  const n = (name || '').trim();
+  if (!n || isStructuralFolderName(n) || isSubAssetFolderName(n)) return false;
+  const lower = n.toLowerCase();
+  return (
+    lower.includes('pembayaran-') ||
+    /^(bkk|bkm|inv|sppd|ho|pc)-/i.test(n) ||
+    /^\d{3,6}\s*-\s*(bkk|bkm|inv|pembayaran)/i.test(n)
+  );
+};
+
+const parseTransactionFolderMetadata = (folderName: string): {
+  extractedKode?: string;
+  voucherNumber?: string;
+  jenisPengajuan?: string;
+  penerima?: string;
+} => {
+  const name = (folderName || '').trim();
+  const vNum = extractVoucherNumber(name) || undefined;
+  const kodeMatch =
+    name.match(/([A-Z0-9]+-[A-Z0-9]+-[A-Z0-9]+-\d+-\d+)/i) ||
+    name.match(/([A-Z0-9]+-[A-Z0-9]+-\d+)/i);
+  const extractedKode = kodeMatch ? kodeMatch[1].toUpperCase() : undefined;
+
+  let jenisPengajuan: string | undefined;
+  let penerima: string | undefined;
+
+  const pembMatch = name.match(/pembayaran-(.+)$/i);
+  if (pembMatch && pembMatch[1]) {
+    const rest = pembMatch[1].trim();
+    const plusIdx = rest.indexOf('+');
+    if (plusIdx >= 0) {
+      jenisPengajuan = rest.slice(0, plusIdx).trim() || undefined;
+      penerima = rest.slice(plusIdx + 1).trim() || undefined;
+    } else if (rest) {
+      jenisPengajuan = rest;
+    }
+  } else if (extractedKode) {
+    const afterKode = name
+      .replace(new RegExp(`^.*?${extractedKode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*-?\\s*`, 'i'), '')
+      .trim();
+    if (afterKode) {
+      const parts = afterKode.split(/\s*[+-]\s*/).filter(Boolean);
+      if (parts.length >= 2) {
+        jenisPengajuan = parts[0];
+        penerima = parts.slice(1).join(' - ');
+      } else {
+        jenisPengajuan = afterKode;
+      }
+    }
+  }
+
+  return { extractedKode, voucherNumber: vNum, jenisPengajuan, penerima };
+};
+
+const formatDateIndonesianSimple = (iso?: string): string | undefined => {
+  if (!iso) return undefined;
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return undefined;
+  return d.toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
+};
+
+const resolveFoldersHierarchy = async (
+  rawFolders: any[],
+  token: string
+): Promise<DriveFolderInfo[]> => {
+  const metaCache = new Map<string, { id: string; name: string; parents?: string[] } | null>();
+
+  const fetchMeta = async (id: string) => {
+    if (metaCache.has(id)) return metaCache.get(id)!;
+    try {
+      const res = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${id}?supportsAllDrives=true&fields=id,name,parents`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (!res.ok) {
+        metaCache.set(id, null);
+        return null;
+      }
+      const data = await res.json();
+      const val = data?.id ? { id: data.id, name: data.name || '', parents: data.parents } : null;
+      metaCache.set(id, val);
+      return val;
+    } catch {
+      metaCache.set(id, null);
+      return null;
+    }
+  };
+
+  const results: DriveFolderInfo[] = [];
+
+  for (const f of rawFolders) {
+    const ancestors: string[] = [];
+    let parentTxName: string | undefined;
+    let curParents: string[] | undefined = f.parents;
+
+    for (let depth = 0; depth < 5 && Array.isArray(curParents) && curParents.length > 0; depth++) {
+      const pid = curParents[0];
+      if (!pid) break;
+      const pMeta = await fetchMeta(pid);
+      if (!pMeta || !pMeta.name) break;
+      const lowerName = pMeta.name.trim().toLowerCase();
+      if (lowerName === 'voucher-app' || lowerName === 'my drive' || lowerName === 'drive saya') {
+        break;
+      }
+      if (depth === 0 && isSubAssetFolderName(f.name) && isTransactionFolderCandidate(pMeta.name)) {
+        parentTxName = pMeta.name;
+      }
+      ancestors.unshift(pMeta.name.trim());
+      curParents = pMeta.parents;
+    }
+
+    let yearStr: string | undefined;
+    let monthNameStr: string | undefined;
+    let dayStr: string | undefined;
+
+    for (const seg of ancestors) {
+      if (/^20\d{2}$/.test(seg)) {
+        yearStr = seg;
+      } else {
+        const mMatch = seg.match(/^\d{1,2}\.\s*(januari|februari|maret|april|mei|juni|juli|agustus|september|oktober|november|desember)$/i);
+        if (mMatch && mMatch[1]) {
+          monthNameStr = mMatch[1].charAt(0).toUpperCase() + mMatch[1].slice(1).toLowerCase();
+        } else if (/^\d{1,2}$/.test(seg) && Number(seg) >= 1 && Number(seg) <= 31) {
+          dayStr = String(Number(seg));
+        }
+      }
+    }
+
+    let transactionDate: string | undefined;
+    let dateSource: 'folder_path' | 'modified_time' | undefined;
+    if (monthNameStr && yearStr) {
+      transactionDate = dayStr ? `${dayStr} ${monthNameStr} ${yearStr}` : `${monthNameStr} ${yearStr}`;
+      dateSource = 'folder_path';
+    } else if (f.modifiedTime) {
+      transactionDate = formatDateIndonesianSimple(f.modifiedTime);
+      if (transactionDate) dateSource = 'modified_time';
+    }
+
+    const parsedSelf = parseTransactionFolderMetadata(f.name || '');
+    const parsedParent = parentTxName ? parseTransactionFolderMetadata(parentTxName) : {};
+
+    results.push({
+      id: f.id,
+      name: f.name,
+      parents: f.parents,
+      modifiedTime: f.modifiedTime,
+      webViewLink: f.webViewLink,
+      extractedKode: parsedSelf.extractedKode || parsedParent.extractedKode,
+      voucherNumber: parsedSelf.voucherNumber || parsedParent.voucherNumber,
+      jenisPengajuan: parsedSelf.jenisPengajuan || parsedParent.jenisPengajuan,
+      penerima: parsedSelf.penerima || parsedParent.penerima,
+      transactionDate,
+      dateSource,
+      folderPath: ancestors.length > 0 ? ancestors.join(' / ') : undefined,
+    });
+  }
+
+  return results;
 };
 
 /**
@@ -338,14 +526,8 @@ export const searchDriveFoldersByKeyword = async (
     if (!res.ok) return [];
 
     const data = await res.json();
-    return (data.files || []).map((f: any) => ({
-      id: f.id,
-      name: f.name,
-      parents: f.parents,
-      modifiedTime: f.modifiedTime,
-      webViewLink: f.webViewLink,
-      voucherNumber: extractVoucherNumber(f.name) || undefined
-    }));
+    const filteredFiles = (data.files || []).filter((f: any) => !isStructuralFolderName(f.name));
+    return resolveFoldersHierarchy(filteredFiles, token);
   }, { actionName: `searchDriveFoldersByKeyword(${cleanKey})` });
 };
 
@@ -369,7 +551,6 @@ export const findOrphanedDriveFolders = async (
     if (!rootRes.ok) return [];
     const rootData = await rootRes.json();
     if (!rootData.files || rootData.files.length === 0) return [];
-    const voucherAppId = rootData.files[0].id;
 
     // Himpun seluruh nomor voucher dan kode transaksi aktif di aplikasi
     const activeKodes = new Set<string>();
@@ -385,11 +566,14 @@ export const findOrphanedDriveFolders = async (
 
     onProgress?.(`Memindai folder transaksi di Google Drive... (${activeSubmissions.length} voucher aktif terdaftar di aplikasi)`);
 
-    // 2. Cari semua folder transaksi di dalam Google Drive (yang diawali BKK, BKM, INV, atau mengandung 'Pembayaran-')
-    // Query efisien: cari semua folder yang namanya mengandung 'Pembayaran-' atau 'BKK-'
+    // 2. Cari semua folder transaksi di Google Drive (BKK, BKM, INV, atau Pembayaran-)
+    // Catatan: Google Drive API mengabaikan tanda '-' saat search, sehingga "Bukti Pembayaran" dapat ikut terjaring
+    // dan wajib disaring ketat dengan isTransactionFolderCandidate().
     const folderQueries = [
       `mimeType = 'application/vnd.google-apps.folder' and trashed = false and name contains 'Pembayaran-'`,
-      `mimeType = 'application/vnd.google-apps.folder' and trashed = false and name contains 'BKK-'`
+      `mimeType = 'application/vnd.google-apps.folder' and trashed = false and name contains 'BKK-'`,
+      `mimeType = 'application/vnd.google-apps.folder' and trashed = false and name contains 'BKM-'`,
+      `mimeType = 'application/vnd.google-apps.folder' and trashed = false and name contains 'INV-'`
     ];
 
     const collectedFoldersMap = new Map<string, any>();
@@ -403,7 +587,9 @@ export const findOrphanedDriveFolders = async (
           if (!res.ok) break;
           const data = await res.json();
           (data.files || []).forEach((f: any) => {
-            collectedFoldersMap.set(f.id, f);
+            if (isTransactionFolderCandidate(f.name)) {
+              collectedFoldersMap.set(f.id, f);
+            }
           });
           pageToken = data.nextPageToken || '';
         } while (pageToken);
@@ -413,45 +599,32 @@ export const findOrphanedDriveFolders = async (
     const allDriveFolders = Array.from(collectedFoldersMap.values());
     onProgress?.(`Ditemukan ${allDriveFolders.length} folder transaksi di Google Drive. Memeriksa status keberadaan voucher...`);
 
-    const orphanedList: DriveFolderInfo[] = [];
+    const orphanedRaw: any[] = [];
 
     for (const f of allDriveFolders) {
-      const folderName = f.name || '';
-      const vNum = extractVoucherNumber(folderName);
-      
-      // Ambil kode voucher dari nama folder jika ada (e.g. BKK-NMSA-VII-26-1088)
-      const kodeMatch = folderName.match(/([A-Z0-9]+-[A-Z0-9]+-[A-Z0-9]+-\d+-\d+)/i) ||
-                        folderName.match(/([A-Z0-9]+-[A-Z0-9]+-\d+)/i);
-      const extractedKode = kodeMatch ? kodeMatch[1].toUpperCase() : undefined;
-
+      const parsed = parseTransactionFolderMetadata(f.name || '');
       let isFoundInActive = false;
 
-      // Cek apakah kode cocok dengan voucher aktif
-      if (extractedKode && activeKodes.has(extractedKode)) {
+      if (parsed.extractedKode && activeKodes.has(parsed.extractedKode)) {
         isFoundInActive = true;
       }
 
-      // Cek apakah nomor voucher (seperti 1088) ada di daftar voucher aktif
-      if (vNum && activeNumbers.has(vNum)) {
+      if (parsed.voucherNumber && activeNumbers.has(parsed.voucherNumber)) {
         isFoundInActive = true;
       }
 
-      // Jika tidak ditemukan di voucher aktif, maka ini folder transaksi terhapus (orphaned)!
       if (!isFoundInActive) {
-        orphanedList.push({
-          id: f.id,
-          name: f.name,
-          parents: f.parents,
-          modifiedTime: f.modifiedTime,
-          webViewLink: f.webViewLink,
-          extractedKode,
-          voucherNumber: vNum || undefined,
-          isOrphaned: true
-        });
+        orphanedRaw.push(f);
       }
     }
 
-    onProgress?.(`Selesai! Ditemukan ${orphanedList.length} folder transaksi terhapus yang masih tertinggal di Google Drive.`);
-    return orphanedList;
+    onProgress?.(`Mengambil tanggal transaksi & rincian untuk ${orphanedRaw.length} folder terhapus...`);
+    const enrichedOrphaned = await resolveFoldersHierarchy(orphanedRaw, token);
+    const finalOrphaned = enrichedOrphaned
+      .map((item) => ({ ...item, isOrphaned: true }))
+      .sort((a, b) => String(b.modifiedTime || '').localeCompare(String(a.modifiedTime || '')));
+
+    onProgress?.(`Selesai! Ditemukan ${finalOrphaned.length} folder transaksi terhapus yang masih tertinggal di Google Drive.`);
+    return finalOrphaned;
   }, { actionName: 'findOrphanedDriveFolders' });
 };

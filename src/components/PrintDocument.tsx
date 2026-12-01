@@ -3691,10 +3691,18 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                     </div>
 
                     {/* Terbilang block */}
-                    <div className={`border border-black ${isUltraDenseF1 ? 'p-1.5 mb-2 text-[11px]' : isDenseF1 ? 'p-2 mb-3 text-xs' : 'p-3 mb-4 text-sm'} bg-stone-50/30 flex gap-2`}>
+                    <div className={`border border-black ${isUltraDenseF1 ? 'p-1.5 mb-2 text-[11px]' : isDenseF1 ? 'p-2 mb-3 text-xs' : 'p-3 mb-3.5 text-sm'} bg-stone-50/30 flex gap-2`}>
                       <span className="font-bold text-black shrink-0">Terbilang :</span>
                       <span className="text-black italic font-medium leading-tight">
                         "{numberToTerbilang(grandTotal)}"
+                      </span>
+                    </div>
+
+                    {/* Note column on F1: Below Terbilang, Above Signatures with clear spacing */}
+                    <div className={`border border-black ${isUltraDenseF1 ? 'p-1.5 mb-3 min-h-[28px] text-[11px]' : isDenseF1 ? 'p-2 mb-3.5 min-h-[38px] text-xs' : 'p-3 mb-4 min-h-[52px] text-sm'} bg-stone-50/30 flex items-start gap-2`}>
+                      <span className="font-bold text-black shrink-0">Note :</span>
+                      <span className="text-stone-800 font-sans leading-snug whitespace-pre-wrap break-words flex-1">
+                        {submission.notes && submission.notes.trim() !== '' ? formatDisplayNoteText(submission.notes) : '\u00A0'}
                       </span>
                     </div>
 
@@ -3702,26 +3710,14 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                     <CicilanBreakdownBlock submission={submission} grandTotal={grandTotal} density={isUltraDenseF1 ? 'compact' : 'normal'} />
                   </div>
 
-                  {/* Bottom Content: Spacious Signatures and Note */}
-                  <div className="mt-auto pt-2">
+                  {/* Bottom Content: Spacious Signatures */}
+                  <div className="mt-auto pt-3">
                     {/* 4 Signers: Strict Proportional Flexbox / Grid Table or Line layout */}
                     <F1SignaturesBlock
                       signers={f1Signers}
                       style={signatureTableStyle}
                       density={isUltraDenseF1 ? 'ultra_dense' : isDenseF1 ? 'dense' : isFewItems ? 'few_items' : 'normal'}
                     />
-
-                    {/* Notes Section - only render if note exists */}
-                    {submission.notes && submission.notes.trim() !== '' && (
-                      <div className={isUltraDenseF1 ? 'mt-1' : isDenseF1 ? 'mt-1.5' : 'mt-2'}>
-                        <span className="block text-[10px] font-bold text-black tracking-wide uppercase mb-0.5">
-                          NOTE :
-                        </span>
-                        <div className="border-[1.5px] border-black p-2 rounded-xs text-xs text-stone-800 leading-snug font-sans bg-stone-50/30">
-                          {formatDisplayNoteText(submission.notes)}
-                        </div>
-                      </div>
-                    )}
                   </div>
 
                 </div>
@@ -3805,30 +3801,29 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                   </div>
 
                   <div className="border border-black p-1.5 bg-stone-50/50 text-xs sm:text-sm flex gap-2 mb-2">
-                    <span className="font-bold">Terbilang :</span>
+                    <span className="font-bold shrink-0">Terbilang :</span>
                     <span className="italic font-medium">"{numberToTerbilang(grandTotal)}"</span>
+                  </div>
+
+                  {/* Note column on F1 (Compact 70%): Below Terbilang, Above Signatures with spacing */}
+                  <div className="border border-black p-1.5 bg-stone-50/30 text-xs flex items-start gap-2 mb-2.5 min-h-[26px]">
+                    <span className="font-bold text-black shrink-0">Note :</span>
+                    <span className="text-stone-800 font-sans leading-tight whitespace-pre-wrap break-words flex-1">
+                      {submission.notes && submission.notes.trim() !== '' ? formatDisplayNoteText(submission.notes) : '\u00A0'}
+                    </span>
                   </div>
 
                   {/* Cicilan / Pembayaran Bertahap Block (if applicable) */}
                   <CicilanBreakdownBlock submission={submission} grandTotal={grandTotal} density="compact" />
                 </div>
 
-                <div>
+                <div className="pt-1.5">
                   {/* 4 Signers: Strict Proportional Flexbox / Grid Table or Line layout */}
                   <F1SignaturesBlock
                     signers={f1Signers}
                     style={signatureTableStyle}
                     isCompact={true}
                   />
-
-                  {submission.notes && (
-                    <div className="mt-1 text-xs">
-                      <span className="font-bold uppercase text-black block mb-0.5">NOTE :</span>
-                      <div className="border border-black p-1.5 text-stone-800 bg-stone-50/30 font-sans leading-tight">
-                        {formatDisplayNoteText(submission.notes)}
-                      </div>
-                    </div>
-                  )}
                 </div>
               </div>
 
@@ -4152,30 +4147,29 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                   </div>
 
                   <div className="border border-black p-1.5 bg-stone-50/50 text-xs sm:text-sm flex gap-2 mb-2">
-                    <span className="font-bold">Terbilang :</span>
+                    <span className="font-bold shrink-0">Terbilang :</span>
                     <span className="italic font-medium">"{numberToTerbilang(grandTotal)}"</span>
+                  </div>
+
+                  {/* Note column on F1 (Eco 1-Page): Below Terbilang, Above Signatures with spacing */}
+                  <div className="border border-black p-1.5 bg-stone-50/30 text-xs flex items-start gap-2 mb-2.5 min-h-[26px]">
+                    <span className="font-bold text-black shrink-0">Note :</span>
+                    <span className="text-stone-800 font-sans leading-tight whitespace-pre-wrap break-words flex-1">
+                      {submission.notes && submission.notes.trim() !== '' ? formatDisplayNoteText(submission.notes) : '\u00A0'}
+                    </span>
                   </div>
 
                   {/* Cicilan / Pembayaran Bertahap Block (if applicable) */}
                   <CicilanBreakdownBlock submission={submission} grandTotal={grandTotal} density="compact" />
                 </div>
 
-                <div>
+                <div className="pt-1.5">
                   {/* 4 Signers: Strict Proportional Flexbox / Grid Table or Line layout */}
                   <F1SignaturesBlock
                     signers={f1Signers}
                     style={signatureTableStyle}
                     isCompact={true}
                   />
-
-                  {submission.notes && (
-                    <div className="mt-1 text-xs">
-                      <span className="font-bold uppercase text-black block mb-0.5">NOTE :</span>
-                      <div className="border border-black p-1.5 text-stone-800 bg-stone-50/30 font-sans leading-tight">
-                        {formatDisplayNoteText(submission.notes)}
-                      </div>
-                    </div>
-                  )}
                 </div>
               </div>
 

@@ -917,7 +917,7 @@ export async function generateF1PdfBytes(
   // Calculate row wrapping & heights
   let curTableY = tableTopY - tableHeaderH;
   const items = submission.items || [];
-  const maxTableContentHeight = 270;
+  const maxTableContentHeight = 245;
 
   const rawRows = items.map((it: any) => {
     const wrapped = wrapText(cleanSingleLine(it.item || '-'), 330, fontBold, 8.5);
@@ -1115,7 +1115,42 @@ export async function generateF1PdfBytes(
     });
   }
 
-  curTableY = terbilangY - terbilangH - 12;
+  // ================= 5B. NOTE BOX (BELOW TERBILANG, ABOVE SIGNATURES WITH SPACING) =================
+  const noteBoxTopY = terbilangY - terbilangH - 12;
+  const rawNoteText = submission.notes && submission.notes.trim() !== '' ? cleanSingleLine(submission.notes) : '';
+  const wrappedNoteLines = rawNoteText ? wrapText(rawNoteText, contentWidth - 78, fontRegular, 8.0) : [];
+  const visibleNoteLines = wrappedNoteLines.slice(0, 4);
+  const noteBoxH = visibleNoteLines.length > 0 ? Math.max(32, visibleNoteLines.length * 11 + 14) : 34;
+
+  page.drawRectangle({
+    x: margin,
+    y: noteBoxTopY - noteBoxH,
+    width: contentWidth,
+    height: noteBoxH,
+    borderColor: rgb(0, 0, 0),
+    borderWidth: 1.0,
+    color: rgb(250 / 255, 250 / 255, 249 / 255),
+  });
+
+  page.drawText('Note :', {
+    x: margin + 10,
+    y: noteBoxTopY - 15,
+    size: 8.5,
+    font: fontBold,
+    color: rgb(0, 0, 0),
+  });
+
+  for (let n = 0; n < visibleNoteLines.length; n++) {
+    page.drawText(visibleNoteLines[n], {
+      x: margin + 52,
+      y: noteBoxTopY - 15 - n * 11,
+      size: 8.0,
+      font: fontRegular,
+      color: rgb(40 / 255, 40 / 255, 40 / 255),
+    });
+  }
+
+  curTableY = noteBoxTopY - noteBoxH - 16;
 
   // ================= 6. SIGNATURES BLOCK (DYNAMIC 1 TO 8 SIGNERS, PER-COMPANY ISOLATED) =================
   const resolvedF1Raw = resolveF1SignersForSubmission(submission, {
@@ -1292,43 +1327,12 @@ export async function generateF1PdfBytes(
     currentSigY = drawF1SignerRow(row2, currentSigY, sigStyle === 'table');
   }
 
-  // ================= 7. NOTES BLOCK =================
-  if (submission.notes && submission.notes.trim() !== '') {
-    const noteTopY = currentSigY - 4;
-    page.drawText('NOTE :', {
-      x: margin,
-      y: noteTopY,
-      size: 8.0,
-      font: fontBold,
-      color: rgb(0, 0, 0),
-    });
-
-    const noteBoxY = noteTopY - 26;
-    page.drawRectangle({
-      x: margin,
-      y: noteBoxY,
-      width: contentWidth,
-      height: 22,
-      borderColor: rgb(0, 0, 0),
-      borderWidth: 1.0,
-      color: rgb(250 / 255, 250 / 255, 249 / 255),
-    });
-
-    page.drawText(cleanSingleLine(submission.notes), {
-      x: margin + 8,
-      y: noteBoxY + 6,
-      size: 7.5,
-      font: fontRegular,
-      color: rgb(40 / 255, 40 / 255, 40 / 255),
-    });
-  }
-
-  // ================= 8. DEDICATED SHEET: LEMBAR RINCIAN PEMBAYARAN BERTAHAP / CICILAN (PAGE 2) =================
+  // ================= 7. DEDICATED SHEET: LEMBAR RINCIAN PEMBAYARAN BERTAHAP / CICILAN (PAGE 2) =================
   const isCicilan = isCicilanSubmission(submission);
 
   if (isCicilan) {
     // 1. Subtle 1-line note on Page 1 (keeps F1 pristine and uncrowded)
-    const f1NoticeY = (submission.notes && submission.notes.trim() !== '') ? (currentSigY - 42) : (currentSigY - 14);
+    const f1NoticeY = currentSigY - 14;
     page.drawText('* Transaksi Pembayaran Bertahap / Cicilan (Rincian pembayaran lengkap pada Lembar ke-2)', {
       x: margin,
       y: Math.max(18, f1NoticeY),

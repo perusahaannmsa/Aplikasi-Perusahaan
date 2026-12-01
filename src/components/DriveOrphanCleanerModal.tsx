@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { 
   Trash2, 
   Search, 
@@ -8,11 +8,16 @@ import {
   Loader2, 
   X, 
   ExternalLink,
-  ShieldAlert,
   Sparkles,
-  RefreshCw
+  RefreshCw,
+  Calendar,
+  Tag,
+  User,
+  FolderTree,
+  FileText
 } from 'lucide-react';
 import { Submission } from '../types';
+import { formatDateIndonesian } from '../utils';
 import { 
   searchDriveFoldersByKeyword, 
   findOrphanedDriveFolders, 
@@ -45,8 +50,11 @@ export const DriveOrphanCleanerModal: React.FC<DriveOrphanCleanerModalProps> = (
   const [scanProgress, setScanProgress] = useState<string>('');
   const [orphanedFolders, setOrphanedFolders] = useState<DriveFolderInfo[]>([]);
   const [hasScanned, setHasScanned] = useState(false);
+  const [orphanFilter, setOrphanFilter] = useState('');
 
   // Deletion state
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [isDeletingAll, setIsDeletingAll] = useState(false);
   const [notification, setNotification] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
@@ -55,13 +63,43 @@ export const DriveOrphanCleanerModal: React.FC<DriveOrphanCleanerModalProps> = (
   useEffect(() => {
     if (isOpen) {
       setNotification(null);
+      setConfirmDeleteId(null);
+      setConfirmDeleteAll(false);
       if (searchKeyword && searchResults.length === 0) {
         handleQuickSearch();
       }
     }
   }, [isOpen]);
 
+  const filteredOrphanedFolders = useMemo(() => {
+    const q = orphanFilter.trim().toLowerCase();
+    if (!q) return orphanedFolders;
+    return orphanedFolders.filter((f) =>
+      [
+        f.name,
+        f.transactionDate,
+        f.jenisPengajuan,
+        f.penerima,
+        f.extractedKode,
+        f.voucherNumber,
+        f.folderPath,
+      ]
+        .filter(Boolean)
+        .some((val) => String(val).toLowerCase().includes(q))
+    );
+  }, [orphanedFolders, orphanFilter]);
+
   if (!isOpen) return null;
+
+  const findMatchedSubmission = (folder: DriveFolderInfo): Submission | undefined => {
+    const vNum = folder.voucherNumber || extractVoucherNumber(folder.name);
+    const normFolderKode = (folder.extractedKode || '').trim().toUpperCase();
+    return submissions.find((s) => {
+      const sClean = (s.kode || '').trim().toUpperCase().replace(/[\/\\?%*:|"<>.]/g, '-');
+      if (normFolderKode && sClean === normFolderKode) return true;
+      return Boolean(vNum && extractVoucherNumber(s.kode) === vNum);
+    });
+  };
 
   const handleQuickSearch = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -71,6 +109,7 @@ export const DriveOrphanCleanerModal: React.FC<DriveOrphanCleanerModalProps> = (
     setIsSearching(true);
     setSearchMessage(null);
     setNotification(null);
+    setConfirmDeleteId(null);
 
     try {
       const results = await searchDriveFoldersByKeyword(cleanKey);
@@ -93,6 +132,9 @@ export const DriveOrphanCleanerModal: React.FC<DriveOrphanCleanerModalProps> = (
   const handleStartAutoScan = async () => {
     setIsScanning(true);
     setNotification(null);
+    setConfirmDeleteId(null);
+    setConfirmDeleteAll(false);
+    setOrphanFilter('');
     setScanProgress('Memulai pemindaian Google Drive...');
 
     try {
@@ -119,10 +161,7 @@ export const DriveOrphanCleanerModal: React.FC<DriveOrphanCleanerModalProps> = (
   };
 
   const handleDeleteFolder = async (folder: DriveFolderInfo) => {
-    if (!window.confirm(`Yakin ingin menghapus folder "${folder.name}" dari Google Drive?\n\nFolder dan seluruh lampiran di dalamnya akan dipindahkan ke Sampah Google Drive.`)) {
-      return;
-    }
-
+    setConfirmDeleteId(null);
     setDeletingId(folder.id);
     try {
       await deleteGoogleDriveFile(folder.id);
@@ -133,7 +172,7 @@ export const DriveOrphanCleanerModal: React.FC<DriveOrphanCleanerModalProps> = (
 
       setNotification({
         type: 'success',
-        text: `Berhasil! Folder "${folder.name}" telah dihapus dari Google Drive.`
+        text: `Berhasil! Folder "${folder.name}" telah dipindahkan ke Sampah Google Drive.`
       });
     } catch (err: any) {
       setNotification({
@@ -146,18 +185,19 @@ export const DriveOrphanCleanerModal: React.FC<DriveOrphanCleanerModalProps> = (
   };
 
   const handleDeleteAllOrphaned = async () => {
-    if (orphanedFolders.length === 0) return;
-    if (!window.confirm(`PERINGATAN: Anda akan menghapus ${orphanedFolders.length} folder transaksi terhapus dari Google Drive.\n\nLanjutkan penghapusan seluruh folder ini?`)) {
-      return;
-    }
+    const targets = filteredOrphanedFolders.length > 0 ? filteredOrphanedFolders : orphanedFolders;
+    if (targets.length === 0) return;
 
+    setConfirmDeleteAll(false);
     setIsDeletingAll(true);
     let successCount = 0;
     let failCount = 0;
+    const deletedIds = new Set<string>();
 
-    for (const folder of orphanedFolders) {
+    for (const folder of targets) {
       try {
         await deleteGoogleDriveFile(folder.id);
+        deletedIds.add(folder.id);
         successCount++;
       } catch (err) {
         console.warn(`Gagal menghapus folder ${folder.id}`, err);
@@ -165,13 +205,13 @@ export const DriveOrphanCleanerModal: React.FC<DriveOrphanCleanerModalProps> = (
       }
     }
 
-    setOrphanedFolders([]);
+    setOrphanedFolders((prev) => prev.filter((f) => !deletedIds.has(f.id)));
     setIsDeletingAll(false);
 
     if (failCount === 0) {
       setNotification({
         type: 'success',
-        text: `Selesai! Seluruh ${successCount} folder transaksi terhapus berhasil dibersihkan dari Google Drive.`
+        text: `Selesai! ${successCount} folder transaksi terhapus berhasil dipindahkan ke Sampah Google Drive.`
       });
     } else {
       setNotification({
@@ -181,10 +221,69 @@ export const DriveOrphanCleanerModal: React.FC<DriveOrphanCleanerModalProps> = (
     }
   };
 
+  const renderFolderMetadata = (folder: DriveFolderInfo, matchedSub?: Submission) => {
+    const tglDisplay = matchedSub?.tanggal
+      ? formatDateIndonesian(matchedSub.tanggal)
+      : folder.transactionDate;
+    const jenisDisplay = matchedSub?.jenisPengajuan || folder.jenisPengajuan;
+    const penerimaDisplay = matchedSub?.dibayarkanKepada || folder.penerima;
+    const kodeDisplay = matchedSub?.kode || folder.extractedKode || (folder.voucherNumber ? `No. ${folder.voucherNumber}` : undefined);
+
+    return (
+      <div className="mt-1.5 space-y-1">
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200/80 font-medium">
+            <Calendar size={11} className="text-amber-600 shrink-0" />
+            <span>
+              Tgl: {tglDisplay || 'Tidak diketahui'}
+              {!matchedSub && folder.dateSource === 'modified_time' ? ' (Edit Drive)' : ''}
+            </span>
+          </span>
+
+          {jenisDisplay ? (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-stone-100 text-stone-700 border border-stone-200 font-medium">
+              <Tag size={11} className="text-stone-500 shrink-0" />
+              <span>Jenis: {jenisDisplay}</span>
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-stone-50 text-stone-400 border border-stone-200/70">
+              <Tag size={11} className="shrink-0" />
+              <span>Jenis pengajuan tidak tercantum</span>
+            </span>
+          )}
+
+          {penerimaDisplay && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 text-sky-800 border border-sky-200/80 font-medium">
+              <User size={11} className="text-sky-600 shrink-0" />
+              <span>Penerima: {penerimaDisplay}</span>
+            </span>
+          )}
+
+          {kodeDisplay && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-stone-100 text-stone-700 border border-stone-200 font-mono">
+              <FileText size={11} className="text-stone-500 shrink-0" />
+              <span>{kodeDisplay}</span>
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-stone-400">
+          {folder.folderPath && (
+            <span className="inline-flex items-center gap-1 text-stone-500">
+              <FolderTree size={10} className="text-stone-400 shrink-0" />
+              <span>Lokasi: Voucher-APP / {folder.folderPath}</span>
+            </span>
+          )}
+          <span className="font-mono truncate">ID: {folder.id}</span>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-stone-900/60 backdrop-blur-xs animate-in fade-in duration-150">
       <div 
-        className="bg-white border border-stone-200 rounded-2xl shadow-2xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden text-stone-800"
+        className="bg-white border border-stone-200 rounded-2xl shadow-2xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden text-stone-800"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -215,8 +314,12 @@ export const DriveOrphanCleanerModal: React.FC<DriveOrphanCleanerModalProps> = (
         <div className="px-5 pt-3 pb-2 border-b border-stone-150 flex items-center gap-2 bg-stone-50/40">
           <button
             type="button"
-            onClick={() => setActiveTab('quick_search')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition flex items-center gap-1.5 ${
+            onClick={() => {
+              setActiveTab('quick_search');
+              setConfirmDeleteId(null);
+              setConfirmDeleteAll(false);
+            }}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition flex items-center gap-1.5 cursor-pointer ${
               activeTab === 'quick_search'
                 ? 'bg-amber-500 text-white shadow-3xs'
                 : 'text-stone-600 hover:bg-stone-100'
@@ -228,8 +331,12 @@ export const DriveOrphanCleanerModal: React.FC<DriveOrphanCleanerModalProps> = (
 
           <button
             type="button"
-            onClick={() => setActiveTab('auto_scan')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition flex items-center gap-1.5 ${
+            onClick={() => {
+              setActiveTab('auto_scan');
+              setConfirmDeleteId(null);
+              setConfirmDeleteAll(false);
+            }}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition flex items-center gap-1.5 cursor-pointer ${
               activeTab === 'auto_scan'
                 ? 'bg-amber-500 text-white shadow-3xs'
                 : 'text-stone-600 hover:bg-stone-100'
@@ -285,7 +392,7 @@ export const DriveOrphanCleanerModal: React.FC<DriveOrphanCleanerModalProps> = (
                 </button>
               </div>
               <p className="text-[11px] text-stone-400">
-                Sistem akan mencari folder yang cocok langsung di Google Drive Anda.
+                Sistem akan mencari folder yang cocok langsung di Google Drive Anda beserta tanggal transaksi dan jenis pengajuannya.
               </p>
             </form>
 
@@ -305,13 +412,14 @@ export const DriveOrphanCleanerModal: React.FC<DriveOrphanCleanerModalProps> = (
                 <div className="divide-y divide-stone-150 border border-stone-200 rounded-xl overflow-hidden bg-white">
                   {searchResults.map((folder) => {
                     const isDeletingThis = deletingId === folder.id;
-                    const vNum = extractVoucherNumber(folder.name);
-                    const isStillInApp = vNum && submissions.some(s => extractVoucherNumber(s.kode) === vNum);
+                    const isConfirmingThis = confirmDeleteId === folder.id;
+                    const matchedSub = findMatchedSubmission(folder);
+                    const isStillInApp = Boolean(matchedSub);
 
                     return (
-                      <div key={folder.id} className="p-3.5 flex items-center justify-between gap-3 hover:bg-stone-50 transition">
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex items-center gap-2">
+                      <div key={folder.id} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-stone-50 transition">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="text-xs font-bold text-stone-800 break-all">
                               📁 {folder.name}
                             </span>
@@ -325,12 +433,10 @@ export const DriveOrphanCleanerModal: React.FC<DriveOrphanCleanerModalProps> = (
                               </span>
                             )}
                           </div>
-                          <div className="text-[11px] text-stone-400 font-mono truncate">
-                            ID Drive: {folder.id}
-                          </div>
+                          {renderFolderMetadata(folder, matchedSub)}
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
                           {folder.webViewLink && (
                             <a
                               href={folder.webViewLink}
@@ -343,19 +449,39 @@ export const DriveOrphanCleanerModal: React.FC<DriveOrphanCleanerModalProps> = (
                             </a>
                           )}
 
-                          <button
-                            type="button"
-                            disabled={isDeletingThis}
-                            onClick={() => handleDeleteFolder(folder)}
-                            className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 border border-rose-250 text-rose-700 text-xs font-semibold rounded-lg flex items-center gap-1.5 transition cursor-pointer"
-                          >
-                            {isDeletingThis ? (
-                              <Loader2 size={13} className="animate-spin text-rose-600" />
-                            ) : (
-                              <Trash2 size={13} className="text-rose-600" />
-                            )}
-                            <span>Hapus dari Drive</span>
-                          </button>
+                          {isConfirmingThis ? (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isDeletingThis}
+                                onClick={() => handleDeleteFolder(folder)}
+                                className="px-2.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold rounded-lg transition cursor-pointer"
+                              >
+                                Ya, Hapus
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="px-2.5 py-1.5 bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-semibold rounded-lg transition cursor-pointer"
+                              >
+                                Batal
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isDeletingThis}
+                              onClick={() => setConfirmDeleteId(folder.id)}
+                              className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 border border-rose-250 text-rose-700 text-xs font-semibold rounded-lg flex items-center gap-1.5 transition cursor-pointer"
+                            >
+                              {isDeletingThis ? (
+                                <Loader2 size={13} className="animate-spin text-rose-600" />
+                              ) : (
+                                <Trash2 size={13} className="text-rose-600" />
+                              )}
+                              <span>Hapus dari Drive</span>
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -375,11 +501,11 @@ export const DriveOrphanCleanerModal: React.FC<DriveOrphanCleanerModalProps> = (
                 Pindai Otomatis Seluruh Folder Yatim (Orphaned Folders)
               </h4>
               <p className="text-[11px] text-amber-800 leading-relaxed">
-                Fitur ini akan menyisir folder <strong>Voucher-APP</strong> di Google Drive Anda, lalu mendeteksi semua folder transaksi yang nomor vouchernya sudah <strong>tidak ada lagi di daftar aplikasi</strong> (misal karena sudah dihapus sebelumnya seperti nomor 1088).
+                Fitur ini akan menyisir folder <strong>Voucher-APP</strong> di Google Drive Anda, lalu mendeteksi semua folder transaksi yang nomor vouchernya sudah <strong>tidak ada lagi di daftar aplikasi</strong> (subfolder lampiran seperti <em>Bukti Pembayaran</em> otomatis dikecualikan). Setiap item menampilkan <strong>tanggal transaksi, jenis pengajuan, penerima,</strong> serta <strong>lokasi folder Drive</strong> agar Anda yakin mana yang sudah terhapus.
               </p>
             </div>
 
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <button
                 type="button"
                 disabled={isScanning || isDeletingAll}
@@ -390,16 +516,43 @@ export const DriveOrphanCleanerModal: React.FC<DriveOrphanCleanerModalProps> = (
                 <span>{hasScanned ? 'Pindai Ulang Google Drive' : 'Mulai Pindai Google Drive'}</span>
               </button>
 
-              {orphanedFolders.length > 0 && (
+              {orphanedFolders.length > 0 && !confirmDeleteAll && (
                 <button
                   type="button"
                   disabled={isDeletingAll || isScanning}
-                  onClick={handleDeleteAllOrphaned}
+                  onClick={() => setConfirmDeleteAll(true)}
                   className="px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold rounded-xl flex items-center gap-1.5 shadow-3xs transition cursor-pointer"
                 >
                   {isDeletingAll ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
-                  <span>Hapus Semua ({orphanedFolders.length} Folder)</span>
+                  <span>
+                    {orphanFilter.trim()
+                      ? `Hapus Hasil Filter (${filteredOrphanedFolders.length} Folder)`
+                      : `Hapus Semua (${orphanedFolders.length} Folder)`}
+                  </span>
                 </button>
+              )}
+
+              {orphanedFolders.length > 0 && confirmDeleteAll && (
+                <div className="flex items-center gap-2 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-xl">
+                  <span className="text-[11px] font-semibold text-rose-800">
+                    Pindahkan {filteredOrphanedFolders.length} folder ke Sampah Drive?
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isDeletingAll}
+                    onClick={handleDeleteAllOrphaned}
+                    className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold rounded-lg cursor-pointer"
+                  >
+                    Ya, Hapus
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteAll(false)}
+                    className="px-2.5 py-1 bg-white hover:bg-stone-100 border border-stone-200 text-stone-700 text-xs font-semibold rounded-lg cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                </div>
               )}
             </div>
 
@@ -426,8 +579,8 @@ export const DriveOrphanCleanerModal: React.FC<DriveOrphanCleanerModalProps> = (
             )}
 
             {orphanedFolders.length > 0 && !isScanning && (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] font-bold text-stone-500 uppercase tracking-wider">
                     Ditemukan {orphanedFolders.length} Folder Transaksi Terhapus
                   </span>
@@ -436,56 +589,98 @@ export const DriveOrphanCleanerModal: React.FC<DriveOrphanCleanerModalProps> = (
                   </span>
                 </div>
 
-                <div className="divide-y divide-stone-150 border border-stone-200 rounded-xl overflow-hidden bg-white max-h-80 overflow-y-auto">
-                  {orphanedFolders.map((folder) => {
-                    const isDeletingThis = deletingId === folder.id;
+                {orphanedFolders.length > 3 && (
+                  <div className="relative">
+                    <input
+                      type="text"
+                      value={orphanFilter}
+                      onChange={(e) => setOrphanFilter(e.target.value)}
+                      placeholder="Saring berdasarkan tanggal (misal: Juli 2026), jenis pengajuan, penerima, atau nomor voucher..."
+                      className="w-full pl-8 pr-8 py-1.5 text-xs border border-stone-200 rounded-xl focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 outline-hidden bg-stone-50/70"
+                    />
+                    <Search size={13} className="absolute left-2.5 top-2 text-stone-400" />
+                    {orphanFilter && (
+                      <button
+                        type="button"
+                        onClick={() => setOrphanFilter('')}
+                        className="absolute right-2.5 top-2 text-stone-400 hover:text-stone-600"
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
+                  </div>
+                )}
 
-                    return (
-                      <div key={folder.id} className="p-3.5 flex items-center justify-between gap-3 hover:bg-stone-50 transition">
-                        <div className="min-w-0 flex-1 space-y-0.5">
-                          <p className="text-xs font-bold text-stone-800 break-all">
-                            📁 {folder.name}
-                          </p>
-                          <div className="flex items-center gap-2 text-[10px] text-stone-400">
-                            {folder.voucherNumber && (
-                              <span className="px-1.5 py-0.2 rounded bg-stone-100 text-stone-700 font-mono">
-                                No. Voucher: {folder.voucherNumber}
-                              </span>
+                <div className="divide-y divide-stone-150 border border-stone-200 rounded-xl overflow-hidden bg-white max-h-80 overflow-y-auto">
+                  {filteredOrphanedFolders.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-stone-500">
+                      Tidak ada folder terhapus yang cocok dengan filter "{orphanFilter}".
+                    </div>
+                  ) : (
+                    filteredOrphanedFolders.map((folder) => {
+                      const isDeletingThis = deletingId === folder.id;
+                      const isConfirmingThis = confirmDeleteId === folder.id;
+
+                      return (
+                        <div key={folder.id} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-stone-50 transition">
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-bold text-stone-800 break-all">
+                              📁 {folder.name}
+                            </p>
+                            {renderFolderMetadata(folder)}
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                            {folder.webViewLink && (
+                              <a
+                                href={folder.webViewLink}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="p-1.5 text-stone-400 hover:text-stone-700 hover:bg-stone-100 rounded-lg transition"
+                                title="Buka di Google Drive"
+                              >
+                                <ExternalLink size={14} />
+                              </a>
                             )}
-                            <span className="font-mono truncate">ID: {folder.id}</span>
+
+                            {isConfirmingThis ? (
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={isDeletingThis || isDeletingAll}
+                                  onClick={() => handleDeleteFolder(folder)}
+                                  className="px-2.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold rounded-lg transition cursor-pointer"
+                                >
+                                  Ya, Hapus
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="px-2.5 py-1.5 bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-semibold rounded-lg transition cursor-pointer"
+                                >
+                                  Batal
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isDeletingThis || isDeletingAll}
+                                onClick={() => setConfirmDeleteId(folder.id)}
+                                className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 border border-rose-250 text-rose-700 text-xs font-semibold rounded-lg flex items-center gap-1.5 transition cursor-pointer"
+                              >
+                                {isDeletingThis ? (
+                                  <Loader2 size={13} className="animate-spin text-rose-600" />
+                                ) : (
+                                  <Trash2 size={13} className="text-rose-600" />
+                                )}
+                                <span>Hapus</span>
+                              </button>
+                            )}
                           </div>
                         </div>
-
-                        <div className="flex items-center gap-2 shrink-0">
-                          {folder.webViewLink && (
-                            <a
-                              href={folder.webViewLink}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="p-1.5 text-stone-400 hover:text-stone-700 hover:bg-stone-100 rounded-lg transition"
-                              title="Buka di Google Drive"
-                            >
-                              <ExternalLink size={14} />
-                            </a>
-                          )}
-
-                          <button
-                            type="button"
-                            disabled={isDeletingThis || isDeletingAll}
-                            onClick={() => handleDeleteFolder(folder)}
-                            className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 border border-rose-250 text-rose-700 text-xs font-semibold rounded-lg flex items-center gap-1.5 transition cursor-pointer"
-                          >
-                            {isDeletingThis ? (
-                              <Loader2 size={13} className="animate-spin text-rose-600" />
-                            ) : (
-                              <Trash2 size={13} className="text-rose-600" />
-                            )}
-                            <span>Hapus</span>
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })
+                  )}
                 </div>
               </div>
             )}
