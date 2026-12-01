@@ -304,20 +304,35 @@ export const EmployeeLoanManager: React.FC<EmployeeLoanManagerProps> = ({
     };
   }, []);
 
-  // Karyawan tersinkronisasi 100% dengan Modul Absensi Harian NMSA
-  const syncedWorkers = useMemo(() => {
-    return getSynchronizedAttendanceWorkers();
+  // Karyawan Perusahaan HO tersinkronisasi 100% dengan Modul Absensi & Master Karyawan HO
+  const [liveSyncedWorkers, setLiveSyncedWorkers] = useState<Worker[]>(() => getSynchronizedAttendanceWorkers());
+
+  useEffect(() => {
+    const refreshWorkers = () => setLiveSyncedWorkers(getSynchronizedAttendanceWorkers());
+    window.addEventListener('nmsa-workers-updated', refreshWorkers);
+    window.addEventListener('storage', refreshWorkers);
+    return () => {
+      window.removeEventListener('nmsa-workers-updated', refreshWorkers);
+      window.removeEventListener('storage', refreshWorkers);
+    };
   }, []);
 
   const workers = useMemo(() => {
+    const map = new Map<string, Worker>();
+    liveSyncedWorkers.forEach(w => {
+      if (w.workerCategory !== 'lapangan') {
+        map.set(w.name.toLowerCase().trim(), w);
+      }
+    });
     if (propWorkers && propWorkers.length > 0) {
-      const map = new Map<string, Worker>();
-      syncedWorkers.forEach(w => map.set(w.name.toLowerCase().trim(), w));
-      propWorkers.forEach(w => map.set(w.name.toLowerCase().trim(), w));
-      return Array.from(map.values());
+      propWorkers.forEach(w => {
+        if (w.workerCategory !== 'lapangan' && w.isActive !== false) {
+          map.set(w.name.toLowerCase().trim(), w);
+        }
+      });
     }
-    return syncedWorkers;
-  }, [propWorkers, syncedWorkers]);
+    return Array.from(map.values());
+  }, [propWorkers, liveSyncedWorkers]);
 
   // Form State
   const [nomorPinjaman, setNomorPinjaman] = useState('');
@@ -1773,14 +1788,17 @@ export const EmployeeLoanManager: React.FC<EmployeeLoanManagerProps> = ({
                         type="button"
                         onClick={() => {
                           setNamaKaryawan(w.name);
-                          let autoDiv = w.division || w.role || 'Operasional Lapangan';
-                          if (w.name.toLowerCase().includes('ekowati') || w.name.toLowerCase().includes('dhiya')) {
-                            autoDiv = 'Keuangan & Akuntansi';
-                          } else if (w.name.toLowerCase().includes('wahyudi') || w.name.toLowerCase().includes('faisal') || w.name.toLowerCase().includes('junaedi')) {
-                            autoDiv = 'Operasional Lapangan';
+                          const cleanRole = (w.role && w.role !== 'Karyawan' && w.role !== 'Karyawan Lapangan') ? w.role : 'Staff HO';
+                          let autoDiv = w.division || cleanRole;
+                          if (!w.division) {
+                            if (w.name.toLowerCase().includes('ekowati') || w.name.toLowerCase().includes('dhiya') || w.name.toLowerCase().includes('wahyudi') || w.name.toLowerCase().includes('deasy')) {
+                              autoDiv = 'Keuangan & Akuntansi';
+                            } else if (w.name.toLowerCase().includes('faisal') || w.name.toLowerCase().includes('junaedi') || w.name.toLowerCase().includes('addrian') || w.name.toLowerCase().includes('respati')) {
+                              autoDiv = 'Operasional HO';
+                            }
                           }
                           setDivisi(autoDiv);
-                          setPeminjamJabatan(w.role || 'Karyawan');
+                          setPeminjamJabatan(cleanRole);
                         }}
                         className={`px-2.5 py-1 rounded-xl text-xs font-bold whitespace-nowrap transition flex items-center gap-1.5 cursor-pointer border ${
                           isSelected
@@ -1790,6 +1808,11 @@ export const EmployeeLoanManager: React.FC<EmployeeLoanManagerProps> = ({
                       >
                         <span className={`w-1.5 h-1.5 rounded-full ${isSelected ? 'bg-stone-950' : 'bg-emerald-500'}`}></span>
                         <span>{w.name}</span>
+                        {w.role && w.role !== 'Karyawan' && w.role !== 'Karyawan Lapangan' && (
+                          <span className={`text-[9.5px] font-medium ${isSelected ? 'text-stone-900' : 'text-stone-400'}`}>
+                            • {w.role}
+                          </span>
+                        )}
                       </button>
                     );
                   })}
@@ -1811,12 +1834,17 @@ export const EmployeeLoanManager: React.FC<EmployeeLoanManagerProps> = ({
                         setNamaKaryawan(val);
                         const matched = workers.find(w => w.name.toLowerCase().trim() === val.toLowerCase().trim());
                         if (matched) {
-                          let autoDiv = matched.division || matched.role || 'Operasional Lapangan';
-                          if (matched.name.toLowerCase().includes('ekowati') || matched.name.toLowerCase().includes('dhiya')) {
-                            autoDiv = 'Keuangan & Akuntansi';
+                          const cleanRole = (matched.role && matched.role !== 'Karyawan' && matched.role !== 'Karyawan Lapangan') ? matched.role : 'Staff HO';
+                          let autoDiv = matched.division || cleanRole;
+                          if (!matched.division) {
+                            if (matched.name.toLowerCase().includes('ekowati') || matched.name.toLowerCase().includes('dhiya') || matched.name.toLowerCase().includes('wahyudi') || matched.name.toLowerCase().includes('deasy')) {
+                              autoDiv = 'Keuangan & Akuntansi';
+                            } else if (matched.name.toLowerCase().includes('faisal') || matched.name.toLowerCase().includes('junaedi') || matched.name.toLowerCase().includes('addrian') || matched.name.toLowerCase().includes('respati')) {
+                              autoDiv = 'Operasional HO';
+                            }
                           }
                           setDivisi(autoDiv);
-                          setPeminjamJabatan(matched.role || 'Karyawan');
+                          setPeminjamJabatan(cleanRole);
                         }
                       }}
                       placeholder="Pilih di atas atau ketik nama..."
@@ -1839,9 +1867,8 @@ export const EmployeeLoanManager: React.FC<EmployeeLoanManagerProps> = ({
                       value={divisi}
                       onChange={(e) => {
                         setDivisi(e.target.value);
-                        setPeminjamJabatan(e.target.value);
                       }}
-                      placeholder="Contoh: Operasional / Keuangan / Lapangan"
+                      placeholder="Contoh: Keuangan & Akuntansi / Operasional HO"
                       className="w-full px-3 py-2 text-xs bg-white border border-stone-300 rounded-xl focus:ring-2 focus:ring-amber-500 focus:outline-none"
                     />
                     {/* Quick Division Suggestions */}

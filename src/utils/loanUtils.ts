@@ -14,18 +14,30 @@ export function getSynchronizedAttendanceWorkers(): Worker[] {
     if (!Array.isArray(workersList) || workersList.length === 0) {
       workersList = [...INITIAL_WORKERS];
     } else {
-      // Pastikan seluruh 9 karyawan resmi dari INITIAL_WORKERS selalu ada
+      // Pastikan seluruh karyawan resmi HO dari INITIAL_WORKERS selalu ada & memiliki jabatan default bila belum diisi
       INITIAL_WORKERS.forEach(iw => {
         const idx = workersList.findIndex(w => w.id === iw.id || w.name.toLowerCase().trim() === iw.name.toLowerCase().trim());
         if (idx === -1) {
           workersList.push(iw);
-        } else if (!workersList[idx].phoneNumber && iw.phoneNumber) {
-          workersList[idx].phoneNumber = iw.phoneNumber;
+        } else {
+          const cur = workersList[idx];
+          if (!cur.phoneNumber && iw.phoneNumber) cur.phoneNumber = iw.phoneNumber;
+          if ((!cur.role || cur.role === 'Karyawan' || cur.role === 'Karyawan Lapangan') && iw.role) {
+            cur.role = iw.role;
+          }
+          if (!cur.division && iw.division) cur.division = iw.division;
+          if (!cur.workerCategory) cur.workerCategory = 'ho';
         }
       });
     }
 
-    return workersList.filter(w => w && w.name && w.isActive !== false);
+    return workersList
+      .filter(w => w && w.name && w.isActive !== false && w.workerCategory !== 'lapangan')
+      .map(w => ({
+        ...w,
+        role: w.role && w.role !== 'Karyawan Lapangan' ? w.role : 'Staff HO',
+        workerCategory: w.workerCategory || 'ho',
+      }));
   } catch (e) {
     return [...INITIAL_WORKERS];
   }

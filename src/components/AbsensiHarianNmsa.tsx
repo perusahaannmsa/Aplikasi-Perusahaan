@@ -60,7 +60,9 @@ import {
   ArrowDown,
   ArrowUpDown,
   PenTool,
-  Activity
+  Activity,
+  Briefcase,
+  Building2
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import {
@@ -93,6 +95,12 @@ import { CopyAttendanceModal } from "./CopyAttendanceModal";
 import { getDynamicReminderMessage } from "../utils/reminderMessageGenerator";
 import { apiFetch } from "../utils/backendApi";
 import { useWhatsAppBaileys, sendViaBaileys, triggerBaileysReminder } from "../utils/whatsappBaileys";
+import {
+  PettyCashCustodiansConfig,
+  loadPettyCashCustodians,
+  savePettyCashCustodians,
+  getAllPettyCashHolders
+} from "../utils/pettyCashCustodians";
 
 // Utility to format Date as local YYYY-MM-DD
 function formatLocalYYYYMMDD(date: Date): string {
@@ -1239,6 +1247,26 @@ export function AbsensiHarianNmsa({
     }
   }, [propPettyCashReports]);
 
+  const [custodiansConfig, setCustodiansConfig] = useState<PettyCashCustodiansConfig>(() => loadPettyCashCustodians());
+  const [newLapanganWorkerName, setNewLapanganWorkerName] = useState<string>("");
+
+  useEffect(() => {
+    const syncCustodians = (e?: Event) => {
+      const customDetail = (e as CustomEvent)?.detail as PettyCashCustodiansConfig | undefined;
+      if (customDetail && Array.isArray(customDetail.lapangan)) {
+        setCustodiansConfig(customDetail);
+      } else {
+        setCustodiansConfig(loadPettyCashCustodians());
+      }
+    };
+    window.addEventListener("nmsa-petty-cash-custodians-updated", syncCustodians);
+    window.addEventListener("storage", syncCustodians);
+    return () => {
+      window.removeEventListener("nmsa-petty-cash-custodians-updated", syncCustodians);
+      window.removeEventListener("storage", syncCustodians);
+    };
+  }, []);
+
   const [selectedUploadHolder, setSelectedUploadHolder] = useState<string>("semua");
   const [isHoldersModalOpen, setIsHoldersModalOpen] = useState<boolean>(false);
 
@@ -1747,13 +1775,18 @@ export function AbsensiHarianNmsa({
     return () => window.removeEventListener("scroll", handleScroll);
   }, []);
 
-  // Stabilkan urutan tampilan karyawan aktif agar baris tabel terkunci tidak melompat/berubah posisi saat re-render
+  // Khusus Karyawan Perusahaan HO (Absen & Uang Makan hanya berlaku untuk Karyawan HO)
+  const hoWorkers = useMemo(() => {
+    return workers.filter((w) => w.workerCategory !== "lapangan");
+  }, [workers]);
+
+  // Stabilkan urutan tampilan karyawan HO aktif agar baris tabel terkunci tidak melompat/berubah posisi saat re-render
   const stableActiveWorkers = useMemo(() => {
-    return workers
-      .filter((w) => w.isActive)
+    return hoWorkers
+      .filter((w) => w.isActive !== false)
       .slice()
       .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
-  }, [workers]);
+  }, [hoWorkers]);
 
   useEffect(() => { attendanceRecordsRef.current = attendanceRecords; }, [attendanceRecords]);
   useEffect(() => { workersRef.current = workers; }, [workers]);
@@ -2039,9 +2072,10 @@ export function AbsensiHarianNmsa({
   // Swap/Tukar Baris States
   const [swapStartIndex, setSwapStartIndex] = useState<number | null>(null);
 
-  // Workers management settings state
+  // Workers management settings state (Karyawan Perusahaan HO)
   const [newWorkerName, setNewWorkerName] = useState("");
   const [newWorkerRole, setNewWorkerRole] = useState("");
+  const [newWorkerDivision, setNewWorkerDivision] = useState("");
   const [newWorkerBankName, setNewWorkerBankName] = useState("");
   const [newWorkerBankAccount, setNewWorkerBankAccount] = useState("");
   const [newWorkerPhoneNumber, setNewWorkerPhoneNumber] = useState("");
@@ -2052,6 +2086,7 @@ export function AbsensiHarianNmsa({
   const [editingWorker, setEditingWorker] = useState<Worker | null>(null);
   const [editWorkerName, setEditWorkerName] = useState("");
   const [editWorkerRole, setEditWorkerRole] = useState("");
+  const [editWorkerDivision, setEditWorkerDivision] = useState("");
   const [editWorkerBankName, setEditWorkerBankName] = useState("");
   const [editWorkerBankAccount, setEditWorkerBankAccount] = useState("");
   const [editWorkerPhoneNumber, setEditWorkerPhoneNumber] = useState("");
@@ -4584,7 +4619,9 @@ export function AbsensiHarianNmsa({
     const newWorker: Worker = {
       id: nextId,
       name: newWorkerName.trim(),
-      role: newWorkerRole || "Karyawan",
+      role: newWorkerRole.trim() || "Staff HO",
+      division: newWorkerDivision.trim() || undefined,
+      workerCategory: "ho",
       isActive: true,
       phoneNumber: newWorkerPhoneNumber ? newWorkerPhoneNumber.trim() : undefined,
       bankName: newWorkerBankName ? newWorkerBankName.trim() : undefined,
@@ -4612,10 +4649,12 @@ export function AbsensiHarianNmsa({
       localStorage.setItem("karyawan_uang_makan", JSON.stringify(updatedWorkers));
       localStorage.setItem("workers_v1", JSON.stringify(updatedWorkers));
       localStorage.setItem("absensi_uang_makan_records", JSON.stringify(updatedRecords));
+      window.dispatchEvent(new CustomEvent("nmsa-workers-updated", { detail: { workers: updatedWorkers } }));
     } catch (_) {}
 
     setNewWorkerName("");
     setNewWorkerRole("");
+    setNewWorkerDivision("");
     setNewWorkerBankName("");
     setNewWorkerBankAccount("");
     setNewWorkerPhoneNumber("");
@@ -4639,7 +4678,8 @@ export function AbsensiHarianNmsa({
   const handleOpenEditWorker = (worker: Worker) => {
     setEditingWorker(worker);
     setEditWorkerName(worker.name);
-    setEditWorkerRole(worker.role || "Karyawan");
+    setEditWorkerRole(worker.role && worker.role !== "Karyawan Lapangan" ? worker.role : "Staff HO");
+    setEditWorkerDivision(worker.division || "");
     setEditWorkerBankName(worker.bankName || "");
     setEditWorkerBankAccount(worker.bankAccount || "");
     setEditWorkerPhoneNumber(worker.phoneNumber || "");
@@ -4657,7 +4697,9 @@ export function AbsensiHarianNmsa({
         targetUpdated = {
           ...w,
           name: editWorkerName.trim(),
-          role: editWorkerRole || w.role || "Karyawan",
+          role: editWorkerRole.trim() || w.role || "Staff HO",
+          division: editWorkerDivision.trim() || undefined,
+          workerCategory: "ho",
           phoneNumber: editWorkerPhoneNumber ? editWorkerPhoneNumber.trim() : undefined,
           updatedAt: Date.now(),
         };
@@ -4670,6 +4712,7 @@ export function AbsensiHarianNmsa({
     try {
       localStorage.setItem("karyawan_uang_makan", JSON.stringify(updatedWorkers));
       localStorage.setItem("workers_v1", JSON.stringify(updatedWorkers));
+      window.dispatchEvent(new CustomEvent("nmsa-workers-updated", { detail: { workers: updatedWorkers } }));
     } catch (_) {}
 
     setEditingWorker(null);
@@ -4697,6 +4740,7 @@ export function AbsensiHarianNmsa({
     try {
       localStorage.setItem("karyawan_uang_makan", JSON.stringify(updatedWorkers));
       localStorage.setItem("workers_v1", JSON.stringify(updatedWorkers));
+      window.dispatchEvent(new CustomEvent("nmsa-workers-updated", { detail: { workers: updatedWorkers } }));
     } catch (_) {}
 
     if (targetToggled) {
@@ -4718,6 +4762,7 @@ export function AbsensiHarianNmsa({
       localStorage.setItem("karyawan_uang_makan", JSON.stringify(updatedWorkers));
       localStorage.setItem("workers_v1", JSON.stringify(updatedWorkers));
       localStorage.setItem("absensi_uang_makan_records", JSON.stringify(updatedRecords));
+      window.dispatchEvent(new CustomEvent("nmsa-workers-updated", { detail: { workers: updatedWorkers } }));
     } catch (_) {}
 
     // Hapus dokumen karyawan dari Firestore (attendance/workers_master + koleksi 'workers')
@@ -5759,7 +5804,7 @@ export function AbsensiHarianNmsa({
                   </p>
                 </div>
                 <div className="grid grid-cols-1 gap-2 max-h-60 overflow-y-auto pr-1 text-left">
-                  {workers.filter(w => w.isActive !== false).map(w => (
+                  {hoWorkers.filter(w => w.isActive !== false).map(w => (
                     <button
                       key={w.id}
                       type="button"
@@ -6001,7 +6046,7 @@ export function AbsensiHarianNmsa({
               </div>
 
               <div className="grid grid-cols-1 gap-2 max-h-72 overflow-y-auto pr-1 text-left">
-                {workers.filter(w => w.isActive !== false).map((w) => (
+                {hoWorkers.filter(w => w.isActive !== false).map((w) => (
                   <button
                     key={w.id}
                     type="button"
@@ -6014,7 +6059,7 @@ export function AbsensiHarianNmsa({
                   >
                     <div>
                       <div className="font-bold text-white group-hover:text-indigo-200">{w.name}</div>
-                      <div className="text-[10px] text-slate-400">{w.role || "Karyawan Lapangan"}</div>
+                      <div className="text-[10px] text-slate-400">{w.role && w.role !== "Karyawan Lapangan" ? w.role : "Staff HO"}</div>
                     </div>
                     <span className="text-[10px] font-mono text-indigo-400 bg-indigo-950 px-2.5 py-1 rounded-lg border border-indigo-800/60 font-bold">
                       {w.id} &rarr;
@@ -6931,8 +6976,8 @@ export function AbsensiHarianNmsa({
   });
 
   // --- Dashboard / Analytics Calculations ---
-  const activeWorkersCount = workers.filter(w => w.isActive).length;
-  const totalWorkersCount = workers.length;
+  const activeWorkersCount = hoWorkers.filter(w => w.isActive !== false).length;
+  const totalWorkersCount = hoWorkers.length;
   
   // Calculate combined stats for ALL petty cash reports
   let totalAllIncome = 0;
@@ -7647,7 +7692,7 @@ export function AbsensiHarianNmsa({
                   onClick={async () => {
                     setIsDriveAutoSyncing(true);
                     try {
-                      const activeWorkers = workers.filter(w => w.isActive !== false);
+                      const activeWorkers = hoWorkers.filter(w => w.isActive !== false);
 
                       // 1. Kumpulkan semua tanggal dari absensi & riwayat laporan
                       const allDateKeys = new Set<string>();
@@ -8114,16 +8159,16 @@ export function AbsensiHarianNmsa({
                     </div>
                     <div className="min-w-0">
                       <div className="text-xs font-black text-indigo-900 uppercase tracking-wider">
-                        Jumlah Karyawan
+                        Jumlah Karyawan HO
                       </div>
                       <div className="text-[11px] text-indigo-700 font-medium">
-                        Karyawan Terdaftar &amp; Aktif
+                        Karyawan HO Terdaftar &amp; Aktif
                       </div>
                     </div>
                   </div>
                   <div className="text-right shrink-0">
                     <div className="text-base sm:text-lg font-black text-indigo-950 tracking-tight whitespace-nowrap">
-                      {workers.filter(w => w.isActive).length} Karyawan
+                      {hoWorkers.filter(w => w.isActive !== false).length} Karyawan HO
                     </div>
                   </div>
                 </div>
@@ -8138,9 +8183,9 @@ export function AbsensiHarianNmsa({
               <div className="p-6 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div>
                   <div className="flex items-center gap-2.5 flex-wrap">
-                    <h3 className="text-base font-bold text-slate-900 tracking-tight">Daftar Kehadiran Harian Uang Makan</h3>
+                    <h3 className="text-base font-bold text-slate-900 tracking-tight">Daftar Kehadiran Harian Uang Makan (Karyawan HO)</h3>
                   </div>
-                  <p className="text-xs text-slate-500 mt-0.5">Beri centang saat karyawan hadir di lapangan untuk mengkalkulasi insentif makan harian.</p>
+                  <p className="text-xs text-slate-500 mt-0.5">Absensi dan jatah uang makan harian khusus untuk Karyawan Perusahaan HO.</p>
                 </div>
 
                 <div className="flex gap-2 flex-wrap items-center">
@@ -8208,7 +8253,7 @@ export function AbsensiHarianNmsa({
                           type="button"
                           onClick={() => {
                             setIsAttendanceActionsOpen(false);
-                            const activeWorkerIds = new Set(workers.filter(w => w.isActive).map(w => w.id));
+                            const activeWorkerIds = new Set(hoWorkers.filter(w => w.isActive !== false).map(w => w.id));
                             const liveRecords = attendanceRecords.filter((r) => activeWorkerIds.has(r.workerId));
                             const liveReport: WeeklyReport = {
                               id: "LIVE",
@@ -8218,7 +8263,7 @@ export function AbsensiHarianNmsa({
                               isSubmitted: false,
                               submittedAt: new Date().toISOString(),
                             };
-                            printWeeklyReportPDF(liveReport, workers, signatures);
+                            printWeeklyReportPDF(liveReport, hoWorkers, signatures);
                           }}
                           className="w-full flex items-start gap-3 p-2.5 rounded-xl hover:bg-slate-50 transition text-left cursor-pointer group"
                         >
@@ -8253,7 +8298,7 @@ export function AbsensiHarianNmsa({
                                 Tanda Tangan Online
                               </span>
                               <span className="text-[10px] bg-blue-100 text-blue-800 font-mono font-bold px-1.5 py-0.5 rounded-md">
-                                {workers.filter(w => w.isActive && !!signatures[w.id]).length}/{workers.filter(w => w.isActive).length}
+                                {hoWorkers.filter(w => w.isActive !== false && !!signatures[w.id]).length}/{hoWorkers.filter(w => w.isActive !== false).length}
                               </span>
                             </div>
                             <div className="text-[11px] text-slate-500 leading-tight mt-0.5">
@@ -10505,18 +10550,20 @@ export function AbsensiHarianNmsa({
         {activeTab === "workers" && (
           <div className="grid grid-cols-1 md:grid-cols-12 gap-8" id="workers_tab_view">
             
-            {/* MANAGE WORKERS LIST */}
+            {/* MANAGE WORKERS LIST - KARYAWAN PERUSAHAAN HO */}
             <div className="md:col-span-12 bg-white border border-slate-200 rounded-2xl p-6 shadow-xs">
               
               <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between border-b border-slate-100 pb-4 mb-6 gap-4">
                 <div>
-                  <div className="flex items-center gap-3">
-                    <h3 className="text-base font-bold text-slate-900 tracking-tight font-display">Daftar Karyawan Lapangan</h3>
-                    <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
-                      {workers.length} Karyawan ({workers.filter(w => w.isActive !== false).length} Aktif)
+                  <div className="flex items-center gap-3 flex-wrap">
+                    <h3 className="text-base font-bold text-slate-900 tracking-tight font-display">Daftar Karyawan Perusahaan HO</h3>
+                    <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                      {hoWorkers.length} Karyawan HO ({hoWorkers.filter(w => w.isActive !== false).length} Aktif)
                     </span>
                   </div>
-                  <p className="text-xs text-slate-500 mt-1">Daftar karyawan aktif yang berhak mendapatkan jatah uang makan harian.</p>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Master data Karyawan Perusahaan HO beserta jabatannya. Berlaku untuk absensi kehadiran uang makan harian dan pengisian otomatis nama serta jabatan pada formulir (Cuti, SPPD, Pinjaman Karyawan).
+                  </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2.5">
@@ -10525,7 +10572,7 @@ export function AbsensiHarianNmsa({
                     className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] text-white font-bold text-xs px-3.5 py-2 rounded-xl transition cursor-pointer shadow-md shadow-indigo-600/10"
                   >
                     <Plus className="w-4 h-4" />
-                    <span>Tambah Karyawan</span>
+                    <span>Tambah Karyawan HO</span>
                   </button>
 
                   {/* MASS WA BROADCAST BUTTON */}
@@ -10549,7 +10596,7 @@ export function AbsensiHarianNmsa({
                 </div>
               </div>
 
-              {/* TOOLBAR KONTROL & PENGATURAN MENU KARYAWAN */}
+              {/* TOOLBAR KONTROL & PENGATURAN MENU KARYAWAN HO */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 bg-slate-50/80 p-3 rounded-xl border border-slate-200">
                 {/* Status Filter Tabs */}
                 <div className="flex items-center gap-1.5 overflow-x-auto text-xs font-semibold">
@@ -10562,7 +10609,7 @@ export function AbsensiHarianNmsa({
                         : "bg-white text-slate-600 hover:text-slate-900 border border-slate-200"
                     }`}
                   >
-                    Semua ({workers.length})
+                    Semua ({hoWorkers.length})
                   </button>
                   <button
                     type="button"
@@ -10573,7 +10620,7 @@ export function AbsensiHarianNmsa({
                         : "bg-white text-slate-600 hover:text-slate-900 border border-slate-200"
                     }`}
                   >
-                    Aktif ({workers.filter(w => w.isActive !== false).length})
+                    Aktif ({hoWorkers.filter(w => w.isActive !== false).length})
                   </button>
                   <button
                     type="button"
@@ -10584,7 +10631,7 @@ export function AbsensiHarianNmsa({
                         : "bg-white text-slate-600 hover:text-slate-900 border border-slate-200"
                     }`}
                   >
-                    Non-aktif ({workers.filter(w => w.isActive === false).length})
+                    Non-aktif ({hoWorkers.filter(w => w.isActive === false).length})
                   </button>
                 </div>
 
@@ -10593,7 +10640,7 @@ export function AbsensiHarianNmsa({
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
                   <input
                     type="text"
-                    placeholder="Cari nama, ID, atau No. WA..."
+                    placeholder="Cari nama, jabatan, ID, atau No. WA..."
                     value={workerSearchQuery}
                     onChange={(e) => setWorkerSearchQuery(e.target.value)}
                     className="w-full bg-white border border-slate-200 rounded-lg pl-8 pr-7 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 font-sans"
@@ -10615,6 +10662,7 @@ export function AbsensiHarianNmsa({
                   <thead>
                     <tr className="bg-slate-50 text-slate-500 uppercase tracking-wider font-semibold border-b border-slate-200">
                       <th className="py-3 px-4">Nama Karyawan</th>
+                      <th className="py-3 px-4">Jabatan &amp; Divisi</th>
                       <th className="py-3 px-4">No. Telepon / WA</th>
                       <th className="py-3 px-4 text-center">Status</th>
                       <th className="py-3 px-4 text-center">Aksi</th>
@@ -10622,15 +10670,17 @@ export function AbsensiHarianNmsa({
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-sm">
                     {(() => {
-                      const displayedWorkers = workers.filter((worker) => {
+                      const displayedWorkers = hoWorkers.filter((worker) => {
                         if (workerFilterTab === "active" && worker.isActive === false) return false;
                         if (workerFilterTab === "inactive" && worker.isActive !== false) return false;
                         if (workerSearchQuery.trim()) {
                           const q = workerSearchQuery.toLowerCase();
                           const matchName = worker.name?.toLowerCase().includes(q);
                           const matchId = worker.id?.toLowerCase().includes(q);
+                          const matchRole = worker.role?.toLowerCase().includes(q);
+                          const matchDiv = worker.division?.toLowerCase().includes(q);
                           const matchPhone = worker.phoneNumber?.replace(/[^0-9]/g, "").includes(q.replace(/[^0-9]/g, ""));
-                          if (!matchName && !matchId && !matchPhone) return false;
+                          if (!matchName && !matchId && !matchRole && !matchDiv && !matchPhone) return false;
                         }
                         return true;
                       });
@@ -10638,8 +10688,8 @@ export function AbsensiHarianNmsa({
                       if (displayedWorkers.length === 0) {
                         return (
                           <tr>
-                            <td colSpan={4} className="py-12 text-center text-slate-400 text-xs">
-                              <p className="font-semibold text-slate-600">Tidak ada data karyawan yang sesuai kriteria pencarian atau filter.</p>
+                            <td colSpan={5} className="py-12 text-center text-slate-400 text-xs">
+                              <p className="font-semibold text-slate-600">Tidak ada data Karyawan HO yang sesuai kriteria pencarian atau filter.</p>
                               {workerSearchQuery && (
                                 <button
                                   type="button"
@@ -10679,7 +10729,20 @@ export function AbsensiHarianNmsa({
                           </div>
                         </td>
                         <td className="py-3.5 px-4">
-                                  <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                          <div className="flex flex-col items-start gap-1">
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-indigo-50 text-indigo-800 border border-indigo-200/80 text-[11px] font-bold">
+                              <Briefcase className="w-3 h-3 text-indigo-500 shrink-0" />
+                              <span>{worker.role && worker.role !== "Karyawan Lapangan" ? worker.role : "Staff HO"}</span>
+                            </span>
+                            {worker.division && (
+                              <span className="text-[11px] text-slate-500 font-medium pl-0.5">
+                                {worker.division}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1">
                             {worker.phoneNumber && (
                               <>
                                 <button
@@ -10775,14 +10838,14 @@ export function AbsensiHarianNmsa({
                             <button
                               onClick={() => handleOpenEditWorker(worker)}
                               className="p-1 text-slate-400 hover:text-indigo-600 transition cursor-pointer"
-                              title="Edit Data Karyawan"
+                              title="Edit Data Karyawan HO & Jabatan"
                             >
                               <Edit className="w-4 h-4" />
                             </button>
                             <button
                               onClick={() => handleRemoveWorker(worker.id)}
                               className="p-1 text-slate-400 hover:text-red-500 transition cursor-pointer"
-                              title="Hapus Karyawan"
+                              title="Hapus Karyawan HO"
                             >
                               <Trash className="w-4 h-4" />
                             </button>
@@ -10794,6 +10857,123 @@ export function AbsensiHarianNmsa({
                 </table>
               </div>
 
+            </div>
+
+            {/* DAFTAR KARYAWAN LAPANGAN (TERPISAH - KHUSUS TRANSAKSI PETTY CASH LAPANGAN) */}
+            <div className="md:col-span-12 bg-amber-50/40 border border-amber-200/80 rounded-2xl p-6 shadow-xs">
+              <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-amber-200/60 pb-4 mb-5">
+                <div>
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <MapPin className="w-4 h-4 text-amber-700" />
+                    <h3 className="text-base font-bold text-slate-900 tracking-tight font-display">
+                      Daftar Karyawan Lapangan (Khusus Petty Cash Lapangan)
+                    </h3>
+                    <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300/70">
+                      {custodiansConfig.lapangan.length} Personel Lapangan
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 mt-1">
+                    Daftar terpisah khusus untuk pilihan <strong>Transaksi Petty Cash Lapangan</strong>. Tidak masuk ke dalam absensi kehadiran maupun jatah uang makan Karyawan HO.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsHoldersModalOpen(true)}
+                    className="flex items-center gap-1.5 bg-white hover:bg-amber-50 text-amber-900 border border-amber-300 font-bold text-xs px-3.5 py-2 rounded-xl transition cursor-pointer shadow-2xs"
+                  >
+                    <Settings className="w-3.5 h-3.5 text-amber-600" />
+                    <span>Kelola Lengkap Lapangan &amp; Pusat</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                <div className="lg:col-span-5 bg-white border border-amber-200/70 rounded-xl p-4">
+                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                    Tambah Personel Lapangan Baru
+                  </label>
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      const clean = newLapanganWorkerName.trim();
+                      if (!clean) return;
+                      if (custodiansConfig.lapangan.some((n) => n.toLowerCase() === clean.toLowerCase())) {
+                        alert(`"${clean}" sudah terdaftar di Daftar Karyawan Lapangan.`);
+                        return;
+                      }
+                      const updatedCfg: PettyCashCustodiansConfig = {
+                        ...custodiansConfig,
+                        lapangan: [...custodiansConfig.lapangan, clean],
+                      };
+                      savePettyCashCustodians(updatedCfg);
+                      setCustodiansConfig(updatedCfg);
+                      setNewLapanganWorkerName("");
+                      await handleSaveHoldersFromNmsa(getAllPettyCashHolders(updatedCfg));
+                    }}
+                    className="flex gap-2"
+                  >
+                    <input
+                      type="text"
+                      value={newLapanganWorkerName}
+                      onChange={(e) => setNewLapanganWorkerName(e.target.value)}
+                      placeholder="Contoh: Suryo Pranoto / Usmar / Andi Hasnawi"
+                      className="flex-1 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                    />
+                    <button
+                      type="submit"
+                      className="bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs px-3.5 py-2 rounded-lg transition cursor-pointer flex items-center gap-1 shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Tambah</span>
+                    </button>
+                  </form>
+                  <p className="text-[11px] text-slate-500 mt-2 leading-relaxed">
+                    Nama yang ditambahkan di sini akan muncul otomatis sebagai opsi penerima / pemegang kas saat membuat transaksi <strong>Petty Cash Lapangan</strong>.
+                  </p>
+                </div>
+
+                <div className="lg:col-span-7 bg-white border border-amber-200/70 rounded-xl p-4">
+                  <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-3">
+                    Personel Terdaftar untuk Transaksi Petty Cash Lapangan:
+                  </div>
+                  {custodiansConfig.lapangan.length === 0 ? (
+                    <div className="text-xs text-slate-400 italic py-3">
+                      Belum ada karyawan lapangan terdaftar.
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-2">
+                      {custodiansConfig.lapangan.map((personName) => (
+                        <div
+                          key={personName}
+                          className="inline-flex items-center gap-2 bg-amber-50 border border-amber-200 text-amber-950 rounded-xl px-3 py-1.5 text-xs font-bold"
+                        >
+                          <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
+                          <span>{personName}</span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (!window.confirm(`Hapus "${personName}" dari Daftar Karyawan Lapangan (Petty Cash Lapangan)?`)) return;
+                              const updatedCfg: PettyCashCustodiansConfig = {
+                                ...custodiansConfig,
+                                lapangan: custodiansConfig.lapangan.filter((n) => n !== personName),
+                              };
+                              savePettyCashCustodians(updatedCfg);
+                              setCustodiansConfig(updatedCfg);
+                              await handleSaveHoldersFromNmsa(getAllPettyCashHolders(updatedCfg));
+                            }}
+                            className="text-amber-600 hover:text-red-600 transition cursor-pointer p-0.5 rounded hover:bg-white/70"
+                            title={`Hapus ${personName} dari daftar lapangan`}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
 
             {/* DATABASE BACKUP & PERSISTENCE MANAGEMENT CARD */}
@@ -11488,13 +11668,13 @@ export function AbsensiHarianNmsa({
                           </h4>
                         </div>
                         <p className="text-xs text-rose-800 leading-relaxed">
-                          Tindakan ini akan mengosongkan seluruh daftar karyawan lapangan ({workers.length} data karyawan). Pastikan Anda telah memiliki cadangan data sebelum melanjutkan.
+                          Tindakan ini akan mengosongkan seluruh daftar Karyawan Perusahaan HO ({hoWorkers.length} data karyawan). Pastikan Anda telah memiliki cadangan data sebelum melanjutkan.
                         </p>
 
                         <button
                           type="button"
                           onClick={() => {
-                            if (window.confirm("PERINGATAN: Apakah Anda yakin ingin mengosongkan SELURUH data karyawan lapangan? Tindakan ini tidak dapat dibatalkan.")) {
+                            if (window.confirm("PERINGATAN: Apakah Anda yakin ingin mengosongkan SELURUH data Karyawan Perusahaan HO? Tindakan ini tidak dapat dibatalkan.")) {
                               const allIds = workers.map(w => w.id);
                               const updatedDeleted = saveDeletedWorkerIds([...getDeletedWorkerIds(), ...allIds]);
                               setWorkers([]);
@@ -12121,8 +12301,8 @@ export function AbsensiHarianNmsa({
               >
                 <div className="bg-slate-50 px-6 py-4 border-b border-slate-150 flex items-center justify-between">
                   <div>
-                    <h3 className="font-bold text-slate-900 font-display text-base">Tambah Karyawan Lapangan Baru</h3>
-                    <p className="text-xs text-slate-500 mt-0.5 font-sans">Daftarkan karyawan lapangan baru untuk pencatatan uang makan.</p>
+                    <h3 className="font-bold text-slate-900 font-display text-base">Tambah Karyawan Perusahaan HO</h3>
+                    <p className="text-xs text-slate-500 mt-0.5 font-sans">Daftarkan Karyawan HO beserta jabatannya untuk absensi uang makan &amp; pengisian otomatis formulir.</p>
                   </div>
                   <button 
                     onClick={() => setShowAddWorkerModal(false)}
@@ -12140,13 +12320,52 @@ export function AbsensiHarianNmsa({
                   className="p-6 space-y-4"
                 >
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">Nama Lengkap Karyawan</label>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">Nama Lengkap Karyawan HO <span className="text-rose-500">*</span></label>
                     <input
                       type="text"
                       required
                       placeholder="Contoh: Ahmad Solihin"
                       value={newWorkerName}
                       onChange={(e) => setNewWorkerName(e.target.value)}
+                      className="w-full bg-slate-50 border border-slate-250 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">Jabatan Karyawan <span className="text-rose-500">*</span></label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Contoh: Staff Keuangan / Manager Keuangan / Direktur"
+                      value={newWorkerRole}
+                      onChange={(e) => setNewWorkerRole(e.target.value)}
+                      className="w-full bg-slate-50 border border-slate-250 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-500 font-semibold"
+                    />
+                    <div className="flex flex-wrap gap-1 mt-1.5">
+                      {["Direktur Utama", "Direktur Keuangan", "Manager Keuangan", "Staff Keuangan", "Staff Operasional HO", "Staff Administrasi HO", "HRD & GA", "Supervisor"].map((presetRole) => (
+                        <button
+                          key={presetRole}
+                          type="button"
+                          onClick={() => setNewWorkerRole(presetRole)}
+                          className={`text-[10px] px-2 py-0.5 rounded-md border transition cursor-pointer ${
+                            newWorkerRole === presetRole
+                              ? "bg-indigo-600 text-white border-indigo-600 font-bold"
+                              : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-indigo-50 hover:text-indigo-700"
+                          }`}
+                        >
+                          {presetRole}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">Divisi / Bagian</label>
+                    <input
+                      type="text"
+                      placeholder="Contoh: Keuangan & Akuntansi / Operasional HO"
+                      value={newWorkerDivision}
+                      onChange={(e) => setNewWorkerDivision(e.target.value)}
                       className="w-full bg-slate-50 border border-slate-250 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-500"
                     />
                   </div>
@@ -12167,7 +12386,7 @@ export function AbsensiHarianNmsa({
                     className="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-2.5 rounded-lg font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 shadow-sm shadow-indigo-100"
                   >
                     <Plus className="w-4 h-4" />
-                    <span>Daftarkan Karyawan Baru</span>
+                    <span>Daftarkan Karyawan HO</span>
                   </button>
                 </form>
 
@@ -12188,7 +12407,7 @@ export function AbsensiHarianNmsa({
               >
                 <div className="bg-slate-50 px-6 py-4 border-b border-slate-150 flex items-center justify-between">
                   <div>
-                    <h3 className="font-bold text-slate-900 font-display text-base">Edit Data Karyawan</h3>
+                    <h3 className="font-bold text-slate-900 font-display text-base">Edit Data Karyawan HO</h3>
                     <p className="text-xs text-slate-500 mt-0.5 font-mono">ID: {editingWorker.id}</p>
                   </div>
                   <button 
@@ -12201,13 +12420,52 @@ export function AbsensiHarianNmsa({
 
                 <form onSubmit={handleSaveEditWorker} className="p-6 space-y-4">
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">Nama Lengkap</label>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">Nama Lengkap <span className="text-rose-500">*</span></label>
                     <input
                       type="text"
                       required
                       value={editWorkerName}
                       onChange={(e) => setEditWorkerName(e.target.value)}
                       className="w-full bg-slate-50 border border-slate-250 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-500 font-medium"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">Jabatan Karyawan <span className="text-rose-500">*</span></label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Contoh: Staff Keuangan / Manager Keuangan / Direktur"
+                      value={editWorkerRole}
+                      onChange={(e) => setEditWorkerRole(e.target.value)}
+                      className="w-full bg-slate-50 border border-slate-250 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-500 font-semibold"
+                    />
+                    <div className="flex flex-wrap gap-1 mt-1.5">
+                      {["Direktur Utama", "Direktur Keuangan", "Manager Keuangan", "Staff Keuangan", "Staff Operasional HO", "Staff Administrasi HO", "HRD & GA", "Supervisor"].map((presetRole) => (
+                        <button
+                          key={presetRole}
+                          type="button"
+                          onClick={() => setEditWorkerRole(presetRole)}
+                          className={`text-[10px] px-2 py-0.5 rounded-md border transition cursor-pointer ${
+                            editWorkerRole === presetRole
+                              ? "bg-indigo-600 text-white border-indigo-600 font-bold"
+                              : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-indigo-50 hover:text-indigo-700"
+                          }`}
+                        >
+                          {presetRole}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">Divisi / Bagian</label>
+                    <input
+                      type="text"
+                      placeholder="Contoh: Keuangan & Akuntansi / Operasional HO"
+                      value={editWorkerDivision}
+                      onChange={(e) => setEditWorkerDivision(e.target.value)}
+                      className="w-full bg-slate-50 border border-slate-250 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-500"
                     />
                   </div>
 
@@ -12299,7 +12557,7 @@ export function AbsensiHarianNmsa({
 
                   {bulkViewMode === "step" ? (
                     (() => {
-                      const activeWorkers = workers.filter(w => w.isActive);
+                      const activeWorkers = hoWorkers.filter(w => w.isActive !== false);
                       if (activeWorkers.length === 0) {
                         return (
                           <div className="text-center py-8 text-slate-500 text-sm">
@@ -12558,7 +12816,7 @@ export function AbsensiHarianNmsa({
                         <div>
                           <span className="text-[11px] text-slate-500 font-semibold uppercase tracking-wider">Total Karyawan Aktif</span>
                           <div className="text-xl font-bold text-slate-900">
-                            {workers.filter(w => w.isActive).length} Orang
+                            {hoWorkers.filter(w => w.isActive !== false).length} Orang
                           </div>
                         </div>
 
@@ -12603,7 +12861,7 @@ export function AbsensiHarianNmsa({
                             <div className="flex gap-2">
                               <button
                                 onClick={() => {
-                                  const activeWorkers = workers.filter(w => w.isActive);
+                                  const activeWorkers = hoWorkers.filter(w => w.isActive !== false);
                                   const compiled = activeWorkers.map(w => {
                                     const link = `${window.location.origin}/?view=absen&workerId=${encodeURIComponent(w.id)}&id=${encodeURIComponent(w.id)}&quick=true`;
                                     return getDeterministicReminderMessage(w.name, w.id, link);
@@ -12637,7 +12895,7 @@ export function AbsensiHarianNmsa({
                       <div className="space-y-3">
                         <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">Daftar Pengiriman</h4>
                         <div className="border border-slate-150 rounded-xl overflow-hidden divide-y divide-slate-100">
-                          {workers.filter(w => w.isActive).map((w) => {
+                          {hoWorkers.filter(w => w.isActive !== false).map((w) => {
                             const link = `${window.location.origin}/?view=absen&workerId=${encodeURIComponent(w.id)}&id=${encodeURIComponent(w.id)}&quick=true`;
                             const customMsg = getDeterministicReminderMessage(w.name, w.id, link);
                             const encodedMsg = encodeURIComponent(customMsg);
@@ -12834,6 +13092,8 @@ export function AbsensiHarianNmsa({
         isOpen={isHoldersModalOpen}
         onClose={() => setIsHoldersModalOpen(false)}
         holders={pettyCashHolders}
+        custodiansConfig={custodiansConfig}
+        onSaveConfig={(newCfg) => setCustodiansConfig(newCfg)}
         onSaveHolders={handleSaveHoldersFromNmsa}
       />
 

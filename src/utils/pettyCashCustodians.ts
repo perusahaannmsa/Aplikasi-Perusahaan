@@ -91,6 +91,9 @@ export function savePettyCashCustodians(config: PettyCashCustodiansConfig): void
     // Also update legacy flat holders array for backward-compatibility with other modules
     const flat = Array.from(new Set([...cleanConfig.lapangan, ...cleanConfig.pusat]));
     localStorage.setItem(STORAGE_KEY_LEGACY_HOLDERS, JSON.stringify(flat));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('nmsa-petty-cash-custodians-updated', { detail: cleanConfig }));
+    }
   } catch (e) {
     console.error('Error saving petty cash custodians:', e);
   }

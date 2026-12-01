@@ -48,7 +48,9 @@ export const LeaveLetterDocument: React.FC<LeaveLetterDocumentProps> = ({
     : letter.nomorSurat?.trim() || `....... /SP-CUTI/HRD/......./${yearFallback}`;
 
   const namaKaryawanDisplay = isBlank ? letter.namaKaryawan || '' : letter.namaKaryawan || '';
-  const divisiDisplay = isBlank ? letter.divisi || '' : letter.divisi || '';
+  const divisiDisplay = isBlank
+    ? letter.divisi || ''
+    : letter.divisi || letter.jabatanPemohon || '';
 
   const periodeDisplay = (() => {
     if (isBlank) {
@@ -71,11 +73,11 @@ export const LeaveLetterDocument: React.FC<LeaveLetterDocumentProps> = ({
     : letter.alasanCuti?.trim() || '............';
 
   const sisaCutiDisplay = (() => {
-    const raw = (letter.sisaCuti || '').trim();
+    const raw = String(letter.sisaCuti ?? '').trim();
     if (isBlank) {
-      return raw ? `${raw} Hari` : '....... Hari';
+      return raw && raw !== '.......' ? `${raw} Hari` : '....... Hari';
     }
-    if (!raw) return '....... Hari';
+    if (raw === '' || raw === '.......') return '....... Hari';
     return /hari$/i.test(raw) ? raw : `${raw} Hari`;
   })();
 
@@ -98,6 +100,34 @@ export const LeaveLetterDocument: React.FC<LeaveLetterDocumentProps> = ({
     !isBlank && letter.tampilkanNamaPemohonDiTtd !== false && letter.namaKaryawan.trim()
       ? letter.namaKaryawan.trim()
       : '';
+  const pemohonSignRole =
+    !isBlank && letter.tampilkanNamaPemohonDiTtd !== false
+      ? (letter.jabatanPemohon || letter.divisi || '').trim()
+      : '';
+
+  // 4 Kolom Tanda Tangan Gaya F1 Garis Terbuka (Nama di atas garis, Jabatan di bawah garis, tanpa kotak penutup)
+  const signatureColumns = [
+    {
+      label: letter.labelPemohon || 'Pemohon',
+      name: pemohonSignName,
+      role: pemohonSignRole,
+    },
+    {
+      label: letter.mengetahui1Label || 'Mengetahui',
+      name: letter.mengetahui1Nama || 'Sri Ekowati',
+      role: letter.mengetahui1Jabatan || 'Manager Keuangan',
+    },
+    {
+      label: letter.mengetahui2Label || 'Mengetahui',
+      name: letter.mengetahui2Nama || 'Harijon',
+      role: letter.mengetahui2Jabatan || 'Dir. Keuangan',
+    },
+    {
+      label: letter.menyetujuiLabel || 'Menyetujui',
+      name: letter.menyetujuiNama || 'H. Andi Nursyam Halid',
+      role: letter.menyetujuiJabatan || 'Direktur Utama',
+    },
+  ];
 
   return (
     <div
@@ -275,62 +305,44 @@ export const LeaveLetterDocument: React.FC<LeaveLetterDocumentProps> = ({
         <div>{tanggalSuratText}</div>
       </div>
 
-      {/* 10. KOLOM TANDA TANGAN 4 PEJABAT SESUAI PDF */}
-      <div className="grid grid-cols-4 gap-5 text-center items-start mt-6" style={{ fontSize: '10.5pt' }}>
-        {/* Kolom 1: Pemohon */}
-        <div className="flex flex-col items-center">
-          <div className="font-bold text-black">{letter.labelPemohon || 'Pemohon'}</div>
-          <div style={{ height: '72px' }} />
-          <div className="w-full border-t border-black pt-1 leading-[1.3]">
-            {pemohonSignName ? (
-              <div className="font-bold text-black">{pemohonSignName}</div>
-            ) : (
-              <div className="text-transparent select-none">.</div>
-            )}
-          </div>
-        </div>
+      {/* 10. KOLOM TANDA TANGAN 4 PEJABAT GAYA F1 (HANYA GARIS PEMISAH NAMA & JABATAN, TANPA KOTAK TERTUTUP) */}
+      <div className="grid grid-cols-4 gap-4 items-start mt-6 w-full">
+        {signatureColumns.map((col, idx) => (
+          <div
+            key={idx}
+            className="w-full min-w-0 flex flex-col items-center text-center"
+          >
+            {/* Status / Label di atas */}
+            <div className="font-bold uppercase tracking-wider text-[10px] text-black leading-tight">
+              {col.label}
+            </div>
 
-        {/* Kolom 2: Mengetahui - Sri Ekowati */}
-        <div className="flex flex-col items-center">
-          <div className="font-bold text-black">{letter.mengetahui1Label || 'Mengetahui'}</div>
-          <div style={{ height: '72px' }} />
-          <div className="w-full border-t border-black pt-1 leading-[1.3]">
-            <div className="font-bold text-black">
-              {letter.mengetahui1Nama || 'Sri Ekowati'}
-            </div>
-            <div className="font-bold text-black">
-              {letter.mengetahui1Jabatan || 'Manager Keuangan'}
-            </div>
-          </div>
-        </div>
+            {/* Ruang Tanda Tangan */}
+            <div style={{ height: '68px' }} />
 
-        {/* Kolom 3: Mengetahui - Harijon */}
-        <div className="flex flex-col items-center">
-          <div className="font-bold text-black">{letter.mengetahui2Label || 'Mengetahui'}</div>
-          <div style={{ height: '72px' }} />
-          <div className="w-full border-t border-black pt-1 leading-[1.3]">
-            <div className="font-bold text-black">
-              {letter.mengetahui2Nama || 'Harijon'}
+            {/* Nama di ATAS garis pemisah */}
+            <div className="w-full border-b-[1.5px] border-black pb-0.5 px-1 min-h-[18px] flex items-end justify-center">
+              {col.name ? (
+                <span className="font-bold uppercase tracking-tight text-[10px] text-black leading-tight text-center break-words">
+                  {col.name}
+                </span>
+              ) : (
+                <span className="text-transparent select-none text-[10px]">.</span>
+              )}
             </div>
-            <div className="font-bold text-black">
-              {letter.mengetahui2Jabatan || 'Dir. Keuangan'}
-            </div>
-          </div>
-        </div>
 
-        {/* Kolom 4: Menyetujui - H. Andi Nursyam Halid */}
-        <div className="flex flex-col items-center">
-          <div className="font-bold text-black">{letter.menyetujuiLabel || 'Menyetujui'}</div>
-          <div style={{ height: '72px' }} />
-          <div className="w-full border-t border-black pt-1 leading-[1.3]">
-            <div className="font-bold text-black">
-              {letter.menyetujuiNama || 'H. Andi Nursyam Halid'}
-            </div>
-            <div className="font-bold text-black">
-              {letter.menyetujuiJabatan || 'Direktur Utama'}
+            {/* Jabatan di BAWAH garis pemisah */}
+            <div className="w-full pt-0.5 px-1 min-h-[16px]">
+              {col.role ? (
+                <span className="font-bold uppercase tracking-tight text-[8.5px] text-stone-900 leading-tight block text-center break-words">
+                  {col.role}
+                </span>
+              ) : (
+                <span className="text-transparent select-none text-[8.5px]">.</span>
+              )}
             </div>
           </div>
-        </div>
+        ))}
       </div>
     </div>
   );

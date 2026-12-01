@@ -210,6 +210,7 @@ export interface Worker {
   role: string;
   isActive: boolean;
   division?: string;
+  workerCategory?: 'ho' | 'lapangan';
   bankName?: string;
   bankAccount?: string;
   phoneNumber?: string;
@@ -751,10 +752,14 @@ export interface EmployeeLeaveLetter {
 
   // Data Pemohon
   namaKaryawan: string;
+  jabatanPemohon?: string; // Diambil otomatis dari Jabatan Karyawan HO
   divisi: string;
   tanggalMulai: string; // YYYY-MM-DD
   tanggalSelesai: string; // YYYY-MM-DD
   periodeCutiCustom?: string; // Optional override or blank template text
+  jumlahHariCuti?: number; // Hari kerja cuti yang diambil pada pengajuan ini
+  jatahCutiTahunan?: number; // Default 12 hari/tahun sesuai perusahaan
+  autoCalculateSisaCuti?: boolean; // Default true
   alasanCuti: string;
   sisaCuti: string; // e.g. "12" or "......."
 
@@ -762,7 +767,7 @@ export interface EmployeeLeaveLetter {
   namaRekanPengganti: string;
   divisiPengganti: string;
 
-  // Penandatangan (Default 4 kolom sesuai PDF NMSA)
+  // Penandatangan (Default 4 kolom gaya F1 tanpa kotak penutup)
   labelPemohon?: string; // "Pemohon"
   tampilkanNamaPemohonDiTtd?: boolean;
   mengetahui1Label?: string; // "Mengetahui"
@@ -776,7 +781,7 @@ export interface EmployeeLeaveLetter {
   menyetujuiJabatan?: string; // "Direktur Utama"
 
   showKopSurat?: boolean;
-  status?: 'Draft' | 'Diajukan' | 'Disetujui' | 'Selesai';
+  status?: 'Draft' | 'Diajukan' | 'Disetujui' | 'Selesai' | 'Ditolak';
   createdAt: string;
   updatedAt?: string;
 }

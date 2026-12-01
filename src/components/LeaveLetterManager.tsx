@@ -17,6 +17,7 @@ import {
   saveDeletedLeaveLetterIds,
 } from '../firebase';
 import { fetchLogoAsDataUrl } from '../utils';
+import { normalizePersonName, getSynchronizedAttendanceWorkers } from '../utils/loanUtils';
 import {
   ArrowLeft,
   Calendar,
@@ -40,10 +41,13 @@ import {
   ZoomOut,
   ChevronDown,
   ChevronUp,
+  Briefcase,
+  AlertTriangle,
 } from 'lucide-react';
 
 const STORAGE_KEY_LEAVE_LETTERS = 'nmsa_leave_letters_v1';
 const DEFAULT_LOGO_URL = 'https://i.ibb.co.com/TqgprgPT/Logo-Nusantara-Mineral-Abadi.webp';
+const DEFAULT_ANNUAL_LEAVE_QUOTA = 12;
 
 interface LeaveLetterManagerProps {
   onBackToList: () => void;
@@ -74,6 +78,42 @@ const getNextLeaveLetterNumber = (existing: EmployeeLeaveLetter[], dateIso?: str
   return `${nextSeq}/SP-CUTI/HRD/${roman}/${year}`;
 };
 
+/**
+ * Hitung jumlah hari kerja (Senin - Jumat) antara dua tanggal YYYY-MM-DD (inklusif)
+ */
+const countWorkingDaysMonFri = (startIso?: string, endIso?: string): number => {
+  if (!startIso || !endIso || !/^\d{4}-\d{2}-\d{2}$/.test(startIso) || !/^\d{4}-\d{2}-\d{2}$/.test(endIso)) {
+    return 0;
+  }
+  const s = new Date(`${startIso}T00:00:00`);
+  const e = new Date(`${endIso}T00:00:00`);
+  if (isNaN(s.getTime()) || isNaN(e.getTime()) || e < s) return 0;
+
+  // Guard huge ranges (e.g. > 370 days)
+  const calendarDiff = Math.round((e.getTime() - s.getTime()) / (1000 * 60 * 60 * 24)) + 1;
+  if (calendarDiff > 400) return calendarDiff;
+
+  let working = 0;
+  const cur = new Date(s);
+  while (cur <= e) {
+    const day = cur.getDay();
+    if (day !== 0 && day !== 6) {
+      working++;
+    }
+    cur.setDate(cur.getDate() + 1);
+  }
+  // If user selected only Sat/Sun (e.g. single weekend day), fall back to calendarDiff so it's not 0
+  return working > 0 ? working : calendarDiff;
+};
+
+const countDaysInclusive = (startIso?: string, endIso?: string): number | null => {
+  if (!startIso || !endIso) return null;
+  const s = new Date(`${startIso}T00:00:00`);
+  const e = new Date(`${endIso}T00:00:00`);
+  if (isNaN(s.getTime()) || isNaN(e.getTime()) || e < s) return null;
+  return Math.round((e.getTime() - s.getTime()) / (1000 * 60 * 60 * 24)) + 1;
+};
+
 const createBlankTemplateDraft = (): EmployeeLeaveLetter => {
   const today = new Date().toISOString().slice(0, 10);
   const year = today.slice(0, 4) || '2026';
@@ -86,10 +126,14 @@ const createBlankTemplateDraft = (): EmployeeLeaveLetter => {
     kepadaYth: 'Direktur Utama',
     namaPerusahaan: 'PT. Nusantara Mineral Sukses Abadi',
     namaKaryawan: '',
+    jabatanPemohon: '',
     divisi: '',
     tanggalMulai: '',
     tanggalSelesai: '',
     periodeCutiCustom: '... - ...... 2027 (dd/mm/yyyy) – dd/mm/yyyy)',
+    jumlahHariCuti: 0,
+    jatahCutiTahunan: DEFAULT_ANNUAL_LEAVE_QUOTA,
+    autoCalculateSisaCuti: true,
     alasanCuti: '............',
     sisaCuti: '.......',
     namaRekanPengganti: '......................................',
@@ -122,12 +166,16 @@ const createFilledDraft = (existing: EmployeeLeaveLetter[]): EmployeeLeaveLetter
     kepadaYth: 'Direktur Utama',
     namaPerusahaan: 'PT. Nusantara Mineral Sukses Abadi',
     namaKaryawan: '',
+    jabatanPemohon: '',
     divisi: '',
     tanggalMulai: today,
     tanggalSelesai: today,
     periodeCutiCustom: '',
+    jumlahHariCuti: 1,
+    jatahCutiTahunan: DEFAULT_ANNUAL_LEAVE_QUOTA,
+    autoCalculateSisaCuti: true,
     alasanCuti: '',
-    sisaCuti: '12',
+    sisaCuti: String(DEFAULT_ANNUAL_LEAVE_QUOTA - 1),
     namaRekanPengganti: '',
     divisiPengganti: '',
     labelPemohon: 'Pemohon',
@@ -145,14 +193,6 @@ const createFilledDraft = (existing: EmployeeLeaveLetter[]): EmployeeLeaveLetter
     status: 'Diajukan',
     createdAt: new Date().toISOString(),
   };
-};
-
-const countDaysInclusive = (startIso?: string, endIso?: string): number | null => {
-  if (!startIso || !endIso) return null;
-  const s = new Date(`${startIso}T00:00:00`);
-  const e = new Date(`${endIso}T00:00:00`);
-  if (isNaN(s.getTime()) || isNaN(e.getTime()) || e < s) return null;
-  return Math.round((e.getTime() - s.getTime()) / (1000 * 60 * 60 * 24)) + 1;
 };
 
 const generateLeaveLetterPdf = async (letter: EmployeeLeaveLetter) => {
@@ -268,7 +308,7 @@ const generateLeaveLetterPdf = async (letter: EmployeeLeaveLetter) => {
 
   doc.text('Divisi/Bagian', marginX, cursorY);
   doc.text(':', colonX1, cursorY);
-  doc.text(letter.divisi || '', colonX1 + 4, cursorY);
+  doc.text(letter.divisi || letter.jabatanPemohon || '', colonX1 + 4, cursorY);
   cursorY += 9;
 
   // 6. Detail Permohonan Cuti
@@ -287,8 +327,9 @@ const generateLeaveLetterPdf = async (letter: EmployeeLeaveLetter) => {
   })();
 
   const sisaDisplay = (() => {
-    const raw = (letter.sisaCuti || '').trim();
-    if (!raw) return '....... Hari';
+    const raw = String(letter.sisaCuti ?? '').trim();
+    if (isBlank) return raw && raw !== '.......' ? `${raw} Hari` : '....... Hari';
+    if (raw === '' || raw === '.......') return '....... Hari';
     return /hari$/i.test(raw) ? raw : `${raw} Hari`;
   })();
 
@@ -361,51 +402,68 @@ const generateLeaveLetterPdf = async (letter: EmployeeLeaveLetter) => {
   doc.text(tanggalText, marginX, cursorY);
   cursorY += 15;
 
-  // 10. 4-Column Signature Block
-  const colGap = 5;
+  // 10. 4-Column F1-Style Open-Line Signature Block (Nama di atas garis, Jabatan di bawah garis)
+  const colGap = 4.5;
   const colW = (contentWidth - colGap * 3) / 4;
-  const lineY = cursorY + 21;
+  const lineY = cursorY + 23;
+  const pemohonName =
+    !isBlank && letter.tampilkanNamaPemohonDiTtd !== false && letter.namaKaryawan.trim()
+      ? letter.namaKaryawan.trim().toUpperCase()
+      : '';
+  const pemohonRole =
+    !isBlank && letter.tampilkanNamaPemohonDiTtd !== false
+      ? (letter.jabatanPemohon || letter.divisi || '').trim().toUpperCase()
+      : '';
+
   const signCols = [
     {
-      label: letter.labelPemohon || 'Pemohon',
-      name:
-        !isBlank && letter.tampilkanNamaPemohonDiTtd !== false && letter.namaKaryawan.trim()
-          ? letter.namaKaryawan.trim()
-          : '',
-      role: '',
+      label: (letter.labelPemohon || 'Pemohon').toUpperCase(),
+      name: pemohonName,
+      role: pemohonRole,
     },
     {
-      label: letter.mengetahui1Label || 'Mengetahui',
-      name: letter.mengetahui1Nama || 'Sri Ekowati',
-      role: letter.mengetahui1Jabatan || 'Manager Keuangan',
+      label: (letter.mengetahui1Label || 'Mengetahui').toUpperCase(),
+      name: (letter.mengetahui1Nama || 'Sri Ekowati').toUpperCase(),
+      role: (letter.mengetahui1Jabatan || 'Manager Keuangan').toUpperCase(),
     },
     {
-      label: letter.mengetahui2Label || 'Mengetahui',
-      name: letter.mengetahui2Nama || 'Harijon',
-      role: letter.mengetahui2Jabatan || 'Dir. Keuangan',
+      label: (letter.mengetahui2Label || 'Mengetahui').toUpperCase(),
+      name: (letter.mengetahui2Nama || 'Harijon').toUpperCase(),
+      role: (letter.mengetahui2Jabatan || 'Dir. Keuangan').toUpperCase(),
     },
     {
-      label: letter.menyetujuiLabel || 'Menyetujui',
-      name: letter.menyetujuiNama || 'H. Andi Nursyam Halid',
-      role: letter.menyetujuiJabatan || 'Direktur Utama',
+      label: (letter.menyetujuiLabel || 'Menyetujui').toUpperCase(),
+      name: (letter.menyetujuiNama || 'H. Andi Nursyam Halid').toUpperCase(),
+      role: (letter.menyetujuiJabatan || 'Direktur Utama').toUpperCase(),
     },
   ];
 
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10.5);
-  doc.setLineWidth(0.3);
+  doc.setLineWidth(0.35);
   doc.setDrawColor(0, 0, 0);
 
   signCols.forEach((col, idx) => {
     const colX = marginX + idx * (colW + colGap);
     const centerX = colX + colW / 2;
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
     doc.text(col.label, centerX, cursorY, { align: 'center' });
-    doc.line(colX, lineY, colX + colW, lineY);
+
     if (col.name) {
-      doc.text(col.name, centerX, lineY + 4.5, { align: 'center' });
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.5);
+      const nameLines = doc.splitTextToSize(col.name, colW - 1);
+      const baseNameY = nameLines.length > 1 ? lineY - 1.5 - (nameLines.length - 1) * 3.8 : lineY - 1.8;
+      doc.text(nameLines, centerX, baseNameY, { align: 'center' });
     }
+
+    doc.line(colX, lineY, colX + colW, lineY);
+
     if (col.role) {
-      doc.text(col.role, centerX, lineY + 9.2, { align: 'center' });
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.2);
+      const roleLines = doc.splitTextToSize(col.role, colW - 1);
+      doc.text(roleLines, centerX, lineY + 4, { align: 'center' });
     }
   });
 
@@ -417,10 +475,13 @@ const generateLeaveLetterPdf = async (letter: EmployeeLeaveLetter) => {
 
 export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
   onBackToList,
-  workers = [],
-  userProfile,
+  workers: propWorkers = [],
 }) => {
   const [activeTab, setActiveTab] = useState<'editor' | 'history'>('editor');
+  const [liveWorkers, setLiveWorkers] = useState<Worker[]>(() => {
+    const sync = getSynchronizedAttendanceWorkers();
+    return propWorkers.length > 0 ? propWorkers : sync;
+  });
   const [letters, setLetters] = useState<EmployeeLeaveLetter[]>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_KEY_LEAVE_LETTERS);
@@ -439,7 +500,29 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
   const [statusMessage, setStatusMessage] = useState('');
   const [isExportingPdf, setIsExportingPdf] = useState(false);
 
-  // Sync from Firestore & Server on mount
+  // Sync workers live when employee data or Jabatan changes in Absensi/Kelola Karyawan
+  useEffect(() => {
+    if (propWorkers && propWorkers.length > 0) {
+      setLiveWorkers(propWorkers);
+    }
+  }, [propWorkers]);
+
+  useEffect(() => {
+    const handleWorkersUpdated = (ev: any) => {
+      const incoming = ev?.detail?.workers;
+      if (Array.isArray(incoming) && incoming.length > 0) {
+        setLiveWorkers(incoming.filter((w: Worker) => w && w.isActive !== false && w.workerCategory !== 'lapangan'));
+      } else {
+        setLiveWorkers(getSynchronizedAttendanceWorkers());
+      }
+    };
+    window.addEventListener('nmsa-workers-updated', handleWorkersUpdated as EventListener);
+    return () => {
+      window.removeEventListener('nmsa-workers-updated', handleWorkersUpdated as EventListener);
+    };
+  }, []);
+
+  // Sync letters from Firestore & Server on mount
   useEffect(() => {
     let active = true;
     loadLeaveLettersFromFirestore()
@@ -482,6 +565,13 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
     });
   }, [letters.length]);
 
+  const hoWorkers = useMemo(() => {
+    return (liveWorkers || [])
+      .filter((w) => w && w.name && w.isActive !== false && w.workerCategory !== 'lapangan')
+      .slice()
+      .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
+  }, [liveWorkers]);
+
   const showToast = (msg: string) => {
     setStatusMessage(msg);
     setTimeout(() => {
@@ -489,17 +579,89 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
     }, 5000);
   };
 
-  const uniqueWorkerNames = useMemo(() => {
-    const names = (workers || [])
-      .map((w) => String(w?.name || '').trim())
-      .filter(Boolean);
-    return Array.from(new Set(names)).sort((a, b) => a.localeCompare(b));
-  }, [workers]);
+  const targetYear = useMemo(() => {
+    const ref = draft.tanggalMulai || draft.tanggalSurat || new Date().toISOString().slice(0, 10);
+    return ref.slice(0, 4) || String(new Date().getFullYear());
+  }, [draft.tanggalMulai, draft.tanggalSurat]);
 
-  const durationDays = useMemo(
+  const calendarDays = useMemo(
     () => countDaysInclusive(draft.tanggalMulai, draft.tanggalSelesai),
     [draft.tanggalMulai, draft.tanggalSelesai]
   );
+
+  const computedWorkingDays = useMemo(() => {
+    if (draft.isBlankTemplate) return 0;
+    return countWorkingDaysMonFri(draft.tanggalMulai, draft.tanggalSelesai);
+  }, [draft.isBlankTemplate, draft.tanggalMulai, draft.tanggalSelesai]);
+
+  // Automatic annual leave summary for the active employee & year
+  const annualLeaveStats = useMemo(() => {
+    const quota = Number(draft.jatahCutiTahunan) > 0 ? Number(draft.jatahCutiTahunan) : DEFAULT_ANNUAL_LEAVE_QUOTA;
+    const normApplicant = normalizePersonName(draft.namaKaryawan || '');
+
+    let usedDaysThisYear = 0;
+    let usedLettersCount = 0;
+
+    if (normApplicant) {
+      letters.forEach((l) => {
+        if (!l || l.id === draft.id || l.isBlankTemplate || l.status === 'Ditolak') return;
+        const lYear = (l.tanggalMulai || l.tanggalSurat || '').slice(0, 4);
+        if (lYear !== targetYear) return;
+        if (normalizePersonName(l.namaKaryawan || '') !== normApplicant) return;
+
+        const daysTaken =
+          typeof l.jumlahHariCuti === 'number' && l.jumlahHariCuti > 0
+            ? l.jumlahHariCuti
+            : countWorkingDaysMonFri(l.tanggalMulai, l.tanggalSelesai);
+        usedDaysThisYear += daysTaken;
+        usedLettersCount += 1;
+      });
+    }
+
+    const requestDays = draft.isBlankTemplate
+      ? 0
+      : typeof draft.jumlahHariCuti === 'number' && draft.jumlahHariCuti >= 0
+      ? draft.jumlahHariCuti
+      : computedWorkingDays;
+
+    const rawRemaining = quota - usedDaysThisYear - requestDays;
+    const clampedRemaining = Math.max(0, rawRemaining);
+
+    return {
+      quota,
+      usedDaysThisYear,
+      usedLettersCount,
+      requestDays,
+      rawRemaining,
+      clampedRemaining,
+    };
+  }, [
+    draft.id,
+    draft.isBlankTemplate,
+    draft.namaKaryawan,
+    draft.jatahCutiTahunan,
+    draft.jumlahHariCuti,
+    computedWorkingDays,
+    letters,
+    targetYear,
+  ]);
+
+  // Auto-sync sisaCuti when autoCalculateSisaCuti is enabled
+  useEffect(() => {
+    if (draft.isBlankTemplate || draft.autoCalculateSisaCuti === false) return;
+    const nextSisa = String(annualLeaveStats.clampedRemaining);
+    if (String(draft.sisaCuti ?? '') !== nextSisa) {
+      setDraft((prev) => ({
+        ...prev,
+        sisaCuti: nextSisa,
+      }));
+    }
+  }, [
+    draft.isBlankTemplate,
+    draft.autoCalculateSisaCuti,
+    annualLeaveStats.clampedRemaining,
+    draft.sisaCuti,
+  ]);
 
   const handleSwitchMode = (blankMode: boolean) => {
     if (blankMode) {
@@ -515,6 +677,9 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
           ? getNextLeaveLetterNumber(letters, draft.tanggalSurat)
           : draft.nomorSurat
         : getNextLeaveLetterNumber(letters, draft.tanggalSurat);
+      const start = draft.tanggalMulai || new Date().toISOString().slice(0, 10);
+      const end = draft.tanggalSelesai || start;
+      const days = countWorkingDaysMonFri(start, end) || 1;
       setDraft((prev) => ({
         ...prev,
         isBlankTemplate: false,
@@ -524,7 +689,9 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
             ? ''
             : prev.periodeCutiCustom,
         alasanCuti: prev.alasanCuti === '............' ? '' : prev.alasanCuti,
-        sisaCuti: prev.sisaCuti === '.......' ? '12' : prev.sisaCuti,
+        autoCalculateSisaCuti: true,
+        jatahCutiTahunan: prev.jatahCutiTahunan || DEFAULT_ANNUAL_LEAVE_QUOTA,
+        jumlahHariCuti: days,
         namaRekanPengganti:
           prev.namaRekanPengganti === '......................................'
             ? ''
@@ -533,39 +700,64 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
           prev.divisiPengganti === '......................................'
             ? ''
             : prev.divisiPengganti,
-        tanggalMulai: prev.tanggalMulai || new Date().toISOString().slice(0, 10),
-        tanggalSelesai: prev.tanggalSelesai || new Date().toISOString().slice(0, 10),
+        tanggalMulai: start,
+        tanggalSelesai: end,
         tampilkanNamaPemohonDiTtd: true,
       }));
-      showToast('Mode Isi Data Karyawan aktif.');
+      showToast('Mode Isi Data Karyawan aktif — sisa cuti dihitung otomatis.');
     }
   };
 
   const handleWorkerPick = (workerName: string, target: 'pemohon' | 'pengganti') => {
-    const matched = (workers || []).find(
+    const matched = hoWorkers.find(
       (w) => String(w?.name || '').trim().toLowerCase() === workerName.trim().toLowerCase()
     );
     if (target === 'pemohon') {
+      const roleVal = matched?.role && matched.role !== 'Karyawan' ? matched.role : '';
+      const divVal = matched?.division || roleVal;
       setDraft((prev) => ({
         ...prev,
         isBlankTemplate: false,
-        namaKaryawan: workerName,
-        divisi: prev.divisi || (matched?.role && matched.role !== 'Karyawan' ? matched.role : ''),
+        namaKaryawan: matched ? matched.name : workerName,
+        jabatanPemohon: matched ? roleVal : prev.jabatanPemohon || '',
+        divisi: matched ? divVal : prev.divisi,
+        autoCalculateSisaCuti: prev.autoCalculateSisaCuti !== false,
       }));
     } else {
+      const repRole = matched?.role && matched.role !== 'Karyawan' ? matched.role : '';
+      const repDiv = matched?.division || repRole;
       setDraft((prev) => ({
         ...prev,
-        namaRekanPengganti: workerName,
-        divisiPengganti:
-          prev.divisiPengganti && prev.divisiPengganti !== '......................................'
-            ? prev.divisiPengganti
-            : matched?.role && matched.role !== 'Karyawan'
-            ? matched.role
-            : prev.divisiPengganti === '......................................'
-            ? ''
-            : prev.divisiPengganti,
+        namaRekanPengganti: matched ? matched.name : workerName,
+        divisiPengganti: matched
+          ? repDiv
+          : prev.divisiPengganti === '......................................'
+          ? ''
+          : prev.divisiPengganti,
       }));
     }
+  };
+
+  const handleDateRangeChange = (field: 'tanggalMulai' | 'tanggalSelesai', val: string) => {
+    setDraft((prev) => {
+      const nextStart = field === 'tanggalMulai' ? val : prev.tanggalMulai;
+      const nextEnd =
+        field === 'tanggalSelesai'
+          ? val
+          : prev.tanggalSelesai && val && prev.tanggalSelesai < val
+          ? val
+          : prev.tanggalSelesai || val;
+      const days = countWorkingDaysMonFri(nextStart, nextEnd);
+      return {
+        ...prev,
+        isBlankTemplate: false,
+        tanggalMulai: nextStart,
+        tanggalSelesai: nextEnd,
+        jumlahHariCuti: days,
+        periodeCutiCustom: '',
+        autoCalculateSisaCuti: prev.autoCalculateSisaCuti !== false,
+      };
+    });
   };
 
   const handleSaveLetter = () => {
@@ -576,6 +768,11 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
     const nowIso = new Date().toISOString();
     const record: EmployeeLeaveLetter = {
       ...draft,
+      jumlahHariCuti: draft.isBlankTemplate ? 0 : annualLeaveStats.requestDays,
+      sisaCuti:
+        !draft.isBlankTemplate && draft.autoCalculateSisaCuti !== false
+          ? String(annualLeaveStats.clampedRemaining)
+          : draft.sisaCuti,
       updatedAt: nowIso,
       createdAt: draft.createdAt || nowIso,
       status: draft.isBlankTemplate ? 'Draft' : draft.status || 'Diajukan',
@@ -590,7 +787,7 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
     setDraft(record);
     saveLeaveLettersToFirestore(updatedList).catch(() => {});
     showToast(
-      `Surat Permohonan Cuti ${record.namaKaryawan || 'Template Kosong'} berhasil disimpan ke riwayat.`
+      `Surat Permohonan Cuti ${record.namaKaryawan || 'Template Kosong'} tersimpan (Sisa cuti ${targetYear}: ${record.sisaCuti} Hari).`
     );
   };
 
@@ -606,7 +803,7 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
     if (draft.id === id) {
       setDraft(createFilledDraft(remaining));
     }
-    showToast('Surat cuti dihapus dari riwayat.');
+    showToast('Surat cuti dihapus dari riwayat — sisa cuti karyawan otomatis diperbarui.');
   };
 
   const handleDuplicateLetter = (item: EmployeeLeaveLetter) => {
@@ -618,6 +815,7 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
         ? item.nomorSurat
         : getNextLeaveLetterNumber(letters, today),
       tanggalSurat: today,
+      autoCalculateSisaCuti: true,
       createdAt: new Date().toISOString(),
       updatedAt: undefined,
     };
@@ -645,7 +843,7 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
       await generateLeaveLetterPdf(draft);
       showToast('File PDF Surat Permohonan Cuti (A4) berhasil diunduh.');
     } catch (err: any) {
-      showToast(`Gagal membuat PDF: ${err?.message || 'coba gunakan tombol Cetak / Print PDF.'}`);
+      showToast(`Gagal membuat PDF: ${err?.message || 'coba gunakan tombol Cetak Surat.'}`);
     } finally {
       setIsExportingPdf(false);
     }
@@ -655,7 +853,7 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
     const q = searchQuery.trim().toLowerCase();
     if (!q) return letters;
     return letters.filter((l) =>
-      [l.nomorSurat, l.namaKaryawan, l.divisi, l.alasanCuti, l.namaRekanPengganti]
+      [l.nomorSurat, l.namaKaryawan, l.jabatanPemohon, l.divisi, l.alasanCuti, l.namaRekanPengganti]
         .filter(Boolean)
         .some((v) => String(v).toLowerCase().includes(q))
     );
@@ -684,7 +882,7 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
               </h2>
             </div>
             <p className="text-xs text-stone-500 mt-1">
-              Surat Permohonan Cuti resmi PT. Nusantara Mineral Sukses Abadi — siap cetak blanko kosong atau isi data karyawan.
+              Surat Permohonan Cuti Karyawan Perusahaan HO — otomatis isi jabatan &amp; hitung sisa jatah cuti tahunan ({DEFAULT_ANNUAL_LEAVE_QUOTA} hari/tahun).
             </p>
           </div>
         </div>
@@ -824,14 +1022,47 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
               </div>
             </div>
 
-            {/* Data Pemohon */}
+            {/* Data Pemohon (Karyawan Perusahaan HO) */}
             <div className="rounded-xl bg-stone-50/80 border border-stone-200/80 p-3.5 space-y-3">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-stone-800">
-                <User size={14} className="text-amber-700" />
-                Identitas Karyawan Pemohon
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-xs font-bold text-stone-800">
+                  <User size={14} className="text-amber-700" />
+                  Karyawan Perusahaan HO (Pemohon)
+                </span>
+                <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
+                  {hoWorkers.length} Karyawan HO
+                </span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Quick dropdown pilih langsung dari Daftar Karyawan Perusahaan HO */}
+              <div>
+                <label className="block text-[11px] font-semibold text-stone-600 mb-1">
+                  Pilih Cepat Karyawan Perusahaan HO (Otomatis Isi Jabatan &amp; Divisi)
+                </label>
+                <select
+                  value={
+                    hoWorkers.find(
+                      (w) => w.name.toLowerCase().trim() === (draft.namaKaryawan || '').toLowerCase().trim()
+                    )?.name || ''
+                  }
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      handleWorkerPick(e.target.value, 'pemohon');
+                    }
+                  }}
+                  className="w-full px-3 py-2 rounded-xl border border-stone-200 bg-white text-xs font-semibold text-stone-900 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+                >
+                  <option value="">-- Pilih Karyawan Perusahaan HO --</option>
+                  {hoWorkers.map((w) => (
+                    <option key={w.id} value={w.name}>
+                      {w.name} — {w.role || 'Staff HO'}
+                      {w.division ? ` (${w.division})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div>
                   <label className="block text-[11px] font-semibold text-stone-600 mb-1">
                     Nama Karyawan
@@ -841,7 +1072,25 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                     list="leave-workers-datalist"
                     value={draft.namaKaryawan}
                     onChange={(e) => handleWorkerPick(e.target.value, 'pemohon')}
-                    placeholder="Pilih atau ketik nama..."
+                    placeholder="Ketik atau pilih..."
+                    className="w-full px-3 py-2 rounded-xl border border-stone-200 bg-white text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-stone-600 mb-1">
+                    Jabatan (Tanda Tangan)
+                  </label>
+                  <input
+                    type="text"
+                    value={draft.jabatanPemohon || ''}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        isBlankTemplate: false,
+                        jabatanPemohon: e.target.value,
+                      })
+                    }
+                    placeholder="Staff Keuangan / ..."
                     className="w-full px-3 py-2 rounded-xl border border-stone-200 bg-white text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
                   />
                 </div>
@@ -855,23 +1104,26 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                     onChange={(e) =>
                       setDraft({ ...draft, isBlankTemplate: false, divisi: e.target.value })
                     }
-                    placeholder="Misal: Finance / Operasional / HRD"
+                    placeholder="Keuangan / Operasional"
                     className="w-full px-3 py-2 rounded-xl border border-stone-200 bg-white text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
                   />
                 </div>
               </div>
             </div>
 
-            {/* Detail Cuti */}
+            {/* Detail Cuti & Perhitungan Sisa Cuti Otomatis */}
             <div className="rounded-xl bg-amber-50/50 border border-amber-200/70 p-3.5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="flex items-center gap-1.5 text-xs font-bold text-stone-800">
                   <Calendar size={14} className="text-amber-700" />
-                  Detail Permohonan Cuti
+                  Detail &amp; Perhitungan Cuti ({targetYear})
                 </span>
-                {durationDays !== null && !draft.isBlankTemplate && (
-                  <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[11px] font-bold">
-                    {durationDays} Hari Kalender
+                {!draft.isBlankTemplate && (
+                  <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[11px] font-bold">
+                    {annualLeaveStats.requestDays} Hari Kerja
+                    {calendarDays && calendarDays !== annualLeaveStats.requestDays
+                      ? ` (${calendarDays} Hari Kalender)`
+                      : ''}
                   </span>
                 )}
               </div>
@@ -884,14 +1136,7 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                   <input
                     type="date"
                     value={draft.tanggalMulai}
-                    onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        isBlankTemplate: false,
-                        tanggalMulai: e.target.value,
-                        periodeCutiCustom: '',
-                      })
-                    }
+                    onChange={(e) => handleDateRangeChange('tanggalMulai', e.target.value)}
                     className="w-full px-3 py-2 rounded-xl border border-stone-200 bg-white text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
                   />
                 </div>
@@ -902,18 +1147,113 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                   <input
                     type="date"
                     value={draft.tanggalSelesai}
-                    onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        isBlankTemplate: false,
-                        tanggalSelesai: e.target.value,
-                        periodeCutiCustom: '',
-                      })
-                    }
+                    onChange={(e) => handleDateRangeChange('tanggalSelesai', e.target.value)}
                     className="w-full px-3 py-2 rounded-xl border border-stone-200 bg-white text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
                   />
                 </div>
               </div>
+
+              {/* Kartu Rekap Jatah Cuti Otomatis */}
+              {!draft.isBlankTemplate && (
+                <div className="rounded-xl bg-white border border-amber-200 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-stone-700 flex items-center gap-1.5">
+                      <Briefcase size={13} className="text-amber-700" />
+                      Rekap Cuti Otomatis Tahun {targetYear}
+                    </span>
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-stone-600 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={draft.autoCalculateSisaCuti !== false}
+                        onChange={(e) =>
+                          setDraft({ ...draft, autoCalculateSisaCuti: e.target.checked })
+                        }
+                        className="rounded border-stone-300 text-amber-600 focus:ring-amber-500"
+                      />
+                      Hitung Otomatis
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-4 gap-2 text-center">
+                    <div className="bg-stone-50 border border-stone-200 rounded-lg p-2">
+                      <div className="text-[10px] text-stone-500 font-semibold">Jatah/Thn</div>
+                      <input
+                        type="number"
+                        min={1}
+                        max={60}
+                        value={draft.jatahCutiTahunan ?? DEFAULT_ANNUAL_LEAVE_QUOTA}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            jatahCutiTahunan: Math.max(1, parseInt(e.target.value || '12', 10)),
+                          })
+                        }
+                        className="w-full text-center font-bold text-xs text-stone-900 bg-transparent focus:outline-none mt-0.5"
+                      />
+                    </div>
+                    <div className="bg-stone-50 border border-stone-200 rounded-lg p-2">
+                      <div className="text-[10px] text-stone-500 font-semibold">Sudah Cuti</div>
+                      <div className="font-bold text-xs text-stone-900 mt-0.5">
+                        {annualLeaveStats.usedDaysThisYear} Hari
+                      </div>
+                      {annualLeaveStats.usedLettersCount > 0 && (
+                        <div className="text-[9px] text-stone-400">
+                          ({annualLeaveStats.usedLettersCount} surat)
+                        </div>
+                      )}
+                    </div>
+                    <div className="bg-amber-50 border border-amber-200 rounded-lg p-2">
+                      <div className="text-[10px] text-amber-800 font-semibold">Pengajuan</div>
+                      <input
+                        type="number"
+                        min={0}
+                        max={365}
+                        value={annualLeaveStats.requestDays}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            jumlahHariCuti: Math.max(0, parseInt(e.target.value || '0', 10)),
+                          })
+                        }
+                        className="w-full text-center font-bold text-xs text-amber-900 bg-transparent focus:outline-none mt-0.5"
+                        title="Dihitung otomatis (Senin-Jumat), dapat disesuaikan jika perlu"
+                      />
+                    </div>
+                    <div
+                      className={`border rounded-lg p-2 ${
+                        annualLeaveStats.rawRemaining < 0
+                          ? 'bg-rose-50 border-rose-300'
+                          : 'bg-emerald-50 border-emerald-200'
+                      }`}
+                    >
+                      <div
+                        className={`text-[10px] font-semibold ${
+                          annualLeaveStats.rawRemaining < 0 ? 'text-rose-700' : 'text-emerald-700'
+                        }`}
+                      >
+                        Sisa Cuti
+                      </div>
+                      <div
+                        className={`font-extrabold text-xs mt-0.5 ${
+                          annualLeaveStats.rawRemaining < 0 ? 'text-rose-800' : 'text-emerald-800'
+                        }`}
+                      >
+                        {annualLeaveStats.rawRemaining} Hari
+                      </div>
+                    </div>
+                  </div>
+
+                  {annualLeaveStats.rawRemaining < 0 && (
+                    <div className="flex items-center gap-1.5 text-[11px] text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5 font-medium">
+                      <AlertTriangle size={13} className="shrink-0" />
+                      <span>
+                        Pengajuan melebihi sisa cuti tahun {targetYear} sebanyak{' '}
+                        {Math.abs(annualLeaveStats.rawRemaining)} hari (pada surat tercatat 0 Hari).
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div>
                 <label className="block text-[11px] font-semibold text-stone-600 mb-1">
@@ -945,14 +1285,15 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-stone-600 mb-1">
-                    Sisa Cuti (Hari)
+                    Sisa Cuti Tercetak (Hari)
                   </label>
                   <input
                     type="text"
                     value={draft.sisaCuti}
+                    disabled={!draft.isBlankTemplate && draft.autoCalculateSisaCuti !== false}
                     onChange={(e) => setDraft({ ...draft, sisaCuti: e.target.value })}
                     placeholder="12"
-                    className="w-full px-3 py-2 rounded-xl border border-stone-200 bg-white text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+                    className="w-full px-3 py-2 rounded-xl border border-stone-200 bg-white disabled:bg-stone-100 disabled:text-stone-700 font-bold text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
                   />
                 </div>
               </div>
@@ -967,7 +1308,7 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-semibold text-stone-600 mb-1">
-                    Nama Rekan Pengganti
+                    Nama Rekan Pengganti (HO)
                   </label>
                   <input
                     type="text"
@@ -980,7 +1321,7 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-stone-600 mb-1">
-                    Divisi Rekan Pengganti
+                    Divisi / Jabatan Rekan Pengganti
                   </label>
                   <input
                     type="text"
@@ -992,7 +1333,7 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                         divisiPengganti: e.target.value,
                       })
                     }
-                    placeholder="Divisi rekan pengganti..."
+                    placeholder="Otomatis dari data karyawan..."
                     className="w-full px-3 py-2 rounded-xl border border-stone-200 bg-white text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
                   />
                 </div>
@@ -1006,7 +1347,7 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                 onClick={() => setShowSignersEditor((v) => !v)}
                 className="w-full flex items-center justify-between px-3.5 py-2.5 bg-stone-50 hover:bg-stone-100 text-xs font-bold text-stone-700"
               >
-                <span>Pengaturan Kop Surat & Penandatangan</span>
+                <span>Pengaturan Kop Surat &amp; 4 Penandatangan (Format F1)</span>
                 {showSignersEditor ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
               </button>
               {showSignersEditor && (
@@ -1030,7 +1371,7 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                         }
                         className="rounded border-stone-300 text-amber-600 focus:ring-amber-500"
                       />
-                      Cetak Nama Pemohon di Bawah TTD
+                      Cetak Nama &amp; Jabatan Pemohon di TTD
                     </label>
                   </div>
 
@@ -1136,7 +1477,7 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
             <div className="flex items-center justify-between gap-3 mb-3">
               <div className="flex items-center gap-2 text-xs font-bold text-stone-700">
                 <Sparkles size={14} className="text-amber-600" />
-                Pratinjau Kertas A4 (Sesuai PDF)
+                Pratinjau Kertas A4 (Tanda Tangan Gaya F1)
               </div>
               <div className="flex items-center gap-1.5">
                 <button
@@ -1189,7 +1530,7 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Cari nama karyawan, nomor surat, divisi, atau alasan cuti..."
+                placeholder="Cari nama karyawan, jabatan, nomor surat, divisi, atau alasan..."
                 className="w-full pl-9 pr-3 py-2 rounded-xl border border-stone-200 text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
               />
             </div>
@@ -1210,7 +1551,7 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                 Belum ada riwayat surat permohonan cuti tersimpan
               </p>
               <p className="text-xs text-stone-500 mt-1">
-                Buat dan simpan pengajuan cuti karyawan atau template kosong pada tab Formulir & Pratinjau.
+                Buat dan simpan pengajuan cuti karyawan atau template kosong pada tab Formulir &amp; Pratinjau.
               </p>
             </div>
           ) : (
@@ -1222,6 +1563,10 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                   ? 'Template Kosong (PDF)'
                   : item.periodeCutiCustom?.trim() ||
                     (startDisp && endDisp ? `${startDisp} – ${endDisp}` : startDisp || '-');
+                const daysUsed =
+                  typeof item.jumlahHariCuti === 'number' && item.jumlahHariCuti > 0
+                    ? item.jumlahHariCuti
+                    : countWorkingDaysMonFri(item.tanggalMulai, item.tanggalSelesai);
                 return (
                   <div
                     key={item.id}
@@ -1239,12 +1584,27 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                       <h3 className="text-sm font-bold text-stone-900">
                         {item.namaKaryawan || 'Template Kosong (Blanko Cuti)'}
                       </h3>
-                      <p className="text-xs text-stone-600">
-                        Divisi: <span className="font-medium">{item.divisi || '-'}</span>
-                      </p>
+                      {(item.jabatanPemohon || item.divisi) && (
+                        <p className="text-xs text-stone-600">
+                          Jabatan / Divisi:{' '}
+                          <span className="font-medium">
+                            {[item.jabatanPemohon, item.divisi].filter(Boolean).join(' • ')}
+                          </span>
+                        </p>
+                      )}
                       <p className="text-xs text-stone-600">
                         Periode: <span className="font-medium">{periodeText}</span>
+                        {!item.isBlankTemplate && daysUsed > 0 && (
+                          <span className="ml-1.5 text-[10px] font-bold text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded">
+                            {daysUsed} Hari
+                          </span>
+                        )}
                       </p>
+                      {!item.isBlankTemplate && (
+                        <p className="text-xs text-emerald-700 font-semibold">
+                          Sisa Cuti Tercatat: {item.sisaCuti || '0'} Hari
+                        </p>
+                      )}
                       {!item.isBlankTemplate && item.alasanCuti && (
                         <p className="text-xs text-stone-500 line-clamp-2">
                           Alasan: {item.alasanCuti}
@@ -1298,8 +1658,10 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
       )}
 
       <datalist id="leave-workers-datalist">
-        {uniqueWorkerNames.map((name) => (
-          <option key={name} value={name} />
+        {hoWorkers.map((w) => (
+          <option key={w.id} value={w.name}>
+            {w.role ? `${w.name} (${w.role})` : w.name}
+          </option>
         ))}
       </datalist>
 

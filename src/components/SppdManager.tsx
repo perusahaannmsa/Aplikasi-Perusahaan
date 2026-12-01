@@ -18,6 +18,8 @@ import {
   isFirebaseConfigured
 } from '../firebase';
 import { sppdGoogleDriveService } from '../utils/sppdDriveService';
+import { Worker } from '../types';
+import { getSynchronizedAttendanceWorkers } from '../utils/loanUtils';
 import { 
   FileText, 
   Plus, 
@@ -310,6 +312,32 @@ export const SppdManager: React.FC<SppdManagerProps> = ({
   const [syncingSppdId, setSyncingSppdId] = useState<string | null>(null);
   const [isSyncingAllDrive, setIsSyncingAllDrive] = useState<boolean>(false);
   const [isSavingRecord, setIsSavingRecord] = useState<boolean>(false);
+
+  const [hoWorkers, setHoWorkers] = useState<Worker[]>(() =>
+    getSynchronizedAttendanceWorkers().filter(w => w.workerCategory !== 'lapangan')
+  );
+
+  useEffect(() => {
+    const refreshWorkers = () => {
+      setHoWorkers(getSynchronizedAttendanceWorkers().filter(w => w.workerCategory !== 'lapangan'));
+    };
+    window.addEventListener('nmsa-workers-updated', refreshWorkers);
+    window.addEventListener('storage', refreshWorkers);
+    return () => {
+      window.removeEventListener('nmsa-workers-updated', refreshWorkers);
+      window.removeEventListener('storage', refreshWorkers);
+    };
+  }, []);
+
+  const mapRoleToJabatanDinas = (role?: string): JabatanDinas => {
+    const lower = (role || '').toLowerCase();
+    if (lower.includes('wakil direktur')) return 'Wakil Direktur';
+    if (lower.includes('direktur')) return 'Direktur';
+    if (lower.includes('general manager') || lower.includes('pim.pro') || lower.includes('pimpro')) return 'General Manager / Pim.Pro';
+    if (lower.includes('manager')) return 'Manager';
+    if (lower.includes('supervisor') || lower.includes('spv')) return 'Supervisor';
+    return 'Staf';
+  };
 
   // Auto calculate duration in days
   const calculateDays = (startStr: string, endStr: string) => {
@@ -940,13 +968,52 @@ export const SppdManager: React.FC<SppdManagerProps> = ({
                   <User size={13} className="text-amber-600" />
                   <span>2. Nama Pekerja / Pegawai Dinas</span>
                 </label>
+                {hoWorkers.length > 0 && (
+                  <select
+                    value=""
+                    onChange={(e) => {
+                      const selectedName = e.target.value;
+                      if (!selectedName) return;
+                      const found = hoWorkers.find(w => w.name.toLowerCase().trim() === selectedName.toLowerCase().trim());
+                      if (found) {
+                        setNamaPekerja(found.name);
+                        setDivisi(found.division || found.role || 'Staff HO');
+                        handleJabatanChange(mapRoleToJabatanDinas(found.role));
+                        setIsSaved(false);
+                      }
+                    }}
+                    className="w-full px-3 py-1.5 border border-amber-200 rounded-xl text-[11px] font-semibold bg-amber-50/70 text-amber-950 focus:outline-none focus:border-amber-500 cursor-pointer"
+                  >
+                    <option value="">-- Pilih Cepat Karyawan HO (Otomatis Isi Jabatan) --</option>
+                    {hoWorkers.map((w) => (
+                      <option key={w.id} value={w.name}>
+                        {w.name} — {w.role && w.role !== 'Karyawan Lapangan' ? w.role : 'Staff HO'}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <input
                   type="text"
+                  list="sppd-ho-worker-list"
                   value={namaPekerja}
-                  onChange={(e) => { setNamaPekerja(e.target.value); setIsSaved(false); }}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setNamaPekerja(val);
+                    const matched = hoWorkers.find(w => w.name.toLowerCase().trim() === val.toLowerCase().trim());
+                    if (matched) {
+                      setDivisi(matched.division || matched.role || 'Staff HO');
+                      handleJabatanChange(mapRoleToJabatanDinas(matched.role));
+                    }
+                    setIsSaved(false);
+                  }}
                   placeholder="Nama Lengkap Pegawai"
                   className="w-full px-3 py-2 border border-stone-200 rounded-xl text-xs font-bold text-stone-900 focus:outline-none focus:border-amber-500"
                 />
+                <datalist id="sppd-ho-worker-list">
+                  {hoWorkers.map(w => (
+                    <option key={w.id} value={w.name}>{w.role || 'Staff HO'}</option>
+                  ))}
+                </datalist>
               </div>
 
               {/* Jabatan Pekerja (untuk pedoman biaya) */}

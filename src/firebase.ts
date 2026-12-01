@@ -5387,6 +5387,13 @@ export const mergeWorkerListsSafely = (
   const deletedSet = new Set((deletedIds || []).map(String));
   const map = new Map<string, Worker>();
 
+  const pickBestRole = (preferred?: string, fallback?: string): string => {
+    const isGeneric = (r?: string) => !r || r.trim() === '' || r.trim() === 'Karyawan' || r.trim() === 'Karyawan Lapangan';
+    if (!isGeneric(preferred)) return preferred!.trim();
+    if (!isGeneric(fallback)) return fallback!.trim();
+    return preferred?.trim() || fallback?.trim() || 'Staff HO';
+  };
+
   const upsert = (w: Worker) => {
     if (!w || !w.id || !w.name) return;
     const idStr = String(w.id).trim();
@@ -5396,7 +5403,8 @@ export const mergeWorkerListsSafely = (
       map.set(idStr, {
         ...w,
         id: idStr,
-        role: w.role || 'Karyawan',
+        role: pickBestRole(w.role),
+        workerCategory: w.workerCategory || 'ho',
         isActive: w.isActive ?? true,
       });
     } else {
@@ -5407,7 +5415,9 @@ export const mergeWorkerListsSafely = (
           ...existing,
           ...w,
           id: idStr,
-          role: w.role || existing.role || 'Karyawan',
+          role: pickBestRole(w.role, existing.role),
+          division: w.division || existing.division,
+          workerCategory: w.workerCategory || existing.workerCategory || 'ho',
           isActive: w.isActive ?? existing.isActive ?? true,
           phoneNumber: w.phoneNumber || existing.phoneNumber,
           bankName: w.bankName || existing.bankName,
@@ -5418,6 +5428,9 @@ export const mergeWorkerListsSafely = (
           ...w,
           ...existing,
           id: idStr,
+          role: pickBestRole(existing.role, w.role),
+          division: existing.division || w.division,
+          workerCategory: existing.workerCategory || w.workerCategory || 'ho',
           phoneNumber: existing.phoneNumber || w.phoneNumber,
           bankName: existing.bankName || w.bankName,
           bankAccount: existing.bankAccount || w.bankAccount,

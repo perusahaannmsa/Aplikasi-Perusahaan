@@ -43,14 +43,27 @@ interface PublicEmployeeLoanInputProps {
 }
 
 export const PublicEmployeeLoanInput: React.FC<PublicEmployeeLoanInputProps> = ({ onBackToHome }) => {
-  // Workers master dari database absensi
-  const workers = useMemo(() => {
-    return getSynchronizedAttendanceWorkers();
+  // Workers master Karyawan Perusahaan HO
+  const [workers, setWorkers] = useState<Worker[]>(() =>
+    getSynchronizedAttendanceWorkers().filter(w => w.workerCategory !== 'lapangan')
+  );
+
+  useEffect(() => {
+    const refreshWorkers = () => {
+      setWorkers(getSynchronizedAttendanceWorkers().filter(w => w.workerCategory !== 'lapangan'));
+    };
+    window.addEventListener('nmsa-workers-updated', refreshWorkers);
+    window.addEventListener('storage', refreshWorkers);
+    return () => {
+      window.removeEventListener('nmsa-workers-updated', refreshWorkers);
+      window.removeEventListener('storage', refreshWorkers);
+    };
   }, []);
 
   // Form states
   const todayStr = new Date().toISOString().split('T')[0];
   const [namaKaryawan, setNamaKaryawan] = useState('');
+  const [peminjamJabatan, setPeminjamJabatan] = useState('');
   const [divisi, setDivisi] = useState('');
   const [tanggalPermohonan, setTanggalPermohonan] = useState(todayStr);
   const [tanggalPengambilan, setTanggalPengambilan] = useState(todayStr);
@@ -112,12 +125,14 @@ export const PublicEmployeeLoanInput: React.FC<PublicEmployeeLoanInputProps> = (
     setRawJumlahInput(num.toLocaleString('id-ID'));
   };
 
-  // Pilih dari daftar karyawan yang sudah ada
+  // Pilih dari daftar karyawan HO yang sudah ada (otomatis mengisi jabatan & divisi)
   const handleSelectWorker = (workerName: string) => {
     setNamaKaryawan(workerName);
-    const found = workers.find(w => w.name.toLowerCase() === workerName.toLowerCase());
-    if (found && found.role) {
-      setDivisi(found.role);
+    const found = workers.find(w => w.name.toLowerCase().trim() === workerName.toLowerCase().trim());
+    if (found) {
+      const cleanRole = (found.role && found.role !== 'Karyawan' && found.role !== 'Karyawan Lapangan') ? found.role : 'Staff HO';
+      setPeminjamJabatan(cleanRole);
+      setDivisi(found.division || cleanRole);
     }
   };
 
@@ -132,7 +147,7 @@ export const PublicEmployeeLoanInput: React.FC<PublicEmployeeLoanInputProps> = (
       tanggalPermohonan: tanggalPermohonan || todayStr,
       namaKaryawan: namaKaryawan.trim() || 'Nama Karyawan',
       category: 'karyawan',
-      divisi: divisi.trim() || 'Karyawan',
+      divisi: divisi.trim() || 'Staff HO',
       alasanPeminjaman: alasanPeminjaman.trim() || 'Pencairan Kasbon / Pinjaman Dana',
       jumlahPinjaman: typeof jumlahPinjaman === 'number' ? jumlahPinjaman : 0,
       tenorBulan: tenorBulan || 1,
@@ -144,7 +159,7 @@ export const PublicEmployeeLoanInput: React.FC<PublicEmployeeLoanInputProps> = (
       payments: [],
       disbursements: [],
       peminjamNama: namaKaryawan.trim() || 'Peminjam',
-      peminjamJabatan: divisi.trim() || 'Karyawan',
+      peminjamJabatan: peminjamJabatan.trim() || divisi.trim() || 'Staff HO',
       atasanNama,
       atasanJabatan,
       financeNama,
@@ -157,6 +172,7 @@ export const PublicEmployeeLoanInput: React.FC<PublicEmployeeLoanInputProps> = (
   }, [
     submittedLoan,
     namaKaryawan,
+    peminjamJabatan,
     divisi,
     tanggalPermohonan,
     tanggalPengambilan,
@@ -386,6 +402,7 @@ export const PublicEmployeeLoanInput: React.FC<PublicEmployeeLoanInputProps> = (
                   onClick={() => {
                     setSubmittedLoan(null);
                     setNamaKaryawan('');
+                    setPeminjamJabatan('');
                     setDivisi('');
                     setJumlahPinjaman('');
                     setRawJumlahInput('');
@@ -481,23 +498,29 @@ export const PublicEmployeeLoanInput: React.FC<PublicEmployeeLoanInputProps> = (
 
                     <datalist id="karyawan-datalist">
                       {workers.map((w, idx) => (
-                        <option key={idx} value={w.name}>{w.role || 'Karyawan'}</option>
+                        <option key={idx} value={w.name}>{w.role && w.role !== 'Karyawan Lapangan' ? `${w.name} (${w.role})` : w.name}</option>
                       ))}
                     </datalist>
                   </div>
 
-                  {/* Divisi / Jabatan */}
+                  {/* Jabatan & Divisi */}
                   <div className="space-y-1.5">
                     <label className="text-xs font-bold text-stone-700">
-                      Divisi / Jabatan Pekerjaan
+                      Jabatan / Divisi Pekerjaan
                     </label>
                     <input
                       type="text"
                       value={divisi}
-                      onChange={(e) => setDivisi(e.target.value)}
-                      placeholder="Contoh: Operasional Lapangan, Keuangan, Staf, dll."
+                      onChange={(e) => {
+                        setDivisi(e.target.value);
+                        if (!peminjamJabatan) setPeminjamJabatan(e.target.value);
+                      }}
+                      placeholder="Otomatis terisi saat memilih nama karyawan HO"
                       className="w-full px-3 py-2 text-xs border border-stone-250 rounded-xl focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 outline-hidden font-medium"
                     />
+                    {peminjamJabatan && peminjamJabatan !== divisi && (
+                      <p className="text-[10px] text-amber-700 font-semibold">Jabatan tercatat: {peminjamJabatan}</p>
+                    )}
                   </div>
                 </div>
               </div>

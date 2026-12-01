@@ -449,6 +449,23 @@ export const SubmissionForm: React.FC<SubmissionFormProps> = ({
     }
   }, [custodiansConfigProp]);
 
+  useEffect(() => {
+    const syncCustodians = (e?: Event) => {
+      const detail = (e as CustomEvent)?.detail as PettyCashCustodiansConfig | undefined;
+      if (detail && Array.isArray(detail.lapangan)) {
+        setCustodiansConfig(detail);
+      } else {
+        setCustodiansConfig(loadPettyCashCustodians());
+      }
+    };
+    window.addEventListener('nmsa-petty-cash-custodians-updated', syncCustodians);
+    window.addEventListener('storage', syncCustodians);
+    return () => {
+      window.removeEventListener('nmsa-petty-cash-custodians-updated', syncCustodians);
+      window.removeEventListener('storage', syncCustodians);
+    };
+  }, []);
+
   // Dynamically resolve petty cash classification and valid custodians strictly based on jenisPengajuan
   const categoryInfo = useMemo(() => {
     return getCustodiansForJenis(jenisPengajuan, custodiansConfig);
