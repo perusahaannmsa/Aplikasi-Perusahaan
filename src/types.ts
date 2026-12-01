@@ -737,4 +737,46 @@ export interface MonthlyRecurringTransaction {
   updatedAt?: string;
 }
 
+/* ============================================================================
+ * SURAT PERMOHONAN CUTI KARYAWAN (FORMAT CUTI NMSA)
+ * ============================================================================ */
+export interface EmployeeLeaveLetter {
+  id: string;
+  nomorSurat: string; // e.g. "001/SP-CUTI/HRD/XII/2026" or "....... /SP-CUTI/HRD/......./2026"
+  isBlankTemplate?: boolean;
+  tanggalSurat: string; // YYYY-MM-DD (used for Jakarta, ...)
+  kotaSurat?: string; // Default: "Jakarta"
+  kepadaYth?: string; // Default: "Direktur Utama"
+  namaPerusahaan?: string; // Default: "PT. Nusantara Mineral Sukses Abadi"
 
+  // Data Pemohon
+  namaKaryawan: string;
+  divisi: string;
+  tanggalMulai: string; // YYYY-MM-DD
+  tanggalSelesai: string; // YYYY-MM-DD
+  periodeCutiCustom?: string; // Optional override or blank template text
+  alasanCuti: string;
+  sisaCuti: string; // e.g. "12" or "......."
+
+  // Pelimpahan Tugas
+  namaRekanPengganti: string;
+  divisiPengganti: string;
+
+  // Penandatangan (Default 4 kolom sesuai PDF NMSA)
+  labelPemohon?: string; // "Pemohon"
+  tampilkanNamaPemohonDiTtd?: boolean;
+  mengetahui1Label?: string; // "Mengetahui"
+  mengetahui1Nama?: string; // "Sri Ekowati"
+  mengetahui1Jabatan?: string; // "Manager Keuangan"
+  mengetahui2Label?: string; // "Mengetahui"
+  mengetahui2Nama?: string; // "Harijon"
+  mengetahui2Jabatan?: string; // "Dir. Keuangan"
+  menyetujuiLabel?: string; // "Menyetujui"
+  menyetujuiNama?: string; // "H. Andi Nursyam Halid"
+  menyetujuiJabatan?: string; // "Direktur Utama"
+
+  showKopSurat?: boolean;
+  status?: 'Draft' | 'Diajukan' | 'Disetujui' | 'Selesai';
+  createdAt: string;
+  updatedAt?: string;
+}

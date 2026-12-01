@@ -37,7 +37,7 @@ import {
   browserLocalPersistence,
   inMemoryPersistence
 } from 'firebase/auth';
-import { Submission, SubmissionItem, ActivityLog, NpwpRecord, CompanyProfile, InternalMemo, Worker, MonthlyRecurringTransaction, EmployeeLoan } from './types';
+import { Submission, SubmissionItem, ActivityLog, NpwpRecord, CompanyProfile, InternalMemo, Worker, MonthlyRecurringTransaction, EmployeeLoan, EmployeeLeaveLetter } from './types';
 import { INITIAL_WORKERS } from './constantsAbsen';
 import { isPettyCashSubmission, getPettyCashCustodian, isInvoiceSubmission } from './utils';
 import { hydrateCompanySignersFromServerSettings } from './utils/companySigners';
@@ -6670,6 +6670,232 @@ export const subscribeToMonthlyTransactionsFromFirestore = (
     );
   } catch (err) {
     markFirestoreInternalAssertion(err);
+    return () => {};
+  }
+};
+
+// --- Employee Leave Letters (Surat Permohonan Cuti) Cloud Sync ---
+const STORAGE_KEY_LEAVE_LETTERS_SYNC = 'nmsa_leave_letters_v1';
+const DELETED_LEAVE_LETTER_IDS_KEY = 'nmsa_deleted_leave_letter_ids';
+const LEAVE_LETTERS_MASTER_DOC_ID = 'leave_letters_master';
+
+export const getDeletedLeaveLetterIds = (): string[] => {
+  try {
+    const raw = localStorage.getItem(DELETED_LEAVE_LETTER_IDS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.map(String).filter(Boolean);
+    }
+  } catch (_) {}
+  return [];
+};
+
+export const saveDeletedLeaveLetterIds = (ids: string[]): string[] => {
+  const unique = Array.from(new Set((ids || []).map(String).filter(Boolean))).slice(-300);
+  try {
+    localStorage.setItem(DELETED_LEAVE_LETTER_IDS_KEY, JSON.stringify(unique));
+  } catch (_) {}
+  return unique;
+};
+
+export const addDeletedLeaveLetterId = (letterId: string): string[] => {
+  const current = getDeletedLeaveLetterIds();
+  if (letterId && !current.includes(letterId)) current.push(letterId);
+  return saveDeletedLeaveLetterIds(current);
+};
+
+export const mergeLeaveLettersSafely = (
+  lists: EmployeeLeaveLetter[][],
+  deletedIds: string[] = []
+): EmployeeLeaveLetter[] => {
+  const delSet = new Set(deletedIds.map(String));
+  const map = new Map<string, EmployeeLeaveLetter>();
+  lists.forEach((arr) => {
+    (arr || []).forEach((item) => {
+      if (!item || !item.id || delSet.has(String(item.id))) return;
+      const existing = map.get(item.id);
+      if (!existing) {
+        map.set(item.id, item);
+      } else {
+        const existingTs = new Date(existing.updatedAt || existing.createdAt || existing.tanggalSurat || 0).getTime();
+        const incomingTs = new Date(item.updatedAt || item.createdAt || item.tanggalSurat || 0).getTime();
+        map.set(item.id, incomingTs >= existingTs ? { ...existing, ...item } : { ...item, ...existing });
+      }
+    });
+  });
+  return Array.from(map.values()).sort(
+    (a, b) =>
+      new Date(b.updatedAt || b.createdAt || b.tanggalSurat || 0).getTime() -
+      new Date(a.updatedAt || a.createdAt || a.tanggalSurat || 0).getTime()
+  );
+};
+
+export const loadLeaveLettersFromFirestore = async (): Promise<EmployeeLeaveLetter[] | null> => {
+  let localList: EmployeeLeaveLetter[] = [];
+  let deletedIds = getDeletedLeaveLetterIds();
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_LEAVE_LETTERS_SYNC);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) localList = parsed;
+    }
+  } catch (_) {}
+
+  const sources: EmployeeLeaveLetter[][] = [];
+
+  if (
+    isFirebaseConfigured() &&
+    firestoreDb &&
+    hasAuthenticatedFirebaseUser() &&
+    !isFirestoreQuotaExceeded() &&
+    !isFirestorePermissionDenied() &&
+    !isFirestoreInternalDegraded()
+  ) {
+    try {
+      const masterSnap = await withTimeout(
+        getDoc(doc(firestoreDb, 'attendance', LEAVE_LETTERS_MASTER_DOC_ID)),
+        10000,
+        'Memuat surat cuti'
+      );
+      recordFirestoreReads(1);
+      if (masterSnap.exists()) {
+        const data = masterSnap.data() || {};
+        if (Array.isArray(data.deletedLeaveLetterIds)) {
+          deletedIds = saveDeletedLeaveLetterIds([...deletedIds, ...data.deletedLeaveLetterIds]);
+        }
+        if (Array.isArray(data.leaveLetters) && data.leaveLetters.length > 0) {
+          sources.push(data.leaveLetters);
+        }
+      }
+    } catch (err: any) {
+      markFirestoreQuotaExceeded(err);
+      markFirestorePermissionDenied(err);
+      markFirestoreInternalAssertion(err);
+    }
+  }
+
+  try {
+    const res = await apiFetch('/api/unified-storage?scope=leave_letters');
+    if (res.ok) {
+      const srv = await res.json();
+      if (Array.isArray(srv?.deletedLeaveLetterIds)) {
+        deletedIds = saveDeletedLeaveLetterIds([...deletedIds, ...srv.deletedLeaveLetterIds]);
+      }
+      if (Array.isArray(srv?.leaveLetters) && srv.leaveLetters.length > 0) {
+        sources.push(srv.leaveLetters);
+      }
+    }
+  } catch (_) {}
+
+  if (sources.length === 0 && localList.length === 0) return [];
+  const merged = mergeLeaveLettersSafely([...sources, localList], deletedIds);
+  try {
+    localStorage.setItem(STORAGE_KEY_LEAVE_LETTERS_SYNC, JSON.stringify(merged));
+  } catch (_) {}
+  return merged;
+};
+
+export const saveLeaveLettersToFirestore = async (
+  letters: EmployeeLeaveLetter[],
+  deletedIdsOverride?: string[]
+): Promise<boolean> => {
+  const deletedIds = deletedIdsOverride ?? getDeletedLeaveLetterIds();
+  const cleanList = cleanUndefined(
+    (letters || []).filter((l) => l && l.id && !deletedIds.includes(String(l.id)))
+  );
+  try {
+    localStorage.setItem(STORAGE_KEY_LEAVE_LETTERS_SYNC, JSON.stringify(cleanList));
+  } catch (_) {}
+
+  apiFetch('/api/unified-storage', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      leaveLetters: cleanList,
+      deletedLeaveLetterIds: deletedIds.slice(-300),
+    }),
+  }).catch(() => {});
+
+  if (
+    !isFirebaseConfigured() ||
+    !firestoreDb ||
+    !hasAuthenticatedFirebaseUser() ||
+    isFirestoreQuotaExceeded() ||
+    isFirestorePermissionDenied() ||
+    isFirestoreInternalDegraded()
+  ) {
+    return false;
+  }
+
+  try {
+    await withTimeout(
+      setDoc(
+        doc(firestoreDb, 'attendance', LEAVE_LETTERS_MASTER_DOC_ID),
+        {
+          leaveLetters: cleanList.slice(0, 250),
+          deletedLeaveLetterIds: deletedIds.slice(-250),
+          totalLetters: cleanList.length,
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      ),
+      10000,
+      'Menyimpan surat cuti'
+    );
+    recordFirestoreWrites(1);
+    return true;
+  } catch (err: any) {
+    markFirestoreQuotaExceeded(err);
+    markFirestorePermissionDenied(err);
+    markFirestoreInternalAssertion(err);
+    return false;
+  }
+};
+
+export const deleteLeaveLetterFromFirestore = async (
+  letterId: string,
+  remainingLetters: EmployeeLeaveLetter[]
+): Promise<boolean> => {
+  const updatedDelIds = addDeletedLeaveLetterId(letterId);
+  const filtered = (remainingLetters || []).filter((l) => l.id !== letterId);
+  return saveLeaveLettersToFirestore(filtered, updatedDelIds);
+};
+
+export const subscribeToLeaveLettersFromFirestore = (
+  onUpdate: (letters: EmployeeLeaveLetter[], deletedIds: string[]) => void
+): (() => void) => {
+  if (
+    !isFirebaseConfigured() ||
+    !firestoreDb ||
+    !hasAuthenticatedFirebaseUser() ||
+    isFirestoreQuotaExceeded() ||
+    isFirestorePermissionDenied() ||
+    isFirestoreInternalDegraded()
+  ) {
+    return () => {};
+  }
+  try {
+    const docRef = doc(firestoreDb, 'attendance', LEAVE_LETTERS_MASTER_DOC_ID);
+    return onSnapshot(
+      docRef,
+      (snap) => {
+        recordFirestoreReads(1);
+        if (snap.exists()) {
+          const data = snap.data() || {};
+          const letters: EmployeeLeaveLetter[] = Array.isArray(data.leaveLetters) ? data.leaveLetters : [];
+          const delIds: string[] = Array.isArray(data.deletedLeaveLetterIds)
+            ? data.deletedLeaveLetterIds.map(String)
+            : [];
+          onUpdate(letters, delIds);
+        }
+      },
+      (err: any) => {
+        markFirestoreQuotaExceeded(err);
+        markFirestorePermissionDenied(err);
+        markFirestoreInternalAssertion(err);
+      }
+    );
+  } catch (_) {
     return () => {};
   }
 };

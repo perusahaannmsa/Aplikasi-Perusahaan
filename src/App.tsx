@@ -41,6 +41,7 @@ import { Pph23BupotRecap } from './components/Pph23BupotRecap';
 import { ProjectBudgetRab } from './components/ProjectBudgetRab';
 import { CompanySwitcherModal } from './components/CompanySwitcherModal';
 import { InternalMemoManager } from './components/InternalMemoManager';
+import { LeaveLetterManager } from './components/LeaveLetterManager';
 import { EmployeeLoanManager } from './components/EmployeeLoanManager';
 import { MonthlyTransactionsManager } from './components/MonthlyTransactionsManager';
 import { MenuAlatView, AppViewMode } from './components/MenuAlatView';
@@ -1398,7 +1399,7 @@ export default function App() {
         .catch(err => console.warn('Auto-read SPPD from Firestore failed:', err));
     } else if (view === 'list') {
       // Realtime Firestore listener + reconciliation keep 'submissions' automatically synchronized across all devices
-    } else if (view === 'absen' || view === 'pinjaman') {
+    } else if (view === 'absen' || view === 'pinjaman' || view === 'cuti') {
       Promise.all([
         loadAttendanceFromFirestore().catch(() => null),
         loadWorkersFromFirestore().catch(() => [])
@@ -5115,6 +5116,15 @@ export default function App() {
             onBackToList={() => setView('list')}
             userProfile={userProfile}
             onCreateVoucher={handleCreateVoucherFromMemo}
+          />
+        )}
+
+        {/* VIEW 12B: Format Cuti Karyawan (Surat Permohonan Cuti) */}
+        {view === 'cuti' && (
+          <LeaveLetterManager
+            onBackToList={() => setView(previousView === 'menu_alat' ? 'menu_alat' : 'list')}
+            workers={getSynchronizedAttendanceWorkers()}
+            userProfile={userProfile}
           />
         )}
 

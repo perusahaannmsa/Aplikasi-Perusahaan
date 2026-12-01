@@ -2575,6 +2575,10 @@ app.get("/api/unified-storage", (req, res) => {
         scopedPayload.employeeLoans = state.employeeLoans || [];
         scopedPayload.deletedLoanIds = state.deletedLoanIds || [];
       }
+      if (requestedScopes.has("leave_letters")) {
+        scopedPayload.leaveLetters = state.leaveLetters || [];
+        scopedPayload.deletedLeaveLetterIds = state.deletedLeaveLetterIds || [];
+      }
       if (requestedScopes.has("submissions")) {
         scopedPayload.submissions = state.submissions || [];
         scopedPayload.deletedSubmissionIds = state.deletedSubmissionIds || [];
@@ -2598,6 +2602,8 @@ app.get("/api/unified-storage", (req, res) => {
           deletedMemoIds: state.deletedMemoIds || [],
           employeeLoans: state.employeeLoans || [],
           deletedLoanIds: state.deletedLoanIds || [],
+          leaveLetters: state.leaveLetters || [],
+          deletedLeaveLetterIds: state.deletedLeaveLetterIds || [],
           workers: state.workers || [],
           deletedWorkerIds: state.deletedWorkerIds || [],
           monthlyTransactions: state.monthlyTransactions || [],
@@ -2687,6 +2693,13 @@ app.post("/api/unified-storage", (req, res) => {
       };
     }
     if (incoming.employeeLoans !== undefined) state.employeeLoans = incoming.employeeLoans;
+    if (incoming.deletedLeaveLetterIds !== undefined && Array.isArray(incoming.deletedLeaveLetterIds)) {
+      state.deletedLeaveLetterIds = Array.from(new Set([...(state.deletedLeaveLetterIds || []), ...incoming.deletedLeaveLetterIds.map(String)]));
+    }
+    if (incoming.leaveLetters !== undefined && Array.isArray(incoming.leaveLetters)) {
+      const delLeave = new Set((state.deletedLeaveLetterIds || []).map(String));
+      state.leaveLetters = incoming.leaveLetters.filter((l: any) => l && l.id && !delLeave.has(String(l.id)));
+    }
     if (typeof incoming.masterDriveEmail === 'string' && incoming.masterDriveEmail.includes('@') && incoming.masterDriveEmail.includes('.')) {
       state.masterDriveEmail = incoming.masterDriveEmail.trim().toLowerCase();
     } else if (!state.masterDriveEmail) {

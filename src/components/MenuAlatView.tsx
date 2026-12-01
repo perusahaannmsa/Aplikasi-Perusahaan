@@ -5,6 +5,7 @@ import {
   ArrowRight,
   BookOpen,
   Briefcase,
+  CalendarCheck,
   CalendarClock,
   Cloud,
   Database,
@@ -35,6 +36,7 @@ export type AppViewMode =
   | 'pph23'
   | 'rab'
   | 'memo'
+  | 'cuti'
   | 'pinjaman'
   | 'bulanan'
   | 'menu_alat'
@@ -168,6 +170,16 @@ export const MenuAlatView: React.FC<MenuAlatViewProps> = ({
         icon: <FileText size={18} />,
         accentBg: 'bg-amber-100 text-amber-800',
         onClick: () => onNavigateView('memo'),
+      },
+      {
+        id: 'cuti',
+        group: 'operasional',
+        title: 'Format Cuti Karyawan',
+        description: 'Pembuatan, pengisian data, dan cetak Surat Permohonan Cuti resmi sesuai format PDF.',
+        tag: 'SDM & HRD',
+        icon: <CalendarCheck size={18} />,
+        accentBg: 'bg-amber-100 text-amber-800',
+        onClick: () => onNavigateView('cuti'),
       },
       {
         id: 'pinjaman',
