@@ -1,4 +1,6 @@
 import * as XLSX from "@e965/xlsx";
+import jsPDF from "jspdf";
+import autoTable from "jspdf-autotable";
 import { AttendanceRecord, Worker, WeeklyReport } from "../types";
 
 function formatLocalYYYYMMDD(date: Date): string {
@@ -391,103 +393,360 @@ export function printWeeklyReportPDF(report: WeeklyReport, workers: Worker[], si
   printWindow.document.close();
 }
 
+let cachedNmsaLogoDataUrl: string | null | undefined = undefined;
+
+async function fetchLogoDataUrlSafe(url: string, timeoutMs = 2500): Promise<string | null> {
+  if (cachedNmsaLogoDataUrl !== undefined) return cachedNmsaLogoDataUrl;
+  if (typeof window === "undefined" || typeof document === "undefined") return null;
+
+  return new Promise<string | null>((resolve) => {
+    let settled = false;
+    const finish = (val: string | null) => {
+      if (!settled) {
+        settled = true;
+        cachedNmsaLogoDataUrl = val;
+        resolve(val);
+      }
+    };
+
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    try {
+      const img = new window.Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => {
+        clearTimeout(timer);
+        try {
+          const canvas = document.createElement("canvas");
+          canvas.width = img.naturalWidth || img.width || 120;
+          canvas.height = img.naturalHeight || img.height || 120;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            finish(null);
+            return;
+          }
+          ctx.drawImage(img, 0, 0);
+          finish(canvas.toDataURL("image/png"));
+        } catch {
+          finish(null);
+        }
+      };
+      img.onerror = () => {
+        clearTimeout(timer);
+        finish(null);
+      };
+      img.src = url;
+    } catch {
+      clearTimeout(timer);
+      finish(null);
+    }
+  });
+}
+
 /**
- * Generates an actual PDF Blob matching the exact "Cetak PDF Aktif" view layout
+ * Generates an official vector A4 PDF Blob matching the exact "Cetak PDF Aktif" layout
+ * without html2canvas or DOM cloning (prevents Tailwind v4 oklch hangs and browser freezes).
  */
 export async function generateWeeklyReportPDFBlob(
   report: WeeklyReport,
   workers: Worker[],
   signatures?: { [workerId: string]: string }
 ): Promise<Blob> {
-  const html = generateWeeklyReportHTML(report, workers, signatures, false);
+  const dates = getSafeDates(report.weekStartDate);
+  const activeHoWorkers = (workers || []).filter((w) => w.isActive !== false && w.workerCategory !== "lapangan");
+  const workerMap = new Map(activeHoWorkers.map((w) => [w.id, w]));
 
-  if (typeof document === "undefined") {
-    // Edge case if called server-side
-    const { jsPDF } = await import("jspdf");
-    const doc = new jsPDF("p", "pt", "a4");
-    doc.text("PT. NUSANTARA MINERAL SUKSES ABADI", 40, 40);
-    return doc.output("blob");
-  }
+  const uniqueRecordsMap = new Map<string, any>();
+  (report.records || []).forEach((r) => {
+    if (workerMap.has(r.workerId)) {
+      if (!uniqueRecordsMap.has(r.workerId)) {
+        uniqueRecordsMap.set(r.workerId, { ...r });
+      } else {
+        const existing = uniqueRecordsMap.get(r.workerId);
+        existing.attendance = { ...(existing.attendance || {}), ...(r.attendance || {}) };
+        existing.customStatus = { ...(existing.customStatus || {}), ...(r.customStatus || {}) };
+      }
+    }
+  });
+  const validRecords = Array.from(uniqueRecordsMap.values());
 
-  // Create isolated off-screen sandbox container
-  const container = document.createElement("div");
-  container.id = "pdf-sandbox-" + Date.now();
-  container.style.position = "fixed";
-  container.style.left = "-9999px";
-  container.style.top = "0";
-  container.style.width = "794px"; // Exact A4 standard width at 96 DPI
-  container.style.backgroundColor = "#ffffff";
-  container.style.boxSizing = "border-box";
-  container.style.padding = "24px 30px";
-  container.style.zIndex = "-99999";
-  container.innerHTML = html;
-
-  document.body.appendChild(container);
-
-  try {
-    // Wait for DOM layout and images to paint
-    await new Promise((resolve) => setTimeout(resolve, 300));
-
-    const html2canvasModule = await import("html2canvas");
-    const html2canvas = (html2canvasModule.default || html2canvasModule) as any;
-    const { jsPDF } = await import("jspdf");
-
-    const canvas = await html2canvas(container, {
-      scale: 2,
-      useCORS: true,
-      allowTaint: true,
-      backgroundColor: "#ffffff",
-      windowWidth: 794,
-      logging: false,
-      onclone: (clonedDoc: Document) => {
-        const allElems = clonedDoc.querySelectorAll('*');
-        allElems.forEach((el) => {
-          const htmlEl = el as HTMLElement;
-          if (!htmlEl || !htmlEl.style) return;
-          const styleAttr = htmlEl.getAttribute('style') || '';
-          if (styleAttr.includes('oklch')) {
-            htmlEl.setAttribute('style', styleAttr.replace(/oklch\([^)]+\)/gi, '#000000'));
-          }
-        });
-        const styleSheets = clonedDoc.querySelectorAll('style, link[rel="stylesheet"]');
-        styleSheets.forEach((sheet) => {
-          if (sheet.textContent && sheet.textContent.includes('oklch')) {
-            try {
-              sheet.textContent = sheet.textContent.replace(/oklch\([^)]+\)/gi, '#000000');
-            } catch (e) {}
-          }
-        });
-      },
+  const totalCost = validRecords.reduce((sum, r) => {
+    let presentDays = 0;
+    dates.forEach((d) => {
+      if (
+        r.attendance?.[d] === true &&
+        (!r.customStatus || (r.customStatus[d] !== "Meeting" && r.customStatus[d] !== "Izin" && r.customStatus[d] !== "Sakit"))
+      ) {
+        presentDays++;
+      }
     });
+    return sum + presentDays * (r.dailyAllowance || 25000);
+  }, 0);
 
-    const imgData = canvas.toDataURL("image/jpeg", 0.95);
-    const pdf = new jsPDF({
-      orientation: "portrait",
-      unit: "mm",
-      format: "a4",
-    });
+  const doc = new jsPDF({
+    orientation: "portrait",
+    unit: "mm",
+    format: "a4",
+  });
 
-    const pdfWidth = pdf.internal.pageSize.getWidth(); // 210mm
-    const pdfPageHeight = pdf.internal.pageSize.getHeight(); // 297mm
-    const imgHeight = (canvas.height * pdfWidth) / canvas.width;
+  const pageWidth = doc.internal.pageSize.getWidth(); // 210mm
+  const pageHeight = doc.internal.pageSize.getHeight(); // 297mm
+  const margin = 10;
+  const contentWidth = pageWidth - margin * 2; // 190mm
+  let y = 12;
 
-    pdf.addImage(imgData, "JPEG", 0, 0, pdfWidth, Math.min(imgHeight, pdfPageHeight));
+  // 1. Header with optional logo
+  const logoDataUrl = await fetchLogoDataUrlSafe(
+    "https://i.ibb.co.com/TqgprgPT/Logo-Nusantara-Mineral-Abadi.webp"
+  ).catch(() => null);
 
-    return pdf.output("blob");
-  } catch (err) {
-    console.warn("Falling back to direct jsPDF generator:", err);
-    const { jsPDF } = await import("jspdf");
-    const doc = new jsPDF("p", "pt", "a4");
-    doc.setFontSize(14);
-    doc.text("PT. NUSANTARA MINERAL SUKSES ABADI", 40, 40);
-    doc.setFontSize(10);
-    doc.text(`Laporan Absensi & Uang Makan Mingguan - Periode: ${report.weekStartDate} s/d ${report.weekEndDate}`, 40, 60);
-    return doc.output("blob");
-  } finally {
-    if (document.body.contains(container)) {
-      document.body.removeChild(container);
+  let headerTextX = margin;
+  if (logoDataUrl) {
+    try {
+      doc.addImage(logoDataUrl, "PNG", margin, y - 2, 13, 13);
+      headerTextX = margin + 17;
+    } catch {
+      headerTextX = margin;
     }
   }
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(12);
+  doc.setTextColor(30, 58, 138); // #1e3a8a
+  doc.text("PT. NUSANTARA MINERAL SUKSES ABADI", headerTextX, y + 3);
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(9.5);
+  doc.setTextColor(15, 23, 42); // #0f172a
+  doc.text("LAPORAN ABSENSI & UANG MAKAN MINGGUAN KARYAWAN", headerTextX, y + 8);
+
+  y += 14;
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.6);
+  doc.line(margin, y, pageWidth - margin, y);
+  y += 4;
+
+  // 2. Meta info box
+  doc.setFillColor(248, 250, 252); // #f8fafc
+  doc.setDrawColor(226, 232, 240); // #e2e8f0
+  doc.setLineWidth(0.3);
+  doc.roundedRect(margin, y, contentWidth, 18, 2, 2, "FD");
+
+  doc.setFontSize(8);
+  const leftLabelX = margin + 4;
+  const leftValX = margin + 38;
+  const rightLabelX = margin + 104;
+  const rightValX = margin + 134;
+
+  doc.setFont("helvetica", "bold");
+  doc.setTextColor(71, 85, 105);
+  doc.text("Periode Mingguan", leftLabelX, y + 5);
+  doc.text("Jumlah Karyawan Aktif", leftLabelX, y + 10);
+  doc.text("Hari Operasional", leftLabelX, y + 15);
+  doc.text("Total Uang Makan", rightLabelX, y + 5);
+  doc.text("Tanggal Cetak", rightLabelX, y + 10);
+
+  doc.setTextColor(15, 23, 42);
+  doc.setFont("helvetica", "bold");
+  doc.text(`:  ${report.weekStartDate} s/d ${report.weekEndDate}`, leftValX, y + 5);
+  doc.setFont("helvetica", "normal");
+  doc.text(`:  ${validRecords.length} Orang`, leftValX, y + 10);
+  doc.text(":  Senin - Jumat", leftValX, y + 15);
+
+  doc.setFont("helvetica", "bold");
+  doc.setTextColor(30, 58, 138);
+  doc.text(`:  Rp ${totalCost.toLocaleString("id-ID")}`, rightValX, y + 5);
+  doc.setFont("helvetica", "normal");
+  doc.setTextColor(15, 23, 42);
+  doc.text(
+    `:  ${new Date().toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" })}`,
+    rightValX,
+    y + 10
+  );
+
+  y += 22;
+
+  // 3. Attendance & Uang Makan Table
+  const rowSignatures: Array<string | undefined> = [];
+  const tableBody = validRecords.map((record: any, index: number) => {
+    const worker = workerMap.get(record.workerId);
+    const dailyAllowance = record.dailyAllowance || 25000;
+    let totalAttendance = 0;
+
+    const dayValues = dates.map((date) => {
+      const customVal = record.customStatus?.[date];
+      if (customVal) {
+        if (customVal === "Sakit" || customVal === "Izin" || customVal === "Meeting") {
+          return customVal;
+        }
+      }
+      const status = record.attendance?.[date] as any;
+      if (status === true) {
+        totalAttendance++;
+        return "Hadir";
+      }
+      if (status === "Sakit") return "Sakit";
+      if (status === "Izin") return "Izin";
+      return "-";
+    });
+
+    const totalAllowance = totalAttendance * dailyAllowance;
+    const sigUrl = signatures?.[record.workerId];
+    rowSignatures.push(sigUrl);
+
+    return [
+      String(index + 1),
+      `${worker?.name || "Karyawan Tidak Dikenal"}\n${worker?.role || "-"}`,
+      ...dayValues,
+      `${totalAttendance} H`,
+      dailyAllowance.toLocaleString("id-ID"),
+      totalAllowance.toLocaleString("id-ID"),
+      sigUrl ? "" : `${index + 1}. .............`,
+    ];
+  });
+
+  autoTable(doc, {
+    startY: y,
+    margin: { left: margin, right: margin },
+    head: [[
+      "No",
+      "Nama Karyawan / Jabatan",
+      "Senin",
+      "Selasa",
+      "Rabu",
+      "Kamis",
+      "Jumat",
+      "Hadir",
+      "Tarif (Rp)",
+      "Total (Rp)",
+      "Paraf Karyawan",
+    ]],
+    body: tableBody,
+    theme: "grid",
+    headStyles: {
+      fillColor: [241, 245, 249],
+      textColor: [51, 65, 85],
+      fontSize: 7,
+      fontStyle: "bold",
+      halign: "center",
+      valign: "middle",
+      lineColor: [203, 213, 225],
+      lineWidth: 0.25,
+    },
+    styles: {
+      fontSize: 7,
+      cellPadding: 1.6,
+      textColor: [30, 41, 59],
+      lineColor: [203, 213, 225],
+      lineWidth: 0.2,
+      valign: "middle",
+      minCellHeight: 8.5,
+    },
+    columnStyles: {
+      0: { cellWidth: 8, halign: "center" },
+      1: { cellWidth: 44, halign: "left" },
+      2: { cellWidth: 13, halign: "center", fontStyle: "bold" },
+      3: { cellWidth: 13, halign: "center", fontStyle: "bold" },
+      4: { cellWidth: 13, halign: "center", fontStyle: "bold" },
+      5: { cellWidth: 13, halign: "center", fontStyle: "bold" },
+      6: { cellWidth: 13, halign: "center", fontStyle: "bold" },
+      7: { cellWidth: 12, halign: "center", fontStyle: "bold", fillColor: [248, 250, 252] },
+      8: { cellWidth: 18, halign: "right" },
+      9: { cellWidth: 21, halign: "right", fontStyle: "bold", fillColor: [248, 250, 252] },
+      10: { cellWidth: 22, halign: "center" },
+    },
+    didParseCell: (data) => {
+      if (data.section === "body" && data.column.index >= 2 && data.column.index <= 6) {
+        const val = String(data.cell.raw || "");
+        if (val === "Hadir") {
+          data.cell.styles.textColor = [22, 163, 74];
+        } else if (val === "Sakit") {
+          data.cell.styles.textColor = [234, 88, 12];
+          data.cell.styles.fillColor = [253, 248, 246];
+        } else if (val === "Izin") {
+          data.cell.styles.textColor = [2, 132, 199];
+          data.cell.styles.fillColor = [240, 249, 255];
+        } else if (val === "Meeting") {
+          data.cell.styles.textColor = [15, 23, 42];
+          data.cell.styles.fillColor = [248, 250, 252];
+        } else {
+          data.cell.styles.textColor = [148, 163, 184];
+          data.cell.styles.fontStyle = "normal";
+        }
+      }
+      if (data.section === "body" && data.column.index === 10) {
+        const isEven = data.row.index % 2 === 0;
+        data.cell.styles.halign = isEven ? "left" : "right";
+        data.cell.styles.fontSize = 6.5;
+        data.cell.styles.textColor = [71, 85, 105];
+      }
+    },
+    didDrawCell: (data) => {
+      if (data.section === "body" && data.column.index === 10) {
+        const sigDataUrl = rowSignatures[data.row.index];
+        if (sigDataUrl && typeof sigDataUrl === "string" && sigDataUrl.startsWith("data:image/")) {
+          try {
+            const imgFormat = sigDataUrl.includes("image/jpeg") || sigDataUrl.includes("image/jpg") ? "JPEG" : "PNG";
+            const isEven = data.row.index % 2 === 0;
+            const maxW = 14;
+            const maxH = 6.5;
+            const imgX = isEven ? data.cell.x + 1.5 : data.cell.x + data.cell.width - maxW - 1.5;
+            const imgY = data.cell.y + (data.cell.height - maxH) / 2;
+            doc.addImage(sigDataUrl, imgFormat, imgX, imgY, maxW, maxH);
+          } catch {
+            // Skip malformed signature image cleanly
+          }
+        }
+      }
+    },
+  });
+
+  // 4. Footer Signatures
+  const lastAutoTableY = (doc as any).lastAutoTable?.finalY || y + 30;
+  let sigY = lastAutoTableY + 10;
+  if (sigY + 34 > pageHeight - 10) {
+    doc.addPage();
+    sigY = 20;
+  }
+
+  const leftCenterX = margin + 38;
+  const rightCenterX = pageWidth - margin - 38;
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(8.5);
+  doc.setTextColor(51, 65, 85);
+  doc.text("Diterima & Diperiksa Oleh,", leftCenterX, sigY, { align: "center" });
+  doc.text("Diserahkan & Dilaporkan Oleh,", rightCenterX, sigY, { align: "center" });
+
+  const tryDrawFooterSignature = (dataUrl: string | undefined, centerX: number, topY: number) => {
+    if (!dataUrl || typeof dataUrl !== "string" || !dataUrl.startsWith("data:image/")) return;
+    try {
+      const imgFormat = dataUrl.includes("image/jpeg") || dataUrl.includes("image/jpg") ? "JPEG" : "PNG";
+      doc.addImage(dataUrl, imgFormat, centerX - 18, topY + 2, 36, 13);
+    } catch {}
+  };
+
+  tryDrawFooterSignature(signatures?.["finance_receiver"], leftCenterX, sigY);
+  tryDrawFooterSignature(signatures?.["finance_reporter"], rightCenterX, sigY);
+
+  const nameY = sigY + 19;
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(9);
+  doc.setTextColor(15, 23, 42);
+  doc.text("Andi Dhiya Salsabila", leftCenterX, nameY, { align: "center" });
+  doc.text("Nur Wahyudi", rightCenterX, nameY, { align: "center" });
+
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.35);
+  doc.line(leftCenterX - 24, nameY + 1.5, leftCenterX + 24, nameY + 1.5);
+  doc.line(rightCenterX - 24, nameY + 1.5, rightCenterX + 24, nameY + 1.5);
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(8);
+  doc.setTextColor(100, 116, 139);
+  doc.text("Keuangan", leftCenterX, nameY + 5.5, { align: "center" });
+  doc.text("Staff Keuangan", rightCenterX, nameY + 5.5, { align: "center" });
+
+  return doc.output("blob");
 }
 
 export function generateAttendanceExcelBlob(

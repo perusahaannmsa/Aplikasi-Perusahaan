@@ -1076,8 +1076,17 @@ export function AbsensiHarianNmsa({
     weekStart: string;
     weekEnd: string;
     pdfUrl?: string;
+    isError?: boolean;
     message: string;
   } | null>(null);
+  const [pendingFridayDriveConfirm, setPendingFridayDriveConfirm] = useState<{
+    weekStart: string;
+    weekEnd: string;
+    isFriday: boolean;
+    dayNameId: string;
+    activeCount: number;
+  } | null>(null);
+  const [isSendingFridayDrive, setIsSendingFridayDrive] = useState<boolean>(false);
 
   // Auto-close dropdown when clicking outside
   useEffect(() => {
@@ -3627,137 +3636,169 @@ export function AbsensiHarianNmsa({
     (log) => log.weekStartDate === weekStart
   );
 
-  const handleSubmitFridayReport = async () => {
-    // Generate filtered records for this week with deep clone (hanya Karyawan HO aktif)
+  const handleSubmitFridayReport = () => {
     const activeHoWorkers = hoWorkers.filter((w) => w.isActive !== false);
-    const activeWorkerIds = new Set(activeHoWorkers.map((w) => w.id));
-    const thisWeeksRecords = attendanceRecords
-      .filter((r) => activeWorkerIds.has(r.workerId))
-      .map(r => {
-        const attCopy: Record<string, boolean> = {};
-        const custCopy: Record<string, string> = {};
-        const reasCopy: Record<string, string> = {};
-        weekDates.forEach(d => {
-          if (r.attendance && r.attendance[d] !== undefined) {
-            attCopy[d] = r.attendance[d];
-          }
-          if (r.customStatus && r.customStatus[d]) {
-            custCopy[d] = r.customStatus[d];
-          }
-          if (r.reasons && r.reasons[d]) {
-            reasCopy[d] = r.reasons[d];
-          }
-        });
-        return {
-          workerId: r.workerId,
-          dailyAllowance: r.dailyAllowance || globalAllowance || 25000,
-          attendance: { ...(r.attendance || {}), ...attCopy },
-          customStatus: { ...(r.customStatus || {}), ...custCopy },
-          reasons: { ...(r.reasons || {}) }
-        };
+    if (activeHoWorkers.length === 0) {
+      setCopyStatusMessage({
+        type: "error",
+        text: "Tidak ada data karyawan HO aktif untuk periode ini.",
       });
-
-    if (thisWeeksRecords.length === 0) {
-      alert("Tidak ada data karyawan aktif untuk periode ini.");
+      setTimeout(() => setCopyStatusMessage(null), 6000);
       return;
     }
 
-    const todayDayName = new Date().toLocaleDateString("en-US", { weekday: "long" });
-    const isFriday = todayDayName === "Friday";
-
-    const confirmMsg = isFriday
-      ? `Apakah Anda yakin ingin mengirimkan Laporan Mingguan Absen Uang Makan Hari Ini untuk periode ${weekStart} s/d ${weekEnd}?`
-      : `Saat ini bukan hari Jumat (Hari ini: ${todayDayName}). Laporan uang makan wajib diserahkan di hari Jumat. Apakah Anda ingin tetap mengirimkan laporan untuk periode ${weekStart} s/d ${weekEnd}?`;
-
-    if (!window.confirm(confirmMsg)) return;
-
-    const existingForWeek = weeklyReports.find(r => r.weekStartDate === weekStart);
-    const reportId = existingForWeek?.id || ("REP-" + Math.floor(Math.random() * 900000 + 100000));
-    const newReport: WeeklyReport = {
-      id: reportId,
-      weekStartDate: weekStart,
-      weekEndDate: weekEnd,
-      records: thisWeeksRecords,
-      isSubmitted: true,
-      submittedAt: new Date().toISOString(),
-      sheetsUrl: existingForWeek?.sheetsUrl,
-      pdfDriveUrl: existingForWeek?.pdfDriveUrl,
-      driveFileId: existingForWeek?.driveFileId,
-      driveUrl: existingForWeek?.driveUrl,
+    const todayDayNameEn = new Date().toLocaleDateString("en-US", { weekday: "long" });
+    const dayNamesMap: Record<string, string> = {
+      Monday: "Senin",
+      Tuesday: "Selasa",
+      Wednesday: "Rabu",
+      Thursday: "Kamis",
+      Friday: "Jumat",
+      Saturday: "Sabtu",
+      Sunday: "Minggu",
     };
 
-    // Unggah berkas PDF & data resmi langsung ke Google Drive (cloud upload saja, tanpa mendownload ke perangkat lokal)
-    let driveErrorMessage = "";
-    try {
-      const driveRes = await googleDriveAutoBackup.backupWeeklyAttendanceReport(newReport, activeHoWorkers, signatures);
-      if (driveRes.success && driveRes.url) {
-        newReport.pdfDriveUrl = driveRes.url;
-      } else if (driveRes.error) {
-        driveErrorMessage = driveRes.error;
-      }
-    } catch (err: any) {
-      console.warn("Upload ke Google Drive error:", err);
-      driveErrorMessage = err?.message || "Terjadi kesalahan upload Google Drive";
-    }
-
-    // Persist immediately to state and all storage keys without duplicates
-    const updatedReports = deduplicateWeeklyReports([
-      newReport,
-      ...weeklyReports.filter(r => r.id !== newReport.id && r.weekStartDate !== newReport.weekStartDate)
-    ]);
-    setWeeklyReports(updatedReports);
-
-    try {
-      localStorage.setItem("laporan_uang_makan_log", JSON.stringify(updatedReports));
-      localStorage.setItem("weekly_reports_nmsa", JSON.stringify(updatedReports));
-      localStorage.setItem("weekly_reports", JSON.stringify(updatedReports));
-    } catch (e) {}
-
-    // Synchronize to backend server immediately
-    await syncStateToServer(
-      workers,
-      attendanceRecords,
-      updatedReports,
-      pettyCashReports,
-      attendancePin,
-      signatures,
-      pettyCashHolders,
-      attendanceLogs,
-      waMethod,
-      autoReminderHour
-    );
-
-    // Synchronize to Firebase
-    if (hasAbsenAuthUser() && !isFirestoreQuotaExceeded() && !isFirestorePermissionDenied()) {
-      try {
-        const { db, cleanDataForFirestore } = await import('../lib/firebaseAbsen');
-        const { doc, setDoc } = await import('firebase/firestore');
-        await setDoc(doc(db, "attendance", `rep_${newReport.id}`), cleanDataForFirestore(newReport), { merge: true });
-        await saveAttendanceToFirestore(attendanceRecords, workers, updatedReports);
-      } catch (fbErr) {
-        markFirestoreQuotaExceeded(fbErr);
-        markFirestorePermissionDenied(fbErr);
-        if (!isFirestorePermissionError(fbErr)) {
-          console.warn("Firebase sync notice:", fbErr);
-        }
-      }
-    }
-
-    setDriveUploadFloatingToast({
-      id: Date.now().toString(),
-      reportId,
+    setPendingFridayDriveConfirm({
       weekStart,
       weekEnd,
-      pdfUrl: newReport.pdfDriveUrl,
-      message: newReport.pdfDriveUrl
-        ? `Laporan periode ${weekStart} s/d ${weekEnd} (${reportId}) telah berhasil diunggah ke Google Drive!`
-        : (driveErrorMessage
-            ? `Laporan tersimpan di sistem. Catatan Drive: ${driveErrorMessage}`
-            : `Laporan uang makan periode ${weekStart} s/d ${weekEnd} (${reportId}) berhasil diperbarui!`)
+      isFriday: todayDayNameEn === "Friday",
+      dayNameId: dayNamesMap[todayDayNameEn] || todayDayNameEn,
+      activeCount: activeHoWorkers.length,
     });
-    setTimeout(() => {
-      setDriveUploadFloatingToast(null);
-    }, 6000);
+  };
+
+  const executeSubmitFridayReportToDrive = async () => {
+    if (isSendingFridayDrive) return;
+    setIsSendingFridayDrive(true);
+
+    try {
+      // Generate filtered records for this week (hanya 5 hari periode ini & Karyawan HO aktif)
+      const activeHoWorkers = hoWorkers.filter((w) => w.isActive !== false);
+      const activeWorkerIds = new Set(activeHoWorkers.map((w) => w.id));
+      const thisWeeksRecords = attendanceRecords
+        .filter((r) => activeWorkerIds.has(r.workerId))
+        .map((r) => {
+          const attCopy: Record<string, boolean> = {};
+          const custCopy: Record<string, string> = {};
+          const reasCopy: Record<string, string> = {};
+          weekDates.forEach((d) => {
+            if (r.attendance && r.attendance[d] !== undefined) {
+              attCopy[d] = r.attendance[d];
+            }
+            if (r.customStatus && r.customStatus[d]) {
+              custCopy[d] = r.customStatus[d];
+            }
+            if (r.reasons && r.reasons[d]) {
+              reasCopy[d] = r.reasons[d];
+            }
+          });
+          return {
+            workerId: r.workerId,
+            dailyAllowance: r.dailyAllowance || globalAllowance || 25000,
+            attendance: attCopy,
+            customStatus: custCopy,
+            reasons: reasCopy,
+          };
+        });
+
+      const existingForWeek = weeklyReports.find((r) => r.weekStartDate === weekStart);
+      const reportId = existingForWeek?.id || ("REP-" + Math.floor(Math.random() * 900000 + 100000));
+      const newReport: WeeklyReport = {
+        id: reportId,
+        weekStartDate: weekStart,
+        weekEndDate: weekEnd,
+        records: thisWeeksRecords,
+        isSubmitted: true,
+        submittedAt: new Date().toISOString(),
+        sheetsUrl: existingForWeek?.sheetsUrl,
+        pdfDriveUrl: existingForWeek?.pdfDriveUrl,
+        driveFileId: existingForWeek?.driveFileId,
+        driveUrl: existingForWeek?.driveUrl,
+      };
+
+      // Yield briefly to let UI spinner render smoothly before PDF & network steps
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      // Unggah berkas PDF & data resmi langsung ke Google Drive (pure vector jsPDF — tanpa freeze browser)
+      let driveErrorMessage = "";
+      try {
+        const driveRes = await googleDriveAutoBackup.backupWeeklyAttendanceReport(newReport, activeHoWorkers, signatures);
+        if (driveRes.success && driveRes.url) {
+          newReport.pdfDriveUrl = driveRes.url;
+        } else if (driveRes.error) {
+          driveErrorMessage = driveRes.error;
+        }
+      } catch (err: any) {
+        console.warn("Upload ke Google Drive error:", err);
+        driveErrorMessage = err?.message || "Terjadi kesalahan upload Google Drive";
+      }
+
+      // Persist immediately to state and all storage keys without duplicates
+      const updatedReports = deduplicateWeeklyReports([
+        newReport,
+        ...weeklyReports.filter((r) => r.id !== newReport.id && r.weekStartDate !== newReport.weekStartDate),
+      ]);
+      setWeeklyReports(updatedReports);
+
+      try {
+        localStorage.setItem("laporan_uang_makan_log", JSON.stringify(updatedReports));
+        localStorage.setItem("weekly_reports_nmsa", JSON.stringify(updatedReports));
+        localStorage.setItem("weekly_reports", JSON.stringify(updatedReports));
+      } catch (e) {}
+
+      // Synchronize to backend server
+      syncStateToServer(
+        workers,
+        attendanceRecords,
+        updatedReports,
+        pettyCashReports,
+        attendancePin,
+        signatures,
+        pettyCashHolders,
+        attendanceLogs,
+        waMethod,
+        autoReminderHour
+      ).catch(() => {});
+
+      // Synchronize to Firebase
+      if (hasAbsenAuthUser() && !isFirestoreQuotaExceeded() && !isFirestorePermissionDenied()) {
+        try {
+          const { db, cleanDataForFirestore } = await import("../lib/firebaseAbsen");
+          const { doc, setDoc } = await import("firebase/firestore");
+          await setDoc(doc(db, "attendance", `rep_${newReport.id}`), cleanDataForFirestore(newReport), { merge: true });
+          await saveAttendanceToFirestore(attendanceRecords, workers, updatedReports);
+        } catch (fbErr) {
+          markFirestoreQuotaExceeded(fbErr);
+          markFirestorePermissionDenied(fbErr);
+          if (!isFirestorePermissionError(fbErr)) {
+            console.warn("Firebase sync notice:", fbErr);
+          }
+        }
+      }
+
+      setPendingFridayDriveConfirm(null);
+
+      const toastId = Date.now().toString();
+      const uploadOk = Boolean(newReport.pdfDriveUrl && !driveErrorMessage);
+      setDriveUploadFloatingToast({
+        id: toastId,
+        reportId,
+        weekStart,
+        weekEnd,
+        pdfUrl: newReport.pdfDriveUrl,
+        isError: !uploadOk && Boolean(driveErrorMessage),
+        message: uploadOk
+          ? `Laporan periode ${weekStart} s/d ${weekEnd} (${reportId}) berhasil dibuat & diunggah ke Google Drive!`
+          : driveErrorMessage
+          ? `Laporan tersimpan di sistem & Firebase, namun upload Google Drive gagal: ${driveErrorMessage}`
+          : `Laporan uang makan periode ${weekStart} s/d ${weekEnd} (${reportId}) berhasil diperbarui!`,
+      });
+      setTimeout(() => {
+        setDriveUploadFloatingToast((prev) => (prev?.id === toastId ? null : prev));
+      }, 8000);
+    } finally {
+      setIsSendingFridayDrive(false);
+    }
   };
 
   // Handler for manual deletion of Friday weekly reports
@@ -8103,13 +8144,19 @@ export function AbsensiHarianNmsa({
                         setGoogleUserEmail(LOCKED_MASTER_DRIVE_EMAIL);
                       }
 
-                      // 4. Cadangkan berkas PDF resmi untuk semua laporan yang valid ke Google Drive
+                      // 4. Cadangkan berkas PDF resmi untuk periode aktif dan periode yang belum memiliki tautan Drive
                       let uploadedPdfCount = 0;
                       let lastDriveUploadError = absenDriveRes.success ? "" : (absenDriveRes.error || "");
                       if (driveReadyNow) {
                         const driveUpdatedReports = [...updatedWeeklyReports];
                         for (let i = 0; i < driveUpdatedReports.length; i++) {
                           const rep = driveUpdatedReports[i];
+                          // Lewati minggu lama yang sudah memiliki URL PDF Google Drive (kecuali minggu aktif saat ini)
+                          if (rep.pdfDriveUrl && rep.weekStartDate !== weekStart) {
+                            continue;
+                          }
+                          // Yield ke browser event loop agar UI tetap responsif dan tidak freeze
+                          await new Promise((resolve) => setTimeout(resolve, 15));
                           try {
                             const driveRes = await googleDriveAutoBackup.backupWeeklyAttendanceReport(rep, workers, signatures);
                             if (driveRes.success && driveRes.url) {
@@ -8132,7 +8179,7 @@ export function AbsensiHarianNmsa({
                             localStorage.setItem("weekly_reports", JSON.stringify(driveUpdatedReports));
                           } catch (e) {}
 
-                          await syncStateToServer(
+                          syncStateToServer(
                             workers,
                             attendanceRecords,
                             driveUpdatedReports,
@@ -8143,27 +8190,33 @@ export function AbsensiHarianNmsa({
                             attendanceLogs,
                             waMethod,
                             autoReminderHour
-                          );
+                          ).catch(() => {});
                         }
                       }
 
                       const activeDriveEmailLabel = getActiveGoogleDriveAccount()?.email || getMasterDriveEmail() || LOCKED_MASTER_DRIVE_EMAIL;
-                      const skippedInfo = skippedEmptyCount > 0 ? `\n(ℹ️ ${skippedEmptyCount} periode minggu yang masih kosong berhasil dilewati).` : "";
+                      const skippedInfo = skippedEmptyCount > 0 ? ` (${skippedEmptyCount} minggu kosong dilewati).` : "";
 
                       if (absenDriveRes.success || uploadedPdfCount > 0) {
-                        const totalFilesNote = `${uploadedPdfCount} berkas PDF laporan mingguan${absenDriveRes.success ? " + 1 berkas cadangan absensi harian" : ""}`;
-                        alert(
-                          `✓ Sukses! Berhasil mencadangkan ${validCompiledReports.length} periode absensi ke Riwayat Pelaporan & Google Drive (${activeDriveEmailLabel}).\n` +
-                          `✓ Terunggah ke Google Drive: ${totalFilesNote} di folder "My Drive > ABSENSI-NMSA-APP".${skippedInfo}`
-                        );
+                        const totalFilesNote = `${uploadedPdfCount} berkas PDF mingguan${absenDriveRes.success ? " + cadangan absensi harian" : ""}`;
+                        setCopyStatusMessage({
+                          type: "success",
+                          text: `✓ Berhasil mencadangkan ${validCompiledReports.length} periode ke Riwayat & Google Drive (${activeDriveEmailLabel}): ${totalFilesNote}.${skippedInfo}`,
+                        });
+                        setTimeout(() => setCopyStatusMessage(null), 9000);
                       } else {
-                        alert(
-                          `⚠️ Data absensi (${validCompiledReports.length} periode) berhasil disimpan di aplikasi & server, NAMUN GAGAL diunggah ke Google Drive (${activeDriveEmailLabel}).\n\n` +
-                          `Penyebab:\n${lastDriveUploadError || "Sesi Google Drive belum terhubung."}${skippedInfo}`
-                        );
+                        setCopyStatusMessage({
+                          type: "error",
+                          text: `⚠️ Data absensi (${validCompiledReports.length} periode) tersimpan lokal/server, namun gagal diunggah ke Google Drive (${activeDriveEmailLabel}): ${lastDriveUploadError || "Sesi Google Drive belum terhubung."}${skippedInfo}`,
+                        });
+                        setTimeout(() => setCopyStatusMessage(null), 10000);
                       }
                     } catch (err: any) {
-                      alert("Terjadi kesalahan saat mencadangkan: " + (err.message || String(err)));
+                      setCopyStatusMessage({
+                        type: "error",
+                        text: "Terjadi kesalahan saat mencadangkan ke Google Drive: " + (err?.message || String(err)),
+                      });
+                      setTimeout(() => setCopyStatusMessage(null), 9000);
                     } finally {
                       setIsDriveAutoSyncing(false);
                     }
@@ -13856,6 +13909,89 @@ export function AbsensiHarianNmsa({
         onOpenGoogleDriveSettings={() => setShowAutoBackupModal(true)}
       />
 
+      {/* Modal Konfirmasi Kirim Laporan Mingguan ke Google Drive */}
+      {pendingFridayDriveConfirm && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-[9999]">
+          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-100 bg-emerald-50 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center">
+                  <CloudUpload className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-slate-900 text-sm">Kirim Laporan ke Google Drive</h3>
+                  <p className="text-[11px] text-emerald-800 font-medium">
+                    Periode {pendingFridayDriveConfirm.weekStart} s/d {pendingFridayDriveConfirm.weekEnd}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isSendingFridayDrive}
+                onClick={() => setPendingFridayDriveConfirm(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3.5 text-xs text-slate-700">
+              {!pendingFridayDriveConfirm.isFriday && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-[11px] leading-relaxed">
+                  Hari ini adalah <strong>{pendingFridayDriveConfirm.dayNameId}</strong> (bukan hari Jumat). Apakah Anda tetap ingin menyimpan dan mengirimkan laporan uang makan periode ini ke Google Drive?
+                </div>
+              )}
+
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">Jumlah Karyawan Aktif:</span>
+                  <span className="font-bold text-slate-900">{pendingFridayDriveConfirm.activeCount} Karyawan HO</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">Akun Tujuan Drive:</span>
+                  <span className="font-mono font-bold text-emerald-700">
+                    {getActiveGoogleDriveAccount()?.email || getMasterDriveEmail() || LOCKED_MASTER_DRIVE_EMAIL}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">Format Berkas:</span>
+                  <span className="font-semibold text-slate-800">PDF Resmi + JSON Cadangan</span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={isSendingFridayDrive}
+                  onClick={() => setPendingFridayDriveConfirm(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs transition cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={isSendingFridayDrive}
+                  onClick={executeSubmitFridayReportToDrive}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white font-bold text-xs transition flex items-center gap-1.5 cursor-pointer shadow-sm"
+                >
+                  {isSendingFridayDrive ? (
+                    <>
+                      <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                      <span>Mengunggah PDF ke Drive...</span>
+                    </>
+                  ) : (
+                    <>
+                      <CloudUpload className="w-3.5 h-3.5" />
+                      <span>Ya, Simpan &amp; Kirim ke Drive</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Floating Toast Notification untuk Bukti Laporan Terupload ke Google Drive (Tampil utuh di bawah navbar) */}
       <AnimatePresence>
         {driveUploadFloatingToast && (
@@ -13864,16 +14000,26 @@ export function AbsensiHarianNmsa({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -15, scale: 0.96 }}
             transition={{ duration: 0.22, ease: "easeOut" }}
-            className="fixed top-20 right-4 sm:top-24 sm:right-6 z-[9999] max-w-md w-[calc(100vw-2rem)] bg-gradient-to-r from-emerald-700 via-emerald-800 to-teal-900 text-white rounded-2xl shadow-2xl shadow-emerald-950/50 border-2 border-emerald-400/60 p-4 backdrop-blur-md"
+            className={`fixed top-20 right-4 sm:top-24 sm:right-6 z-[9999] max-w-md w-[calc(100vw-2rem)] text-white rounded-2xl shadow-2xl border-2 p-4 backdrop-blur-md ${
+              driveUploadFloatingToast.isError
+                ? "bg-gradient-to-r from-amber-700 via-amber-800 to-rose-900 shadow-amber-950/50 border-amber-300/70"
+                : "bg-gradient-to-r from-emerald-700 via-emerald-800 to-teal-900 shadow-emerald-950/50 border-emerald-400/60"
+            }`}
           >
             <div className="flex items-start justify-between gap-3">
               <div className="p-2.5 rounded-xl bg-white/20 text-white shrink-0 mt-0.5 shadow-sm border border-white/20">
-                <CheckCircle2 className="w-5 h-5 text-emerald-200" />
+                {driveUploadFloatingToast.isError ? (
+                  <AlertTriangle className="w-5 h-5 text-amber-200" />
+                ) : (
+                  <CheckCircle2 className="w-5 h-5 text-emerald-200" />
+                )}
               </div>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-1.5 flex-wrap">
                   <span className="font-black text-sm tracking-tight text-white">
-                    Laporan Tersimpan &amp; Terupload
+                    {driveUploadFloatingToast.isError
+                      ? "Tersimpan Lokal • Upload Drive Tertunda"
+                      : "Laporan Tersimpan & Terupload"}
                   </span>
                   <span className="text-[10px] font-mono bg-white/20 px-2 py-0.5 rounded font-extrabold text-emerald-100 border border-white/25">
                     {driveUploadFloatingToast.reportId}

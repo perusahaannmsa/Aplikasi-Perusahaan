@@ -3,6 +3,31 @@
  * using the OAuth access token obtained from the user.
  */
 
+const DRIVE_API_TIMEOUT_MS = 25000;
+const folderLookupCache = new Map<string, { id: string; expiresAt: number }>();
+
+async function fetchWithTimeout(
+  url: string,
+  options: RequestInit = {},
+  timeoutMs = DRIVE_API_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...options,
+      signal: controller.signal,
+    });
+  } catch (err: any) {
+    if (err?.name === "AbortError") {
+      throw new Error("Koneksi ke Google Drive melebihi batas waktu (timeout). Silakan coba lagi.");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function handleApiError(response: Response, actionName: string) {
   if (response.ok) return;
 
@@ -44,7 +69,7 @@ export async function createGoogleDriveFolder(accessToken: string, folderName: s
     metadata.parents = [parentId];
   }
 
-  const response = await fetch("https://www.googleapis.com/drive/v3/files", {
+  const response = await fetchWithTimeout("https://www.googleapis.com/drive/v3/files", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -61,6 +86,12 @@ export async function createGoogleDriveFolder(accessToken: string, folderName: s
 
 // Helper to check if a folder exists, otherwise create it
 export async function getOrCreateFolder(accessToken: string, folderName: string, parentId?: string): Promise<string> {
+  const cacheKey = `${accessToken.slice(-10)}:${parentId || "root"}:${folderName}`;
+  const cached = folderLookupCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.id;
+  }
+
   let queryStr = `name = '${folderName.replace(/'/g, "\\'")}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
   if (parentId) {
     queryStr += ` and '${parentId}' in parents`;
@@ -71,7 +102,7 @@ export async function getOrCreateFolder(accessToken: string, folderName: string,
   const query = encodeURIComponent(queryStr);
   const searchUrl = `https://www.googleapis.com/drive/v3/files?q=${query}&spaces=drive&fields=files(id,name)`;
 
-  const response = await fetch(searchUrl, {
+  const response = await fetchWithTimeout(searchUrl, {
     method: "GET",
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -81,11 +112,18 @@ export async function getOrCreateFolder(accessToken: string, folderName: string,
   await handleApiError(response, "mencari folder Google Drive");
 
   const data = await response.json();
+  let resolvedId: string;
   if (data.files && data.files.length > 0) {
-    return data.files[0].id; // Return existing folder ID
+    resolvedId = data.files[0].id;
+  } else {
+    resolvedId = await createGoogleDriveFolder(accessToken, folderName, parentId);
   }
 
-  return await createGoogleDriveFolder(accessToken, folderName, parentId);
+  folderLookupCache.set(cacheKey, {
+    id: resolvedId,
+    expiresAt: Date.now() + 5 * 60 * 1000,
+  });
+  return resolvedId;
 }
 
 // Helper to create nested folders sequentially
@@ -107,7 +145,7 @@ export async function uploadFileToDrive(
   // 1. Check if a file with the same name already exists in this folder to avoid duplicates and keep file updated
   try {
     const q = `'${folderId}' in parents and name = '${fileName.replace(/'/g, "\\'")}' and trashed = false`;
-    const checkRes = await fetch(
+    const checkRes = await fetchWithTimeout(
       `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name,webViewLink)&pageSize=1`,
       {
         headers: {
@@ -123,7 +161,7 @@ export async function uploadFileToDrive(
       if (checkData.files && checkData.files.length > 0) {
         const existingFile = checkData.files[0];
         // Update content of existing file in place
-        const updateRes = await fetch(
+        const updateRes = await fetchWithTimeout(
           `https://www.googleapis.com/upload/drive/v3/files/${existingFile.id}?uploadType=media&fields=id,name,webViewLink`,
           {
             method: "PATCH",
@@ -132,7 +170,8 @@ export async function uploadFileToDrive(
               "Content-Type": fileBlob.type || "application/pdf",
             },
             body: fileBlob,
-          }
+          },
+          45000
         );
         if (updateRes.status === 401) {
           await handleApiError(updateRes, "memperbarui berkas Google Drive");
@@ -148,7 +187,8 @@ export async function uploadFileToDrive(
       }
     }
   } catch (lookupErr: any) {
-    if (String(lookupErr?.message || "").includes("TOKEN_EXPIRED_401")) {
+    const msg = String(lookupErr?.message || "");
+    if (msg.includes("TOKEN_EXPIRED_401") || msg.includes("timeout")) {
       throw lookupErr;
     }
     console.warn("Could not check/update existing file on Drive, falling back to upload:", lookupErr);
@@ -167,7 +207,7 @@ export async function uploadFileToDrive(
   );
   formData.append("file", fileBlob);
 
-  const response = await fetch(
+  const response = await fetchWithTimeout(
     "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink",
     {
       method: "POST",
@@ -175,7 +215,8 @@ export async function uploadFileToDrive(
         Authorization: `Bearer ${accessToken}`,
       },
       body: formData,
-    }
+    },
+    45000
   );
 
   await handleApiError(response, "mengunggah berkas ke Google Drive");
@@ -195,7 +236,7 @@ export async function exportAttendanceToGoogleSheet(
   rows: any[][]
 ): Promise<{ spreadsheetId: string; spreadsheetUrl: string }> {
   // 1. Create a spreadsheet
-  const createRes = await fetch("https://sheets.googleapis.com/v4/spreadsheets", {
+  const createRes = await fetchWithTimeout("https://sheets.googleapis.com/v4/spreadsheets", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -218,7 +259,7 @@ export async function exportAttendanceToGoogleSheet(
   const values = [headers, ...rows];
 
   // 3. Append the grid values to Sheet1
-  const updateRes = await fetch(
+  const updateRes = await fetchWithTimeout(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Sheet1!A1:append?valueInputOption=USER_ENTERED`,
     {
       method: "POST",
@@ -243,7 +284,7 @@ export async function searchDriveFiles(
   query: string
 ): Promise<Array<{ id: string; name: string; mimeType: string; webViewLink?: string; createdTime?: string; modifiedTime?: string; size?: string }>> {
   const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(query)}&fields=files(id,name,mimeType,webViewLink,createdTime,modifiedTime,size)&pageSize=60&orderBy=modifiedTime desc`;
-  const res = await fetch(url, {
+  const res = await fetchWithTimeout(url, {
     headers: { Authorization: `Bearer ${accessToken}` }
   });
   await handleApiError(res, "mencari berkas di Google Drive");
@@ -254,7 +295,7 @@ export async function searchDriveFiles(
 // Helper to download content of a file from Google Drive
 export async function downloadDriveFileContent(accessToken: string, fileId: string): Promise<string> {
   const url = `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`;
-  const res = await fetch(url, {
+  const res = await fetchWithTimeout(url, {
     headers: { Authorization: `Bearer ${accessToken}` }
   });
   await handleApiError(res, "mengunduh berkas dari Google Drive");
@@ -263,7 +304,7 @@ export async function downloadDriveFileContent(accessToken: string, fileId: stri
 
 // Helper to move a file or folder in Google Drive to Trash
 export async function trashDriveFileOrFolder(accessToken: string, fileId: string): Promise<void> {
-  const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`, {
+  const res = await fetchWithTimeout(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`, {
     method: "PATCH",
     headers: {
       Authorization: `Bearer ${accessToken}`,
