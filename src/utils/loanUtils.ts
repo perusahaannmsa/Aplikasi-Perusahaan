@@ -8,21 +8,35 @@ export const STORAGE_KEY_EMPLOYEE_LOANS = 'nmsa_employee_loans_v1';
  */
 export function getSynchronizedAttendanceWorkers(): Worker[] {
   try {
+    let deletedIds: string[] = [];
+    try {
+      const delRaw = localStorage.getItem('nmsa_deleted_worker_ids');
+      if (delRaw) {
+        const parsedDel = JSON.parse(delRaw);
+        if (Array.isArray(parsedDel)) deletedIds = parsedDel.map(String);
+      }
+      if (!localStorage.getItem('nmsa_migrated_remove_w07_v1') && !deletedIds.includes('W07')) {
+        deletedIds.push('W07');
+      }
+    } catch (_) {}
+    const deletedSet = new Set(deletedIds);
+
     const saved = localStorage.getItem("karyawan_uang_makan");
     let workersList: Worker[] = saved ? JSON.parse(saved) : [];
     
     if (!Array.isArray(workersList) || workersList.length === 0) {
-      workersList = [...INITIAL_WORKERS];
+      workersList = INITIAL_WORKERS.filter(iw => !deletedSet.has(iw.id));
     } else {
-      // Pastikan seluruh karyawan resmi HO dari INITIAL_WORKERS selalu ada & memiliki jabatan default bila belum diisi
+      // Pastikan seluruh karyawan resmi HO dari INITIAL_WORKERS (yang tidak dihapus) tersedia & punya jabatan/divisi
       INITIAL_WORKERS.forEach(iw => {
+        if (deletedSet.has(iw.id)) return;
         const idx = workersList.findIndex(w => w.id === iw.id || w.name.toLowerCase().trim() === iw.name.toLowerCase().trim());
         if (idx === -1) {
           workersList.push(iw);
         } else {
           const cur = workersList[idx];
           if (!cur.phoneNumber && iw.phoneNumber) cur.phoneNumber = iw.phoneNumber;
-          if ((!cur.role || cur.role === 'Karyawan' || cur.role === 'Karyawan Lapangan') && iw.role) {
+          if ((!cur.role || cur.role === 'Karyawan Lapangan') && iw.role) {
             cur.role = iw.role;
           }
           if (!cur.division && iw.division) cur.division = iw.division;
@@ -32,7 +46,7 @@ export function getSynchronizedAttendanceWorkers(): Worker[] {
     }
 
     return workersList
-      .filter(w => w && w.name && w.isActive !== false && w.workerCategory !== 'lapangan')
+      .filter(w => w && w.name && !deletedSet.has(w.id) && w.isActive !== false && w.workerCategory !== 'lapangan')
       .map(w => ({
         ...w,
         role: w.role && w.role !== 'Karyawan Lapangan' ? w.role : 'Staff HO',

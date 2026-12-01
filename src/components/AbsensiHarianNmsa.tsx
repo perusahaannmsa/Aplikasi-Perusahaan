@@ -62,7 +62,9 @@ import {
   PenTool,
   Activity,
   Briefcase,
-  Building2
+  Building2,
+  UserX,
+  UserCheck
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import {
@@ -97,9 +99,12 @@ import { apiFetch } from "../utils/backendApi";
 import { useWhatsAppBaileys, sendViaBaileys, triggerBaileysReminder } from "../utils/whatsappBaileys";
 import {
   PettyCashCustodiansConfig,
+  DEFAULT_LAPANGAN_ROLES,
   loadPettyCashCustodians,
   savePettyCashCustodians,
-  getAllPettyCashHolders
+  getAllPettyCashHolders,
+  getLapanganWorkerRole,
+  isLapanganWorkerActive
 } from "../utils/pettyCashCustodians";
 
 // Utility to format Date as local YYYY-MM-DD
@@ -901,28 +906,36 @@ export function reconstructMissingWeeklyReports(
         return `${cy}-${cm}-${cd}`;
       });
 
-      const reportRecords = (records || []).map((r) => {
-        const weekAtt: Record<string, boolean> = {};
-        const weekCust: Record<string, any> = {};
-        const weekReas: Record<string, string> = {};
-        weekDates.forEach((wd) => {
-          if (r.attendance && r.attendance[wd] !== undefined) {
-            weekAtt[wd] = Boolean(r.attendance[wd]);
-          }
-          if (r.customStatus && r.customStatus[wd]) {
-            weekCust[wd] = r.customStatus[wd];
-          }
-          if (r.reasons && r.reasons[wd]) {
-            weekReas[wd] = r.reasons[wd];
-          }
+      const activeHoWorkerIds = new Set(
+        (workers || [])
+          .filter((w) => w.isActive !== false && w.workerCategory !== "lapangan")
+          .map((w) => w.id)
+      );
+
+      const reportRecords = (records || [])
+        .filter((r) => activeHoWorkerIds.size === 0 || activeHoWorkerIds.has(r.workerId))
+        .map((r) => {
+          const weekAtt: Record<string, boolean> = {};
+          const weekCust: Record<string, any> = {};
+          const weekReas: Record<string, string> = {};
+          weekDates.forEach((wd) => {
+            if (r.attendance && r.attendance[wd] !== undefined) {
+              weekAtt[wd] = Boolean(r.attendance[wd]);
+            }
+            if (r.customStatus && r.customStatus[wd]) {
+              weekCust[wd] = r.customStatus[wd];
+            }
+            if (r.reasons && r.reasons[wd]) {
+              weekReas[wd] = r.reasons[wd];
+            }
+          });
+          return {
+            ...r,
+            attendance: weekAtt,
+            customStatus: weekCust,
+            reasons: weekReas,
+          };
         });
-        return {
-          ...r,
-          attendance: weekAtt,
-          customStatus: weekCust,
-          reasons: weekReas,
-        };
-      });
 
       const totalCost = reportRecords.reduce((sum, r) => {
         const presentDays = weekDates.filter((k) => r.attendance?.[k] && (!r.customStatus || (r.customStatus[k] !== 'Meeting' && r.customStatus[k] !== 'Izin' && r.customStatus[k] !== 'Sakit'))).length;
@@ -1249,6 +1262,9 @@ export function AbsensiHarianNmsa({
 
   const [custodiansConfig, setCustodiansConfig] = useState<PettyCashCustodiansConfig>(() => loadPettyCashCustodians());
   const [newLapanganWorkerName, setNewLapanganWorkerName] = useState<string>("");
+  const [newLapanganWorkerRole, setNewLapanganWorkerRole] = useState<string>("Staff Lapangan");
+  const [editingLapanganTarget, setEditingLapanganTarget] = useState<{ originalName: string; name: string; role: string } | null>(null);
+  const [workerActionFeedback, setWorkerActionFeedback] = useState<{ type: "success" | "info"; text: string } | null>(null);
 
   useEffect(() => {
     const syncCustodians = (e?: Event) => {
@@ -1786,6 +1802,10 @@ export function AbsensiHarianNmsa({
       .filter((w) => w.isActive !== false)
       .slice()
       .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
+  }, [hoWorkers]);
+
+  const activeHoWorkerIds = useMemo(() => {
+    return new Set(hoWorkers.filter((w) => w.isActive !== false).map((w) => w.id));
   }, [hoWorkers]);
 
   useEffect(() => { attendanceRecordsRef.current = attendanceRecords; }, [attendanceRecords]);
@@ -3387,7 +3407,9 @@ export function AbsensiHarianNmsa({
   const handleToggleAllForDay = (date: string, forceCheck: boolean) => {
     const now = Date.now();
     lastUserInteractionTimeRef.current = now;
-    workers.forEach((w) => {
+    const activeHo = hoWorkers.filter((w) => w.isActive !== false);
+    const activeHoIdSet = new Set(activeHo.map((w) => w.id));
+    activeHo.forEach((w) => {
       localRecordModificationsRef.current.set(`${w.id}_${date}`, {
         timestamp: now,
         workerId: w.id,
@@ -3397,7 +3419,7 @@ export function AbsensiHarianNmsa({
     });
 
     let base = [...attendanceRecords];
-    workers.forEach((w) => {
+    activeHo.forEach((w) => {
       if (!base.some(r => r.workerId === w.id)) {
         base.push({
           workerId: w.id,
@@ -3411,6 +3433,7 @@ export function AbsensiHarianNmsa({
     });
 
     const updated = base.map((r) => {
+      if (!activeHoIdSet.has(r.workerId)) return r;
       const newAttendance = { ...(r.attendance || {}) };
       const newCustomStatus = { ...(r.customStatus || {}) };
       const newReasons = { ...(r.reasons || {}) };
@@ -3548,8 +3571,9 @@ export function AbsensiHarianNmsa({
   );
 
   const handleSubmitFridayReport = async () => {
-    // Generate filtered records for this week with deep clone
-    const activeWorkerIds = new Set(workers.filter(w => w.isActive !== false).map((w) => w.id));
+    // Generate filtered records for this week with deep clone (hanya Karyawan HO aktif)
+    const activeHoWorkers = hoWorkers.filter((w) => w.isActive !== false);
+    const activeWorkerIds = new Set(activeHoWorkers.map((w) => w.id));
     const thisWeeksRecords = attendanceRecords
       .filter((r) => activeWorkerIds.has(r.workerId))
       .map(r => {
@@ -3608,7 +3632,7 @@ export function AbsensiHarianNmsa({
     // Unggah berkas PDF & data resmi langsung ke Google Drive (cloud upload saja, tanpa mendownload ke perangkat lokal)
     let driveErrorMessage = "";
     try {
-      const driveRes = await googleDriveAutoBackup.backupWeeklyAttendanceReport(newReport, workers, signatures);
+      const driveRes = await googleDriveAutoBackup.backupWeeklyAttendanceReport(newReport, activeHoWorkers, signatures);
       if (driveRes.success && driveRes.url) {
         newReport.pdfDriveUrl = driveRes.url;
       } else if (driveRes.error) {
@@ -3744,7 +3768,9 @@ export function AbsensiHarianNmsa({
 
     const weekStart = report.weekStartDate;
     const weekEnd = report.weekEndDate;
-    const currentWeekRecords = attendanceRecords;
+    const activeHoWorkers = hoWorkers.filter((w) => w.isActive !== false);
+    const activeHoIds = new Set(activeHoWorkers.map((w) => w.id));
+    const currentWeekRecords = attendanceRecords.filter((r) => activeHoIds.has(r.workerId));
 
     const updatedReport: WeeklyReport = {
       ...report,
@@ -3758,7 +3784,7 @@ export function AbsensiHarianNmsa({
           const sheetTitle = `Rekap Uang Makan Mingguan (${weekStart} s/d ${weekEnd})`;
           const headers = ["No.", "Nama Karyawan", "Jabatan", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Total Hadir", "Tarif Harian (Rp)", "Total Uang Makan (Rp)"];
 
-          const workerMap = new Map<string, Worker>(workers.map((w) => [w.id, w]));
+          const workerMap = new Map<string, Worker>(activeHoWorkers.map((w) => [w.id, w]));
           const rows = currentWeekRecords.map((rec, index) => {
             const w = workerMap.get(rec.workerId);
             let totalHadir = 0;
@@ -3813,7 +3839,7 @@ export function AbsensiHarianNmsa({
           // Upload PDF
           try {
             const { generateWeeklyReportPDFBlob } = await import('../lib/attendanceSheetGenerator');
-            const pdfBlob = await generateWeeklyReportPDFBlob(updatedReport, workers, signatures);
+            const pdfBlob = await generateWeeklyReportPDFBlob(updatedReport, activeHoWorkers, signatures);
             const pdfResult = await uploadFileToDrive(tok, folderId, `Rekap_Uang_Makan_${weekStart}_s.d._${weekEnd}.pdf`, pdfBlob);
             updatedReport.pdfDriveUrl = pdfResult.webViewLink;
             updatedReport.driveFileId = folderId;
@@ -4727,11 +4753,23 @@ export function AbsensiHarianNmsa({
   };
 
   const handleToggleWorkerActive = (workerId: string) => {
+    const existingWorker = workers.find((w) => w.id === workerId);
+    if (!existingWorker) return;
+    const willBeActive = existingWorker.isActive === false;
+    if (
+      !willBeActive &&
+      !window.confirm(
+        `Nonaktifkan "${existingWorker.name}"?\n\nKaryawan yang dinonaktifkan otomatis TIDAK lagi terhitung dalam daftar Karyawan Aktif maupun perhitungan Uang Makan.`
+      )
+    ) {
+      return;
+    }
+
     lastUserInteractionTimeRef.current = Date.now();
     let targetToggled: Worker | null = null;
     const updatedWorkers = workers.map((w) => {
       if (w.id === workerId) {
-        targetToggled = { ...w, isActive: !w.isActive, updatedAt: Date.now() };
+        targetToggled = { ...w, isActive: willBeActive, updatedAt: Date.now() };
         return targetToggled;
       }
       return w;
@@ -4749,13 +4787,31 @@ export function AbsensiHarianNmsa({
     saveWorkersListToFirestore(updatedWorkers).catch(() => {});
     saveAttendanceToFirestore(attendanceRecords, updatedWorkers, weeklyReports).catch(() => {});
     syncStateToServer(updatedWorkers, attendanceRecords, weeklyReports).catch(() => {});
+
+    setWorkerActionFeedback({
+      type: willBeActive ? "success" : "info",
+      text: willBeActive
+        ? `"${existingWorker.name}" diaktifkan kembali dan masuk dalam daftar Karyawan Aktif & Uang Makan.`
+        : `"${existingWorker.name}" telah dinonaktifkan. Karyawan ini tidak lagi dihitung ke daftar Karyawan Aktif maupun Uang Makan.`,
+    });
+    setTimeout(() => setWorkerActionFeedback(null), 5500);
   };
 
   const handleRemoveWorker = (workerId: string) => {
-    if (!window.confirm("Apakah Anda yakin ingin menghapus karyawan ini?")) return;
+    const existingWorker = workers.find((w) => w.id === workerId);
+    const label = existingWorker?.name || workerId;
+    if (
+      !window.confirm(
+        `Hapus karyawan "${label}" secara permanen?\n\nData karyawan ini akan dihapus dari daftar Karyawan Aktif dan tidak lagi dihitung ke dalam Uang Makan.`
+      )
+    ) {
+      return;
+    }
     lastUserInteractionTimeRef.current = Date.now();
     const updatedWorkers = workers.filter((w) => w.id !== workerId);
     const updatedRecords = attendanceRecords.filter((r) => r.workerId !== workerId);
+    const nextDeleted = Array.from(new Set([...getDeletedWorkerIds(), workerId]));
+    saveDeletedWorkerIds(nextDeleted);
     setWorkers(updatedWorkers);
     setAttendanceRecords(updatedRecords);
     try {
@@ -4769,8 +4825,15 @@ export function AbsensiHarianNmsa({
     deleteWorkerFromFirestore(workerId).catch((err) =>
       console.warn("Firestore worker delete error:", err)
     );
+    saveWorkersListToFirestore(updatedWorkers, nextDeleted).catch(() => {});
     saveAttendanceToFirestore(updatedRecords, updatedWorkers, weeklyReports).catch(() => {});
     syncStateToServer(updatedWorkers, updatedRecords, weeklyReports).catch(() => {});
+
+    setWorkerActionFeedback({
+      type: "info",
+      text: `"${label}" telah dihapus dari daftar karyawan dan dikeluarkan dari perhitungan Uang Makan.`,
+    });
+    setTimeout(() => setWorkerActionFeedback(null), 5500);
   };
 
   const handleTriggerCronManual = async () => {
@@ -5166,9 +5229,10 @@ export function AbsensiHarianNmsa({
     }
   };
 
-  // --- Cumulative Stats for Current Week ---
+  // --- Cumulative Stats for Current Week (hanya menghitung Karyawan HO aktif) ---
   const calculateTotalWeeklyUangMakan = () => {
     return attendanceRecords.reduce((sum, r) => {
+      if (!activeHoWorkerIds.has(r.workerId)) return sum;
       const presentDays = weekDates.filter(k => r.attendance?.[k] && (!r.customStatus || (r.customStatus[k] !== "Meeting" && r.customStatus[k] !== "Izin" && r.customStatus[k] !== "Sakit"))).length;
       return sum + (presentDays * (r.dailyAllowance || globalAllowance || 25000));
     }, 0);
@@ -5176,6 +5240,7 @@ export function AbsensiHarianNmsa({
 
   const calculateTotalAttendanceCount = () => {
     return attendanceRecords.reduce((sum, r) => {
+      if (!activeHoWorkerIds.has(r.workerId)) return sum;
       const presentDays = weekDates.filter(k => r.attendance?.[k] && (!r.customStatus || (r.customStatus[k] !== "Meeting" && r.customStatus[k] !== "Izin" && r.customStatus[k] !== "Sakit"))).length;
       return sum + presentDays;
     }, 0);
@@ -7021,10 +7086,11 @@ export function AbsensiHarianNmsa({
     expense: data.expense,
   }));
 
-  // Average attendance rate
+  // Average attendance rate (hanya Karyawan HO aktif)
   let totalPossibleSlots = 0;
   let totalPresentSlots = 0;
   attendanceRecords.forEach(r => {
+    if (!activeHoWorkerIds.has(r.workerId)) return;
     if (r.attendance) {
       Object.entries(r.attendance).forEach(([dateStr, val]) => {
         totalPossibleSlots++;
@@ -10596,6 +10662,28 @@ export function AbsensiHarianNmsa({
                 </div>
               </div>
 
+              {workerActionFeedback && (
+                <div
+                  className={`mb-4 p-3 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 ${
+                    workerActionFeedback.type === "success"
+                      ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                      : "bg-amber-50 border-amber-200 text-amber-950"
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                    <span>{workerActionFeedback.text}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setWorkerActionFeedback(null)}
+                    className="text-slate-500 hover:text-slate-800 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
               {/* TOOLBAR KONTROL & PENGATURAN MENU KARYAWAN HO */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 bg-slate-50/80 p-3 rounded-xl border border-slate-200">
                 {/* Status Filter Tabs */}
@@ -10824,27 +10912,50 @@ export function AbsensiHarianNmsa({
                         <td className="py-3.5 px-4 text-center">
                           <button
                             onClick={() => handleToggleWorkerActive(worker.id)}
-                            className={`px-3 py-1 text-xs font-semibold rounded-full cursor-pointer transition ${
-                              worker.isActive
-                                ? "bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
-                                : "bg-slate-100 text-slate-500 hover:bg-slate-200"
+                            className={`px-3 py-1 text-xs font-semibold rounded-full cursor-pointer transition inline-flex items-center gap-1.5 ${
+                              worker.isActive !== false
+                                ? "bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-200"
+                                : "bg-slate-100 text-slate-600 hover:bg-slate-200 border border-slate-200"
                             }`}
+                            title={
+                              worker.isActive !== false
+                                ? "Aktif & terhitung dalam Uang Makan (klik untuk nonaktifkan)"
+                                : "Non-aktif & tidak terhitung dalam Uang Makan (klik untuk aktifkan)"
+                            }
                           >
-                            {worker.isActive ? "Aktif" : "Non-aktif"}
+                            <span>{worker.isActive !== false ? "Aktif" : "Non-aktif"}</span>
                           </button>
+                          <div className="text-[10px] text-slate-400 mt-1">
+                            {worker.isActive !== false ? "Masuk Uang Makan" : "Tidak Masuk Uang Makan"}
+                          </div>
                         </td>
                         <td className="py-3.5 px-4 text-center">
-                          <div className="flex items-center justify-center gap-2">
+                          <div className="flex items-center justify-center gap-1.5">
                             <button
                               onClick={() => handleOpenEditWorker(worker)}
-                              className="p-1 text-slate-400 hover:text-indigo-600 transition cursor-pointer"
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-indigo-700 hover:bg-indigo-50 transition cursor-pointer"
                               title="Edit Data Karyawan HO & Jabatan"
                             >
                               <Edit className="w-4 h-4" />
                             </button>
                             <button
+                              onClick={() => handleToggleWorkerActive(worker.id)}
+                              className={`p-1.5 rounded-lg transition cursor-pointer ${
+                                worker.isActive !== false
+                                  ? "text-amber-600 hover:text-amber-800 hover:bg-amber-50"
+                                  : "text-emerald-600 hover:text-emerald-800 hover:bg-emerald-50"
+                              }`}
+                              title={
+                                worker.isActive !== false
+                                  ? "Nonaktifkan (Keluarkan dari Uang Makan)"
+                                  : "Aktifkan Kembali ke Daftar Uang Makan"
+                              }
+                            >
+                              {worker.isActive !== false ? <UserX className="w-4 h-4" /> : <UserCheck className="w-4 h-4" />}
+                            </button>
+                            <button
                               onClick={() => handleRemoveWorker(worker.id)}
-                              className="p-1 text-slate-400 hover:text-red-500 transition cursor-pointer"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition cursor-pointer"
                               title="Hapus Karyawan HO"
                             >
                               <Trash className="w-4 h-4" />
@@ -10869,11 +10980,11 @@ export function AbsensiHarianNmsa({
                       Daftar Karyawan Lapangan (Khusus Petty Cash Lapangan)
                     </h3>
                     <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300/70">
-                      {custodiansConfig.lapangan.length} Personel Lapangan
+                      {custodiansConfig.lapangan.length} Personel ({custodiansConfig.lapangan.filter((n) => isLapanganWorkerActive(n, custodiansConfig)).length} Aktif)
                     </span>
                   </div>
                   <p className="text-xs text-slate-600 mt-1">
-                    Daftar terpisah khusus untuk pilihan <strong>Transaksi Petty Cash Lapangan</strong>. Tidak masuk ke dalam absensi kehadiran maupun jatah uang makan Karyawan HO.
+                    Daftar terpisah beserta jabatannya khusus untuk pilihan <strong>Transaksi Petty Cash Lapangan</strong>. Tidak masuk ke dalam absensi kehadiran maupun jatah uang makan Karyawan HO.
                   </p>
                 </div>
 
@@ -10891,7 +11002,7 @@ export function AbsensiHarianNmsa({
 
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
                 <div className="lg:col-span-5 bg-white border border-amber-200/70 rounded-xl p-4">
-                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                  <label className="block text-xs font-bold text-slate-800 mb-2">
                     Tambah Personel Lapangan Baru
                   </label>
                   <form
@@ -10903,73 +11014,249 @@ export function AbsensiHarianNmsa({
                         alert(`"${clean}" sudah terdaftar di Daftar Karyawan Lapangan.`);
                         return;
                       }
+                      const resolvedRole =
+                        newLapanganWorkerRole.trim() ||
+                        DEFAULT_LAPANGAN_ROLES[clean.toLowerCase()] ||
+                        "Staff Lapangan";
                       const updatedCfg: PettyCashCustodiansConfig = {
                         ...custodiansConfig,
                         lapangan: [...custodiansConfig.lapangan, clean],
+                        lapanganRoles: {
+                          ...(custodiansConfig.lapanganRoles || {}),
+                          [clean.toLowerCase()]: resolvedRole,
+                        },
+                        lapanganInactive: (custodiansConfig.lapanganInactive || []).filter(
+                          (n) => n.toLowerCase() !== clean.toLowerCase()
+                        ),
                       };
                       savePettyCashCustodians(updatedCfg);
                       setCustodiansConfig(updatedCfg);
                       setNewLapanganWorkerName("");
+                      setNewLapanganWorkerRole("Staff Lapangan");
                       await handleSaveHoldersFromNmsa(getAllPettyCashHolders(updatedCfg));
                     }}
-                    className="flex gap-2"
+                    className="space-y-2.5"
                   >
                     <input
                       type="text"
                       value={newLapanganWorkerName}
                       onChange={(e) => setNewLapanganWorkerName(e.target.value)}
-                      placeholder="Contoh: Suryo Pranoto / Usmar / Andi Hasnawi"
-                      className="flex-1 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                      placeholder="Nama personel, misal: Andi Hasnawi / Suryo Pranoto"
+                      className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-amber-500"
                     />
-                    <button
-                      type="submit"
-                      className="bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs px-3.5 py-2 rounded-lg transition cursor-pointer flex items-center gap-1 shrink-0"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Tambah</span>
-                    </button>
+                    <div className="flex gap-2">
+                      <select
+                        value={newLapanganWorkerRole}
+                        onChange={(e) => setNewLapanganWorkerRole(e.target.value)}
+                        className="flex-1 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                      >
+                        <option value="Staff Lapangan">Staff Lapangan</option>
+                        <option value="Manager Lapangan">Manager Lapangan</option>
+                      </select>
+                      <button
+                        type="submit"
+                        className="bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs px-4 py-2 rounded-lg transition cursor-pointer flex items-center gap-1 shrink-0"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Tambah</span>
+                      </button>
+                    </div>
                   </form>
-                  <p className="text-[11px] text-slate-500 mt-2 leading-relaxed">
-                    Nama yang ditambahkan di sini akan muncul otomatis sebagai opsi penerima / pemegang kas saat membuat transaksi <strong>Petty Cash Lapangan</strong>.
+                  <p className="text-[11px] text-slate-500 mt-2.5 leading-relaxed">
+                    Nama aktif yang terdaftar di sini otomatis muncul sebagai opsi pemegang kas pada <strong>Petty Cash Lapangan</strong>.
                   </p>
                 </div>
 
-                <div className="lg:col-span-7 bg-white border border-amber-200/70 rounded-xl p-4">
-                  <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-3">
-                    Personel Terdaftar untuk Transaksi Petty Cash Lapangan:
+                <div className="lg:col-span-7 bg-white border border-amber-200/70 rounded-xl overflow-hidden">
+                  <div className="px-4 py-3 bg-amber-50/60 border-b border-amber-200/60 flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-slate-600 uppercase tracking-wider">
+                      Personel Lapangan Terdaftar &amp; Jabatan
+                    </span>
                   </div>
                   {custodiansConfig.lapangan.length === 0 ? (
-                    <div className="text-xs text-slate-400 italic py-3">
+                    <div className="text-xs text-slate-400 italic py-6 text-center">
                       Belum ada karyawan lapangan terdaftar.
                     </div>
                   ) : (
-                    <div className="flex flex-wrap gap-2">
-                      {custodiansConfig.lapangan.map((personName) => (
-                        <div
-                          key={personName}
-                          className="inline-flex items-center gap-2 bg-amber-50 border border-amber-200 text-amber-950 rounded-xl px-3 py-1.5 text-xs font-bold"
-                        >
-                          <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
-                          <span>{personName}</span>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              if (!window.confirm(`Hapus "${personName}" dari Daftar Karyawan Lapangan (Petty Cash Lapangan)?`)) return;
-                              const updatedCfg: PettyCashCustodiansConfig = {
-                                ...custodiansConfig,
-                                lapangan: custodiansConfig.lapangan.filter((n) => n !== personName),
-                              };
-                              savePettyCashCustodians(updatedCfg);
-                              setCustodiansConfig(updatedCfg);
-                              await handleSaveHoldersFromNmsa(getAllPettyCashHolders(updatedCfg));
-                            }}
-                            className="text-amber-600 hover:text-red-600 transition cursor-pointer p-0.5 rounded hover:bg-white/70"
-                            title={`Hapus ${personName} dari daftar lapangan`}
+                    <div className="divide-y divide-slate-100">
+                      {custodiansConfig.lapangan.map((personName) => {
+                        const roleLabel = getLapanganWorkerRole(personName, custodiansConfig);
+                        const isLapActive = isLapanganWorkerActive(personName, custodiansConfig);
+                        const isEditing = editingLapanganTarget?.originalName === personName;
+
+                        return (
+                          <div
+                            key={personName}
+                            className={`px-4 py-3 flex flex-wrap items-center justify-between gap-3 transition ${
+                              isLapActive ? "hover:bg-amber-50/30" : "bg-slate-50/90 opacity-70"
+                            }`}
                           >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ))}
+                            {isEditing ? (
+                              <div className="flex flex-wrap items-center gap-2 flex-1">
+                                <input
+                                  type="text"
+                                  value={editingLapanganTarget.name}
+                                  onChange={(e) =>
+                                    setEditingLapanganTarget({
+                                      ...editingLapanganTarget,
+                                      name: e.target.value,
+                                    })
+                                  }
+                                  className="flex-1 min-w-[140px] bg-white border border-amber-400 rounded-lg px-2.5 py-1 text-xs font-bold text-slate-900 focus:outline-none"
+                                />
+                                <input
+                                  type="text"
+                                  value={editingLapanganTarget.role}
+                                  onChange={(e) =>
+                                    setEditingLapanganTarget({
+                                      ...editingLapanganTarget,
+                                      role: e.target.value,
+                                    })
+                                  }
+                                  placeholder="Jabatan..."
+                                  className="w-40 bg-white border border-amber-400 rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-800 focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const nextName = editingLapanganTarget.name.trim();
+                                    if (!nextName) return;
+                                    const nextRole =
+                                      editingLapanganTarget.role.trim() ||
+                                      DEFAULT_LAPANGAN_ROLES[nextName.toLowerCase()] ||
+                                      "Staff Lapangan";
+                                    const oldKey = editingLapanganTarget.originalName.trim().toLowerCase();
+                                    const nextKey = nextName.toLowerCase();
+                                    const nextRoles = { ...(custodiansConfig.lapanganRoles || {}) };
+                                    if (oldKey !== nextKey) delete nextRoles[oldKey];
+                                    nextRoles[nextKey] = nextRole;
+
+                                    const nextInactive = (custodiansConfig.lapanganInactive || []).map((n) =>
+                                      n.toLowerCase() === oldKey ? nextKey : n
+                                    );
+                                    const updatedCfg: PettyCashCustodiansConfig = {
+                                      ...custodiansConfig,
+                                      lapangan: custodiansConfig.lapangan.map((n) =>
+                                        n === editingLapanganTarget.originalName ? nextName : n
+                                      ),
+                                      lapanganRoles: nextRoles,
+                                      lapanganInactive: nextInactive,
+                                    };
+                                    savePettyCashCustodians(updatedCfg);
+                                    setCustodiansConfig(updatedCfg);
+                                    setEditingLapanganTarget(null);
+                                    await handleSaveHoldersFromNmsa(getAllPettyCashHolders(updatedCfg));
+                                  }}
+                                  className="p-1.5 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 cursor-pointer"
+                                  title="Simpan Perubahan"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingLapanganTarget(null)}
+                                  className="p-1.5 bg-slate-200 text-slate-700 rounded-lg hover:bg-slate-300 cursor-pointer"
+                                  title="Batal"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <>
+                                <div className="flex items-center gap-2.5 flex-wrap min-w-0">
+                                  <span
+                                    className={`w-2 h-2 rounded-full shrink-0 ${
+                                      isLapActive ? "bg-emerald-500" : "bg-slate-400"
+                                    }`}
+                                  />
+                                  <span className="text-xs font-bold text-slate-900">{personName}</span>
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-bold ${
+                                      roleLabel.toLowerCase().includes("manager")
+                                        ? "bg-indigo-50 text-indigo-800 border-indigo-200"
+                                        : "bg-amber-50 text-amber-900 border-amber-200"
+                                    }`}
+                                  >
+                                    <Briefcase className="w-3 h-3 shrink-0" />
+                                    <span>{roleLabel}</span>
+                                  </span>
+                                  <span
+                                    className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+                                      isLapActive
+                                        ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                        : "bg-slate-200 text-slate-600"
+                                    }`}
+                                  >
+                                    {isLapActive ? "Aktif" : "Non-aktif"}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setEditingLapanganTarget({
+                                        originalName: personName,
+                                        name: personName,
+                                        role: roleLabel,
+                                      })
+                                    }
+                                    className="p-1.5 rounded-lg text-slate-500 hover:text-indigo-700 hover:bg-indigo-50 transition cursor-pointer"
+                                    title="Edit Nama & Jabatan"
+                                  >
+                                    <Edit className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const key = personName.trim().toLowerCase();
+                                      const nextInactive = isLapActive
+                                        ? Array.from(new Set([...(custodiansConfig.lapanganInactive || []), key]))
+                                        : (custodiansConfig.lapanganInactive || []).filter((n) => n.toLowerCase() !== key);
+                                      const updatedCfg: PettyCashCustodiansConfig = {
+                                        ...custodiansConfig,
+                                        lapanganInactive: nextInactive,
+                                      };
+                                      savePettyCashCustodians(updatedCfg);
+                                      setCustodiansConfig(updatedCfg);
+                                      await handleSaveHoldersFromNmsa(getAllPettyCashHolders(updatedCfg));
+                                    }}
+                                    className={`p-1.5 rounded-lg transition cursor-pointer ${
+                                      isLapActive
+                                        ? "text-amber-600 hover:text-amber-800 hover:bg-amber-100"
+                                        : "text-emerald-600 hover:text-emerald-800 hover:bg-emerald-50"
+                                    }`}
+                                    title={isLapActive ? "Nonaktifkan personel lapangan" : "Aktifkan kembali personel lapangan"}
+                                  >
+                                    {isLapActive ? <UserX className="w-3.5 h-3.5" /> : <UserCheck className="w-3.5 h-3.5" />}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      if (!window.confirm(`Hapus "${personName}" dari Daftar Karyawan Lapangan (Petty Cash Lapangan)?`)) return;
+                                      const key = personName.trim().toLowerCase();
+                                      const nextRoles = { ...(custodiansConfig.lapanganRoles || {}) };
+                                      delete nextRoles[key];
+                                      const updatedCfg: PettyCashCustodiansConfig = {
+                                        ...custodiansConfig,
+                                        lapangan: custodiansConfig.lapangan.filter((n) => n !== personName),
+                                        lapanganRoles: nextRoles,
+                                        lapanganInactive: (custodiansConfig.lapanganInactive || []).filter((n) => n.toLowerCase() !== key),
+                                      };
+                                      savePettyCashCustodians(updatedCfg);
+                                      setCustodiansConfig(updatedCfg);
+                                      await handleSaveHoldersFromNmsa(getAllPettyCashHolders(updatedCfg));
+                                    }}
+                                    className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition cursor-pointer"
+                                    title={`Hapus ${personName} dari daftar lapangan`}
+                                  >
+                                    <Trash className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>

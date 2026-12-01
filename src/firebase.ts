@@ -5346,8 +5346,47 @@ export const deleteNpwpRecordFromFirestore = async (
 // ═════════════════════════════════════════════════════════════════════
 
 const DELETED_WORKERS_KEY = 'nmsa_deleted_worker_ids';
+const RESIGNED_W07_MIGRATION_KEY = 'nmsa_migrated_remove_w07_v1';
+
+export const ensureResignedW07RemovedMigration = (): void => {
+  try {
+    if (localStorage.getItem(RESIGNED_W07_MIGRATION_KEY) === '1') return;
+
+    const rawDeleted = localStorage.getItem(DELETED_WORKERS_KEY);
+    const deletedList: string[] = rawDeleted ? JSON.parse(rawDeleted) : [];
+    const nextDeleted = Array.from(new Set([...(Array.isArray(deletedList) ? deletedList.map(String) : []), 'W07']));
+    localStorage.setItem(DELETED_WORKERS_KEY, JSON.stringify(nextDeleted));
+
+    ['karyawan_uang_makan', 'workers_v1'].forEach((k) => {
+      const raw = localStorage.getItem(k);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const filtered = parsed.filter(
+            (w: any) => w?.id !== 'W07' && !String(w?.name || '').toLowerCase().includes('faranabila')
+          );
+          localStorage.setItem(k, JSON.stringify(filtered));
+        }
+      }
+    });
+
+    const attRaw = localStorage.getItem('absensi_uang_makan_records');
+    if (attRaw) {
+      const attParsed = JSON.parse(attRaw);
+      if (Array.isArray(attParsed)) {
+        localStorage.setItem(
+          'absensi_uang_makan_records',
+          JSON.stringify(attParsed.filter((r: any) => r?.workerId !== 'W07'))
+        );
+      }
+    }
+
+    localStorage.setItem(RESIGNED_W07_MIGRATION_KEY, '1');
+  } catch (_) {}
+};
 
 export const getDeletedWorkerIds = (): string[] => {
+  ensureResignedW07RemovedMigration();
   try {
     const raw = localStorage.getItem(DELETED_WORKERS_KEY);
     if (raw) {
@@ -5355,7 +5394,7 @@ export const getDeletedWorkerIds = (): string[] => {
       if (Array.isArray(parsed)) return parsed.map(String).filter(Boolean);
     }
   } catch (_) {}
-  return [];
+  return ['W07'];
 };
 
 export const saveDeletedWorkerIds = (ids: string[]): string[] => {
@@ -5388,7 +5427,7 @@ export const mergeWorkerListsSafely = (
   const map = new Map<string, Worker>();
 
   const pickBestRole = (preferred?: string, fallback?: string): string => {
-    const isGeneric = (r?: string) => !r || r.trim() === '' || r.trim() === 'Karyawan' || r.trim() === 'Karyawan Lapangan';
+    const isGeneric = (r?: string) => !r || r.trim() === '' || r.trim() === 'Karyawan Lapangan';
     if (!isGeneric(preferred)) return preferred!.trim();
     if (!isGeneric(fallback)) return fallback!.trim();
     return preferred?.trim() || fallback?.trim() || 'Staff HO';

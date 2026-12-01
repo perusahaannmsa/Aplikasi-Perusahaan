@@ -12,7 +12,10 @@ import {
   MapPin,
   Building2,
   RotateCcw,
-  ArrowRightLeft
+  ArrowRightLeft,
+  UserX,
+  UserCheck,
+  Briefcase
 } from 'lucide-react';
 import { areNamesSimilar, toTitleCase } from '../utils/nameConsolidation';
 import {
@@ -20,10 +23,12 @@ import {
   PettyCashCategory,
   DEFAULT_LAPANGAN_CUSTODIANS,
   DEFAULT_PUSAT_CUSTODIANS,
-  DEFAULT_PETTY_CASH_CUSTODIANS,
+  DEFAULT_LAPANGAN_ROLES,
   loadPettyCashCustodians,
   savePettyCashCustodians,
-  sanitizeNamesList
+  sanitizeNamesList,
+  getLapanganWorkerRole,
+  isLapanganWorkerActive
 } from '../utils/pettyCashCustodians';
 
 interface PettyCashHoldersModalProps {
@@ -53,10 +58,12 @@ export const PettyCashHoldersModal: React.FC<PettyCashHoldersModalProps> = ({
   const [activeTab, setActiveTab] = useState<'all' | 'lapangan' | 'pusat'>('all');
   const [targetCategory, setTargetCategory] = useState<PettyCashCategory>('lapangan');
   const [newHolderName, setNewHolderName] = useState('');
+  const [newHolderRole, setNewHolderRole] = useState('Staff Lapangan');
 
   // Editing state
   const [editingTarget, setEditingTarget] = useState<{ category: PettyCashCategory; index: number } | null>(null);
   const [editingName, setEditingName] = useState('');
+  const [editingRole, setEditingRole] = useState('Staff Lapangan');
 
   const [errorMsg, setErrorMsg] = useState('');
   const [warningMsg, setWarningMsg] = useState<{ text: string; matchedName: string; category: PettyCashCategory } | null>(null);
@@ -88,9 +95,29 @@ export const PettyCashHoldersModal: React.FC<PettyCashHoldersModalProps> = ({
   const persistConfig = async (updatedConfig: PettyCashCustodiansConfig, msg?: string) => {
     setIsSaving(true);
     try {
+      const sanitizedLapangan = sanitizeNamesList(updatedConfig.lapangan);
+      const sanitizedPusat = sanitizeNamesList(updatedConfig.pusat);
+      const nextRoles: Record<string, string> = { ...(updatedConfig.lapanganRoles || {}) };
+      sanitizedLapangan.forEach((name) => {
+        const key = name.trim().toLowerCase();
+        if (!nextRoles[key]) {
+          nextRoles[key] = DEFAULT_LAPANGAN_ROLES[key] || 'Staff Lapangan';
+        }
+      });
+      const activeSet = new Set(sanitizedLapangan.map((n) => n.trim().toLowerCase()));
+      const sanitizedInactive = Array.from(
+        new Set(
+          (updatedConfig.lapanganInactive || [])
+            .map((n) => n.trim().toLowerCase())
+            .filter((n) => activeSet.has(n))
+        )
+      );
+
       const sanitized: PettyCashCustodiansConfig = {
-        lapangan: sanitizeNamesList(updatedConfig.lapangan),
-        pusat: sanitizeNamesList(updatedConfig.pusat)
+        lapangan: sanitizedLapangan,
+        pusat: sanitizedPusat,
+        lapanganRoles: nextRoles,
+        lapanganInactive: sanitizedInactive
       };
       setConfig(sanitized);
       savePettyCashCustodians(sanitized);
@@ -99,7 +126,8 @@ export const PettyCashHoldersModal: React.FC<PettyCashHoldersModalProps> = ({
         await onSaveConfig(sanitized);
       }
       if (onSaveHolders) {
-        const flat = Array.from(new Set([...sanitized.lapangan, ...sanitized.pusat]));
+        const activeLapangan = sanitized.lapangan.filter((name) => isLapanganWorkerActive(name, sanitized));
+        const flat = Array.from(new Set([...activeLapangan, ...sanitized.pusat]));
         await onSaveHolders(flat);
       }
 
@@ -156,19 +184,33 @@ export const PettyCashHoldersModal: React.FC<PettyCashHoldersModalProps> = ({
     setErrorMsg('');
     setWarningMsg(null);
 
+    const nextRoles: Record<string, string> = { ...(config.lapanganRoles || {}) };
+    if (targetCategory === 'lapangan') {
+      const resolvedRole =
+        newHolderRole.trim() ||
+        DEFAULT_LAPANGAN_ROLES[titleCased.toLowerCase()] ||
+        'Staff Lapangan';
+      nextRoles[titleCased.toLowerCase()] = resolvedRole;
+    }
+
     const updatedConfig: PettyCashCustodiansConfig = {
       ...config,
-      [targetCategory]: [...targetList, titleCased]
+      [targetCategory]: [...targetList, titleCased],
+      lapanganRoles: nextRoles,
+      lapanganInactive: (config.lapanganInactive || []).filter((n) => n.toLowerCase() !== titleCased.toLowerCase())
     };
 
     await persistConfig(updatedConfig, `Berhasil menambahkan "${titleCased}" ke ${categoryName}`);
     setNewHolderName('');
+    setNewHolderRole('Staff Lapangan');
   };
 
   const handleStartEdit = (category: PettyCashCategory, index: number) => {
     const list = category === 'lapangan' ? config.lapangan : config.pusat;
+    const currentName = list[index] || '';
     setEditingTarget({ category, index });
-    setEditingName(list[index] || '');
+    setEditingName(currentName);
+    setEditingRole(category === 'lapangan' ? getLapanganWorkerRole(currentName, config) : '');
     setErrorMsg('');
     setWarningMsg(null);
   };
@@ -184,6 +226,7 @@ export const PettyCashHoldersModal: React.FC<PettyCashHoldersModalProps> = ({
 
     const titleCased = toTitleCase(trimmed);
     const list = [...(category === 'lapangan' ? config.lapangan : config.pusat)];
+    const previousName = list[index] || '';
 
     // Check duplicate in same list excluding current index
     const exists = list.some((h, i) => i !== index && h.toLowerCase() === titleCased.toLowerCase());
@@ -193,15 +236,49 @@ export const PettyCashHoldersModal: React.FC<PettyCashHoldersModalProps> = ({
     }
 
     list[index] = titleCased;
+    const nextRoles: Record<string, string> = { ...(config.lapanganRoles || {}) };
+    let nextInactive = [...(config.lapanganInactive || [])];
+
+    if (category === 'lapangan') {
+      const prevKey = previousName.trim().toLowerCase();
+      const nextKey = titleCased.toLowerCase();
+      if (prevKey && prevKey !== nextKey) {
+        delete nextRoles[prevKey];
+        nextInactive = nextInactive.map((n) => (n.toLowerCase() === prevKey ? nextKey : n));
+      }
+      nextRoles[nextKey] = editingRole.trim() || DEFAULT_LAPANGAN_ROLES[nextKey] || 'Staff Lapangan';
+    }
+
     const updatedConfig: PettyCashCustodiansConfig = {
       ...config,
-      [category]: list
+      [category]: list,
+      lapanganRoles: nextRoles,
+      lapanganInactive: nextInactive
     };
 
     setErrorMsg('');
-    await persistConfig(updatedConfig, `Nama berhasil diperbarui menjadi "${titleCased}"`);
+    await persistConfig(updatedConfig, `Data "${titleCased}" berhasil diperbarui.`);
     setEditingTarget(null);
     setEditingName('');
+    setEditingRole('Staff Lapangan');
+  };
+
+  const handleToggleLapanganActive = async (personName: string) => {
+    const key = personName.trim().toLowerCase();
+    const currentlyActive = isLapanganWorkerActive(personName, config);
+    const nextInactive = currentlyActive
+      ? Array.from(new Set([...(config.lapanganInactive || []), key]))
+      : (config.lapanganInactive || []).filter((n) => n.toLowerCase() !== key);
+
+    await persistConfig(
+      {
+        ...config,
+        lapanganInactive: nextInactive
+      },
+      currentlyActive
+        ? `"${personName}" dinonaktifkan dari Petty Cash Lapangan.`
+        : `"${personName}" diaktifkan kembali di Petty Cash Lapangan.`
+    );
   };
 
   const handleSwitchCategory = async (currentCat: PettyCashCategory, index: number) => {
@@ -216,9 +293,16 @@ export const PettyCashHoldersModal: React.FC<PettyCashHoldersModalProps> = ({
     fromList.splice(index, 1);
     toList.push(targetName);
 
+    const nextRoles: Record<string, string> = { ...(config.lapanganRoles || {}) };
+    if (toCat === 'lapangan' && !nextRoles[targetName.toLowerCase()]) {
+      nextRoles[targetName.toLowerCase()] = DEFAULT_LAPANGAN_ROLES[targetName.toLowerCase()] || 'Staff Lapangan';
+    }
+
     const updatedConfig: PettyCashCustodiansConfig = {
       lapangan: currentCat === 'lapangan' ? fromList : toList,
-      pusat: currentCat === 'pusat' ? fromList : toList
+      pusat: currentCat === 'pusat' ? fromList : toList,
+      lapanganRoles: nextRoles,
+      lapanganInactive: config.lapanganInactive || []
     };
 
     await persistConfig(
@@ -237,9 +321,18 @@ export const PettyCashHoldersModal: React.FC<PettyCashHoldersModalProps> = ({
     }
 
     const updatedList = list.filter((_, i) => i !== index);
+    const nextRoles: Record<string, string> = { ...(config.lapanganRoles || {}) };
+    let nextInactive = [...(config.lapanganInactive || [])];
+    if (category === 'lapangan' && targetName) {
+      delete nextRoles[targetName.trim().toLowerCase()];
+      nextInactive = nextInactive.filter((n) => n.toLowerCase() !== targetName.trim().toLowerCase());
+    }
+
     const updatedConfig: PettyCashCustodiansConfig = {
       ...config,
-      [category]: updatedList
+      [category]: updatedList,
+      lapanganRoles: nextRoles,
+      lapanganInactive: nextInactive
     };
 
     await persistConfig(updatedConfig, `"${targetName}" berhasil dihapus.`);
@@ -249,7 +342,7 @@ export const PettyCashHoldersModal: React.FC<PettyCashHoldersModalProps> = ({
     if (
       !window.confirm(
         'Kembalikan daftar pemegang petty cash ke standar resmi?\n\n' +
-        '• Lapangan: Suryo Pranoto, Usmar, Andi Hasnawi\n' +
+        '• Lapangan: Andi Hasnawi (Manager Lapangan), Suryo Pranoto (Staff Lapangan), Usmar (Staff Lapangan)\n' +
         '• Kantor Pusat: Andi Dhiya Salsabila, Deasy Annisa Syahdane\n\n' +
         'Nama-nama kotor atau transaksi acak akan dihapus dari daftar pemegang.'
       )
@@ -259,7 +352,9 @@ export const PettyCashHoldersModal: React.FC<PettyCashHoldersModalProps> = ({
 
     const resetConfig: PettyCashCustodiansConfig = {
       lapangan: [...DEFAULT_LAPANGAN_CUSTODIANS],
-      pusat: [...DEFAULT_PUSAT_CUSTODIANS]
+      pusat: [...DEFAULT_PUSAT_CUSTODIANS],
+      lapanganRoles: { ...DEFAULT_LAPANGAN_ROLES },
+      lapanganInactive: []
     };
 
     await persistConfig(resetConfig, 'Daftar pemegang petty cash berhasil dikembalikan ke standar resmi.');
@@ -438,7 +533,7 @@ export const PettyCashHoldersModal: React.FC<PettyCashHoldersModalProps> = ({
               </div>
             </div>
 
-            <div className="flex gap-2">
+            <div className="flex flex-col sm:flex-row gap-2">
               <input
                 type="text"
                 placeholder={
@@ -450,6 +545,17 @@ export const PettyCashHoldersModal: React.FC<PettyCashHoldersModalProps> = ({
                 value={newHolderName}
                 onChange={(e) => setNewHolderName(e.target.value)}
               />
+              {targetCategory === 'lapangan' && (
+                <select
+                  value={newHolderRole}
+                  onChange={(e) => setNewHolderRole(e.target.value)}
+                  className="bg-white border border-stone-300 rounded-xl px-3 py-2 text-xs font-bold text-stone-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                  title="Jabatan Personel Lapangan"
+                >
+                  <option value="Staff Lapangan">Staff Lapangan</option>
+                  <option value="Manager Lapangan">Manager Lapangan</option>
+                </select>
+              )}
               <button
                 type="submit"
                 disabled={isSaving || !newHolderName.trim()}
@@ -486,19 +592,28 @@ export const PettyCashHoldersModal: React.FC<PettyCashHoldersModalProps> = ({
                 <div className="divide-y divide-stone-100 bg-white rounded-xl border border-stone-200 overflow-hidden shadow-3xs">
                   {config.lapangan.map((name, index) => {
                     const isEditing = editingTarget?.category === 'lapangan' && editingTarget?.index === index;
+                    const roleLabel = getLapanganWorkerRole(name, config);
+                    const active = isLapanganWorkerActive(name, config);
                     return (
                       <div
                         key={`lapangan-${index}`}
-                        className="p-3 flex items-center justify-between gap-3 hover:bg-stone-50/80 transition"
+                        className={`p-3 flex items-center justify-between gap-3 transition ${active ? 'hover:bg-stone-50/80' : 'bg-stone-50/90 opacity-70'}`}
                       >
                         {isEditing ? (
-                          <div className="flex items-center gap-2 flex-1">
+                          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 flex-1">
                             <input
                               type="text"
-                              className="flex-1 bg-white border border-emerald-500 rounded-lg px-2.5 py-1 text-xs font-bold text-stone-900 focus:outline-none"
+                              className="flex-1 min-w-[140px] bg-white border border-emerald-500 rounded-lg px-2.5 py-1 text-xs font-bold text-stone-900 focus:outline-none"
                               value={editingName}
                               onChange={(e) => setEditingName(e.target.value)}
                               autoFocus
+                            />
+                            <input
+                              type="text"
+                              className="w-40 bg-white border border-emerald-400 rounded-lg px-2.5 py-1 text-xs font-semibold text-stone-800 focus:outline-none"
+                              value={editingRole}
+                              onChange={(e) => setEditingRole(e.target.value)}
+                              placeholder="Jabatan..."
                             />
                             <button
                               onClick={handleSaveEdit}
@@ -518,18 +633,41 @@ export const PettyCashHoldersModal: React.FC<PettyCashHoldersModalProps> = ({
                           </div>
                         ) : (
                           <>
-                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                            <div className="flex items-center gap-2.5 min-w-0 flex-1 flex-wrap">
                               <span className="w-6 h-6 rounded-lg bg-emerald-100 text-emerald-800 font-mono font-bold text-[10px] flex items-center justify-center shrink-0">
                                 {index + 1}
                               </span>
                               <span className="text-xs font-black text-stone-900 truncate">
                                 {name}
                               </span>
-                              <span className="text-[9px] font-mono font-bold bg-emerald-50 text-emerald-700 px-1.5 py-0.2 rounded border border-emerald-200">
-                                Lapangan
+                              <span
+                                className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                                  roleLabel.toLowerCase().includes('manager')
+                                    ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                    : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                }`}
+                              >
+                                <Briefcase size={10} />
+                                <span>{roleLabel}</span>
                               </span>
+                              {!active && (
+                                <span className="text-[9px] font-bold bg-stone-200 text-stone-700 px-1.5 py-0.5 rounded">
+                                  Non-aktif
+                                </span>
+                              )}
                             </div>
                             <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                onClick={() => handleToggleLapanganActive(name)}
+                                className={`p-1.5 rounded-lg transition cursor-pointer ${
+                                  active
+                                    ? 'hover:bg-amber-50 text-amber-700 hover:text-amber-900'
+                                    : 'hover:bg-emerald-50 text-emerald-700 hover:text-emerald-900'
+                                }`}
+                                title={active ? 'Nonaktifkan personel lapangan' : 'Aktifkan kembali personel lapangan'}
+                              >
+                                {active ? <UserX size={13} /> : <UserCheck size={13} />}
+                              </button>
                               <button
                                 onClick={() => handleSwitchCategory('lapangan', index)}
                                 className="p-1.5 hover:bg-amber-50 rounded-lg text-amber-700 hover:text-amber-900 transition cursor-pointer"
@@ -540,7 +678,7 @@ export const PettyCashHoldersModal: React.FC<PettyCashHoldersModalProps> = ({
                               <button
                                 onClick={() => handleStartEdit('lapangan', index)}
                                 className="p-1.5 hover:bg-stone-200 rounded-lg text-stone-600 hover:text-stone-900 transition cursor-pointer"
-                                title="Edit Nama"
+                                title="Edit Nama & Jabatan"
                               >
                                 <Edit2 size={13} />
                               </button>

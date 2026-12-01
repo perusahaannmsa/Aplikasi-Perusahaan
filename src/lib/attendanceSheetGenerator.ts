@@ -31,7 +31,8 @@ export function generateWeeklyReportHTML(
 ): string {
   const dates = getSafeDates(report.weekStartDate);
   const dayNames = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat"];
-  const workerMap = new Map(workers.map((w) => [w.id, w]));
+  const activeHoWorkers = workers.filter((w) => w.isActive !== false && w.workerCategory !== "lapangan");
+  const workerMap = new Map(activeHoWorkers.map((w) => [w.id, w]));
 
   // Fix duplicated validRecords by grabbing the first one for each workerId
   const uniqueRecordsMap = new Map();
@@ -498,8 +499,9 @@ export function generateAttendanceExcelBlob(
   const dates = getSafeDates(weekStartDate);
   const dayNames = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat"];
 
-  // Helper mapping
-  const workerMap = new Map(workers.map((w) => [w.id, w]));
+  // Helper mapping (hanya Karyawan HO aktif yang terhitung dalam Uang Makan)
+  const activeHoWorkers = workers.filter((w) => w.isActive !== false && w.workerCategory !== "lapangan");
+  const workerMap = new Map(activeHoWorkers.map((w) => [w.id, w]));
 
   const validRecords = records.filter((r) => workerMap.has(r.workerId));
 
