@@ -13,8 +13,13 @@ export {
 export {
   calculateTaxDueDate,
   syncInvoiceSubmissionToAgenda,
+  syncSpecialTransactionToAgenda,
+  removeSpecialTransactionFromAgenda,
   formatTransactionsSummaryNote,
   isExplicitBuktiPotongInvoice,
+  isInvoiceDjpReported,
+  isAutoDjpBupotAgendaItem,
+  filterOutAutoDjpBupotAgendaItems,
   DJP_BUKTI_POTONG_CUTOFF_DATE,
   DJP_BUKTI_POTONG_CUTOFF_ISO,
   INDONESIAN_MONTHS

@@ -489,6 +489,9 @@ export const SubmissionForm: React.FC<SubmissionFormProps> = ({
   const [isInvoiceNumberCustom, setIsInvoiceNumberCustom] = useState(false);
   const [isInvoiceAmountCustom, setIsInvoiceAmountCustom] = useState(false);
   const [sendToAgenda, setSendToAgenda] = useState(true);
+  const [specialAgendaReminder, setSpecialAgendaReminder] = useState(false);
+  const [specialAgendaDueDate, setSpecialAgendaDueDate] = useState('');
+  const [specialAgendaNote, setSpecialAgendaNote] = useState('');
 
   // Petty Cash & SPPD fields
   const [isPettyCash, setIsPettyCash] = useState(false);
@@ -1270,6 +1273,9 @@ export const SubmissionForm: React.FC<SubmissionFormProps> = ({
       const initItemsTotal = (initialSubmission.items || []).reduce((s, it) => s + (Number(it.total) || 0), 0);
       setIsInvoiceAmountCustom(Boolean(initialSubmission.invoiceAmount !== undefined && (initialSubmission.invoiceAmount as any) !== '' && Number(initialSubmission.invoiceAmount) !== initItemsTotal));
       setSendToAgenda(initialSubmission.sendToAgenda !== false);
+      setSpecialAgendaReminder(Boolean(initialSubmission.specialAgendaReminder));
+      setSpecialAgendaDueDate(initialSubmission.specialAgendaDueDate || initialSubmission.tanggal || '');
+      setSpecialAgendaNote(initialSubmission.specialAgendaNote || '');
       setIsPettyCash(initialSubmission.isPettyCash || false);
       setPettyCashCustodian(initialSubmission.pettyCashCustodian || '');
       const existingPc = initialSubmission.pettyCashFile || 
@@ -2496,11 +2502,14 @@ export const SubmissionForm: React.FC<SubmissionFormProps> = ({
           ? (invoiceAmount !== '' && !isNaN(Number(invoiceAmount)) ? Number(invoiceAmount) : calculatedGrandTotal)
           : (invoiceAmount !== '' ? Number(invoiceAmount) : undefined),
         sendToAgenda: isInvoice ? sendToAgenda : false,
-        taxBuktiPotongRequired: isInvoice ? sendToAgenda : false,
-        taxReminderActivatedAt: isInvoice && sendToAgenda
+        taxBuktiPotongRequired: isInvoice ? true : false,
+        taxReminderActivatedAt: isInvoice
           ? (initialSubmission?.taxReminderActivatedAt || new Date().toISOString())
           : initialSubmission?.taxReminderActivatedAt,
         agendaItemId: initialSubmission?.agendaItemId,
+        specialAgendaReminder: Boolean(specialAgendaReminder),
+        specialAgendaDueDate: specialAgendaReminder ? (specialAgendaDueDate || tanggal) : undefined,
+        specialAgendaNote: specialAgendaReminder ? (specialAgendaNote.trim() || undefined) : undefined,
         pph23Rate: initialSubmission?.pph23Rate,
         pph23Amount: initialSubmission?.pph23Amount,
         dppAmount: initialSubmission?.dppAmount,
@@ -3634,7 +3643,7 @@ export const SubmissionForm: React.FC<SubmissionFormProps> = ({
               <FileText size={16} className="text-amber-600 shrink-0" />
               <div>
                 <span className="font-bold text-stone-900">Apakah transaksi ini berupa Tagihan / Invoice Vendor?</span>
-                <p className="text-[11px] text-stone-500">Klik tombol di samping agar otomatis masuk pengingat <strong>Wajib Buat &amp; Lapor Bukti Potong DJP (Menu Bulanan &amp; Agenda)</strong> sebelum tanggal 5 bulan berikutnya.</p>
+                <p className="text-[11px] text-stone-500">Klik tombol di samping agar otomatis masuk kolom <strong>Wajib Bupot DJP (&lt; Tgl 5 bulan berikutnya)</strong> di Menu Bulanan.</p>
               </div>
             </div>
             <button
@@ -3771,41 +3780,25 @@ export const SubmissionForm: React.FC<SubmissionFormProps> = ({
                   </div>
                 </div>
 
-                {/* KOTAK PENGINGAT WAJIB BUKTI POTONG DJP (< TGL 5 BULAN BERIKUTNYA) */}
+                {/* KOTAK INFO OTOMATIS WAJIB BUKTI POTONG DJP (< TGL 5 BULAN BERIKUTNYA) */}
                 {(() => {
                   const taxInfo = calculateTaxDueDate(tanggal);
                   return (
                     <div className="p-4 bg-gradient-to-br from-rose-500/10 via-amber-500/10 to-white border border-amber-400 rounded-2xl shadow-3xs">
                       <div className="flex items-start gap-3">
-                        <input
-                          id="cb-send-to-agenda"
-                          type="checkbox"
-                          checked={sendToAgenda}
-                          onChange={(e) => setSendToAgenda(e.target.checked)}
-                          className="mt-1 w-4 h-4 text-amber-600 rounded-md border-stone-300 focus:ring-amber-500 cursor-pointer accent-amber-600 shrink-0"
-                        />
+                        <Receipt size={18} className="text-rose-600 shrink-0 mt-0.5" />
                         <div className="space-y-1.5 flex-1">
-                          <label htmlFor="cb-send-to-agenda" className="cursor-pointer">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-xs font-black text-stone-900 uppercase tracking-wide flex items-center gap-1.5">
-                                <Calendar size={13} className="text-rose-600" />
-                                Buatkan Pengingat Wajib Lapor Bukti Potong ke DJP (Menu Bulanan &amp; Agenda)
-                              </span>
-                              <span className="px-2.5 py-0.5 text-[10px] font-mono font-black bg-rose-600 text-white rounded-full">
-                                Wajib Sebelum 5 {taxInfo.nextMonthName} {taxInfo.nextYear}
-                              </span>
-                            </div>
-                            <p className="text-[11px] text-stone-700 mt-1 leading-relaxed">
-                              <strong>Sifatnya Wajib:</strong> Sistem otomatis mencatat Invoice Masa <strong>{taxInfo.monthName} {taxInfo.year}</strong> ini ke <strong>Menu Bulanan &amp; Agenda</strong> agar dibuatkan dan dilaporkan Bukti Potong pajaknya ke DJP paling lambat <strong>sebelum tanggal 5 {taxInfo.nextMonthName} {taxInfo.nextYear}</strong>.
-                            </p>
-                          </label>
-
-                          <div className="p-2.5 bg-white/85 border border-amber-200/80 rounded-xl text-[10.5px] text-stone-600 flex items-start gap-2">
-                            <Clock size={13} className="text-amber-600 shrink-0 mt-0.5" />
-                            <p>
-                              <strong>Pengingat Terpadu Menu Bulanan:</strong> Setelah transaksi disimpan, tagihan invoice ini langsung muncul pada daftar <strong>Wajib Bukti Potong DJP (&lt; Tgl 5)</strong> di Menu Bulanan hingga Anda tandai sudah dilaporkan ke DJP.
-                            </p>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-black text-stone-900 uppercase tracking-wide flex items-center gap-1.5">
+                              Otomatis Masuk Kolom Wajib Bupot DJP
+                            </span>
+                            <span className="px-2.5 py-0.5 text-[10px] font-mono font-black bg-rose-600 text-white rounded-full">
+                              Wajib Sebelum 5 {taxInfo.nextMonthName} {taxInfo.nextYear}
+                            </span>
                           </div>
+                          <p className="text-[11px] text-stone-700 leading-relaxed">
+                            Seluruh transaksi <strong>Invoice Masa {taxInfo.monthName} {taxInfo.year}</strong> otomatis masuk ke kolom <strong>Wajib Bupot DJP (&lt; Tgl 5)</strong> agar dibuatkan &amp; dilaporkan Bukti Potong pajaknya ke DJP (Coretax) tanpa mencemari kolom Agenda Kerja.
+                          </p>
                         </div>
                       </div>
                     </div>
@@ -4007,6 +4000,69 @@ export const SubmissionForm: React.FC<SubmissionFormProps> = ({
             )}
           </div>
         )}
+
+        {/* PENANDA TRANSAKSI KHUSUS UNTUK AGENDA & PENGINGAT TUGAS */}
+        <div className={`rounded-2xl border p-4 transition ${
+          specialAgendaReminder
+            ? 'bg-amber-50/70 border-amber-400 shadow-3xs'
+            : 'bg-stone-50/50 border-stone-200'
+        }`}>
+          <label className="flex items-start gap-3 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={specialAgendaReminder}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                setSpecialAgendaReminder(checked);
+                if (checked && !specialAgendaDueDate) {
+                  setSpecialAgendaDueDate(tanggal || new Date().toISOString().split('T')[0]);
+                }
+              }}
+              className="mt-0.5 w-4 h-4 rounded border-stone-300 text-amber-600 focus:ring-amber-500 accent-amber-600 cursor-pointer shrink-0"
+            />
+            <div className="space-y-1 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-black text-stone-900">
+                  Tandai sebagai Transaksi Khusus (Masuk Kolom Agenda &amp; Pengingat Tugas)
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-stone-200 text-stone-700 text-[10px] font-bold">
+                  Opsional
+                </span>
+              </div>
+              <p className="text-[11px] text-stone-500">
+                Centang hanya jika transaksi ini perlu dipantau khusus di kolom <strong>Agenda &amp; Pengingat Tugas</strong> (seluruh Invoice rutin tetap otomatis masuk ke kolom Wajib Bupot DJP).
+              </p>
+            </div>
+          </label>
+
+          {specialAgendaReminder && (
+            <div className="mt-3 pt-3 border-t border-amber-200 grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold text-stone-700 mb-1">
+                  Tanggal Pengingat / Jatuh Tempo Agenda
+                </label>
+                <input
+                  type="date"
+                  value={specialAgendaDueDate || tanggal}
+                  onChange={(e) => setSpecialAgendaDueDate(e.target.value)}
+                  className="w-full px-3 py-1.5 text-xs bg-white border border-amber-300 rounded-xl font-mono text-stone-900"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-stone-700 mb-1">
+                  Catatan Pengingat Khusus (Opsional)
+                </label>
+                <input
+                  type="text"
+                  value={specialAgendaNote}
+                  onChange={(e) => setSpecialAgendaNote(e.target.value)}
+                  placeholder="Contoh: Follow up faktur pajak / konfirmasi direksi"
+                  className="w-full px-3 py-1.5 text-xs bg-white border border-amber-300 rounded-xl text-stone-900"
+                />
+              </div>
+            </div>
+          )}
+        </div>
 
         {/* SECTION FORM SLIP GAJI (Conditional when jenisPengajuan includes "gaji" or "Gaji") */}
         {(jenisPengajuan.toLowerCase().includes('gaji') || !!namaKaryawanSalary) && (

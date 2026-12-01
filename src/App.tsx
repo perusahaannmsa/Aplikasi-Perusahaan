@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Submission, SubmissionItem, PettyCashReport, TransactionType, NpwpRecord, AgendaItem, Project, ProjectRabItem, ProjectExpense, InternalMemo, EmployeeLoan, MonthlyRecurringTransaction } from './types';
+import { Submission, SubmissionItem, PettyCashReport, TransactionType, NpwpRecord, AgendaItem, AgendaCategory, AgendaPriority, Project, ProjectRabItem, ProjectExpense, InternalMemo, EmployeeLoan, MonthlyRecurringTransaction } from './types';
 import { INITIAL_SUBMISSIONS } from './data/initialData';
 import { INITIAL_AGENDA_ITEMS } from './data/initialAgenda';
 import { SubmissionsList } from './components/SubmissionsList';
@@ -56,7 +56,18 @@ import {
 } from './utils/monthlyTransactions';
 import { ThemeSelectorModal, AppTheme } from './components/ThemeSelectorModal';
 import { getSynchronizedAttendanceWorkers, getSavedEmployeeLoans, saveEmployeeLoans, isLoanSubmission, syncLoansWithSubmissions } from './utils/loanUtils';
-import { isPettyCashSubmission, getPettyCashCustodian, isInvoiceSubmission, isExplicitBuktiPotongInvoice, syncInvoiceSubmissionToAgenda, formatDateIndonesian } from './utils';
+import {
+  isPettyCashSubmission,
+  getPettyCashCustodian,
+  isInvoiceSubmission,
+  isExplicitBuktiPotongInvoice,
+  isInvoiceDjpReported,
+  isAutoDjpBupotAgendaItem,
+  filterOutAutoDjpBupotAgendaItems,
+  syncSpecialTransactionToAgenda,
+  removeSpecialTransactionFromAgenda,
+  formatDateIndonesian
+} from './utils';
 import { areNamesSimilar, toTitleCase } from './utils/nameConsolidation';
 import { deleteSubmissionDriveFolder } from './utils/googleDriveCleaner';
 import {
@@ -397,7 +408,9 @@ export default function App() {
       const stored = localStorage.getItem('nmsa_agenda_items_v1');
       if (stored) {
         const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return filterOutAutoDjpBupotAgendaItems(parsed);
+        }
       }
       return [];
     } catch (e) {
@@ -581,8 +594,8 @@ export default function App() {
           return Array.from(map.values());
         });
       }
-      if (settings.agendaItems && Array.isArray(settings.agendaItems) && settings.agendaItems.length > 0) {
-        setAgendaItems(settings.agendaItems);
+      if (settings.agendaItems && Array.isArray(settings.agendaItems)) {
+        setAgendaItems(filterOutAutoDjpBupotAgendaItems(settings.agendaItems));
       }
       if (settings.theme && ['classic', 'gold-dark', 'emerald', 'slate', 'sunset', 'nordic', 'cyberpunk', 'cozy'].includes(settings.theme)) {
         setTheme(settings.theme as any);
@@ -640,9 +653,10 @@ export default function App() {
                   return merged;
                 });
               }
-              if (fbData.agendaItems && Array.isArray(fbData.agendaItems) && fbData.agendaItems.length > 0) {
-                setAgendaItems(fbData.agendaItems);
-                localStorage.setItem('nmsa_agenda_items_v1', JSON.stringify(fbData.agendaItems));
+              if (fbData.agendaItems && Array.isArray(fbData.agendaItems)) {
+                const cleanedAg = filterOutAutoDjpBupotAgendaItems(fbData.agendaItems);
+                setAgendaItems(cleanedAg);
+                localStorage.setItem('nmsa_agenda_items_v1', JSON.stringify(cleanedAg));
               }
               if (fbData.monthlyTransactions && Array.isArray(fbData.monthlyTransactions)) {
                 const delIds = Array.from(new Set([...deletedMonthlyIds, ...((fbData.deletedMonthlyIds || []) as string[]).map(String)]));
@@ -757,9 +771,10 @@ export default function App() {
                 return merged;
               });
             }
-            if (raw.agendaItems && Array.isArray(raw.agendaItems) && raw.agendaItems.length > 0) {
-              setAgendaItems(raw.agendaItems);
-              localStorage.setItem('nmsa_agenda_items_v1', JSON.stringify(raw.agendaItems));
+            if (raw.agendaItems && Array.isArray(raw.agendaItems)) {
+              const cleanedAg = filterOutAutoDjpBupotAgendaItems(raw.agendaItems);
+              setAgendaItems(cleanedAg);
+              localStorage.setItem('nmsa_agenda_items_v1', JSON.stringify(cleanedAg));
             }
             if (raw.monthlyTransactions && Array.isArray(raw.monthlyTransactions)) {
               const delIds = Array.from(new Set([...deletedMonthlyIds, ...((raw.deletedMonthlyIds || []) as string[]).map(String)]));
@@ -1248,9 +1263,10 @@ export default function App() {
   };
 
   const handleSaveAgendaItems = async (newItems: AgendaItem[]) => {
-    setAgendaItems(newItems);
+    const cleanedItems = filterOutAutoDjpBupotAgendaItems(newItems);
+    setAgendaItems(cleanedItems);
     try {
-      localStorage.setItem('nmsa_agenda_items_v1', JSON.stringify(newItems));
+      localStorage.setItem('nmsa_agenda_items_v1', JSON.stringify(cleanedItems));
     } catch (e) {
       console.error('Gagal menyimpan agenda ke localStorage:', e);
     }
@@ -1259,17 +1275,81 @@ export default function App() {
       await fetch('/api/unified-storage', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ agendaItems: newItems })
+        body: JSON.stringify({ agendaItems: cleanedItems })
       });
     } catch (err) {
       console.warn('Gagal sinkronisasi agenda ke unified storage:', err);
     }
 
     try {
-      await saveCompanySettingsToFirestore({ agendaItems: newItems });
+      await saveCompanySettingsToFirestore({ agendaItems: cleanedItems });
     } catch (err) {
       console.warn('Gagal sinkronisasi agenda ke Firestore:', err);
     }
+  };
+
+  const handleToggleSpecialAgenda = async (
+    targetSub: Submission,
+    options: {
+      enable: boolean;
+      title?: string;
+      category?: AgendaCategory;
+      priority?: AgendaPriority;
+      dueDate?: string;
+      note?: string;
+    }
+  ) => {
+    const nowIso = new Date().toISOString();
+    let affectedAgendaId = targetSub.agendaItemId;
+    let nextAgenda: AgendaItem[];
+
+    if (options.enable) {
+      const res = syncSpecialTransactionToAgenda(targetSub, agendaItems, {
+        userFullName: userProfile?.fullName,
+        title: options.title,
+        category: options.category,
+        priority: options.priority,
+        dueDate: options.dueDate,
+        note: options.note,
+      });
+      nextAgenda = res.updatedAgendaItems;
+      affectedAgendaId = res.affectedAgendaId;
+    } else {
+      nextAgenda = removeSpecialTransactionFromAgenda(targetSub.id, targetSub.kode, agendaItems);
+      affectedAgendaId = undefined;
+    }
+
+    const updatedSub: Submission = {
+      ...targetSub,
+      specialAgendaReminder: options.enable,
+      specialAgendaDueDate: options.enable ? (options.dueDate || targetSub.tanggal) : undefined,
+      specialAgendaNote: options.enable ? (options.note || undefined) : undefined,
+      agendaItemId: affectedAgendaId,
+      updatedAt: nowIso,
+    };
+
+    const nextSubmissions = submissions.map((s) => (s.id === updatedSub.id ? updatedSub : s));
+    saveSubmissionsToStorage(nextSubmissions);
+    if (activeSubmission && activeSubmission.id === updatedSub.id) {
+      setActiveSubmission(updatedSub);
+    }
+
+    await handleSaveAgendaItems(nextAgenda);
+
+    if (isFirebaseConfigured()) {
+      try {
+        await saveSubmissionToFirestore(updatedSub, userProfile?.companyId, userProfile?.companyName);
+      } catch (err) {
+        console.warn('Gagal sinkronisasi status Agenda Khusus ke Firestore:', err);
+      }
+    }
+    try {
+      fetch('/api/sync-submissions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ submission: updatedSub }),
+      }).catch(() => {});
+    } catch (_) {}
   };
 
   const handleToggleAgendaComplete = (id: string) => {
@@ -1826,7 +1906,7 @@ export default function App() {
     const cleanComp = (userProfile?.companyId || '').toLowerCase().trim();
     return submissions.filter((s) => {
       if (!isExplicitBuktiPotongInvoice(s)) return false;
-      if (s.djpReported) return false;
+      if (isInvoiceDjpReported(s)) return false;
       if (cleanComp && s.companyId && s.companyId.toLowerCase().trim() !== cleanComp) return false;
       return true;
     });
@@ -1836,28 +1916,12 @@ export default function App() {
 
   const agendaDueCount = useMemo(() => {
     const today = new Date().toISOString().split('T')[0];
-    const coveredPeriods = new Set<string>();
-    const cleanComp = (userProfile?.companyId || '').toLowerCase().trim();
-    submissions.forEach((s) => {
-      if (!isExplicitBuktiPotongInvoice(s)) return;
-      if (cleanComp && s.companyId && s.companyId.toLowerCase().trim() !== cleanComp) return;
-      if (s.tanggal && /^\d{4}-\d{2}/.test(s.tanggal)) {
-        coveredPeriods.add(s.tanggal.slice(0, 7));
-      }
-    });
     return agendaItems.filter((item) => {
+      if (isAutoDjpBupotAgendaItem(item)) return false;
       if (item.status !== 'pending' || item.dueDate > today) return false;
-      if (
-        item.category === 'Pajak' &&
-        item.taxPeriod &&
-        coveredPeriods.has(item.taxPeriod) &&
-        (item.id.startsWith('agenda_djp_bupot_') || (item.title || '').toLowerCase().includes('bukti potong djp'))
-      ) {
-        return false;
-      }
       return true;
     }).length;
-  }, [agendaItems, submissions, userProfile?.companyId]);
+  }, [agendaItems]);
 
   const handleCreateVoucherFromMonthly = (item: MonthlyRecurringTransaction, targetMonth: string) => {
     const todayParts = getJakartaTodayParts();
@@ -3675,19 +3739,28 @@ export default function App() {
       }
     }
 
-    // Hanya catat pengingat Wajib Bukti Potong DJP (< Tgl 5 bulan berikutnya) untuk transaksi Invoice
-    // yang secara eksplisit ditandai "Tandai Sebagai Invoice" oleh pengguna (mulai cutoff ke depan).
-    if (isExplicitBuktiPotongInvoice(savedSub)) {
+    // Seluruh transaksi Invoice otomatis terbaca di kolom Wajib Bupot DJP (< Tgl 5) dan tidak dimasukkan ke Agenda.
+    // Kolom Agenda & Pengingat Tugas hanya mencatat transaksi KHUSUS yang ditandai eksplisit oleh pengguna.
+    if (savedSub.specialAgendaReminder === true) {
       try {
-        const { updatedAgendaItems, affectedAgendaId, isNew, dueDateFormatted } = syncInvoiceSubmissionToAgenda(
+        const { updatedAgendaItems, affectedAgendaId, isNew } = syncSpecialTransactionToAgenda(
           savedSub,
           agendaItems,
-          userProfile?.fullName
+          { userFullName: userProfile?.fullName }
         );
         await handleSaveAgendaItems(updatedAgendaItems);
-        console.log(`[Agenda Tax Sync] Berhasil ${isNew ? 'membuat' : 'memperbarui'} pengingat Wajib Bukti Potong DJP (${dueDateFormatted}, ID: ${affectedAgendaId})`);
+        console.log(`[Special Agenda Sync] Berhasil ${isNew ? 'menambahkan' : 'memperbarui'} transaksi khusus di Agenda (ID: ${affectedAgendaId})`);
       } catch (agendaErr) {
-        console.warn('Gagal sinkronisasi pengingat Bukti Potong DJP ke agenda:', agendaErr);
+        console.warn('Gagal sinkronisasi transaksi khusus ke agenda:', agendaErr);
+      }
+    } else {
+      const cleanedSpecial = removeSpecialTransactionFromAgenda(savedSub.id, savedSub.kode, agendaItems);
+      if (cleanedSpecial.length !== agendaItems.length) {
+        try {
+          await handleSaveAgendaItems(cleanedSpecial);
+        } catch (agendaErr) {
+          console.warn('Gagal membersihkan transaksi khusus dari agenda:', agendaErr);
+        }
       }
     }
 
@@ -4764,7 +4837,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  setBulananInitialTab('all');
+                  setBulananInitialTab('bupot_djp');
                   setView('bulanan');
                   setTimeout(() => document.getElementById('section-bupot-djp')?.scrollIntoView({ behavior: 'smooth' }), 120);
                 }}
@@ -4791,6 +4864,7 @@ export default function App() {
             onPreviewTwoWaySync={handlePreviewTwoWaySync}
             onExecuteTwoWaySync={handleExecuteTwoWaySync}
             onBulkUpdateSubmissions={handleBulkUpdateSubmissions}
+            onToggleSpecialAgenda={handleToggleSpecialAgenda}
             unsyncedSubmissionIds={unsyncedSubmissionIds}
             cloudSyncedIds={cloudSyncedIds}
             uploadingSubmissionIds={uploadingSubIds}

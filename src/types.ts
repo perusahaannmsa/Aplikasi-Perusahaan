@@ -74,6 +74,9 @@ export interface Submission {
   djpReportedAt?: string; // ISO timestamp pelaporan DJP
   djpReportedBy?: string; // Nama petugas yang melaporkan ke DJP
   djpReportNote?: string; // Catatan pelaporan DJP / Coretax
+  specialAgendaReminder?: boolean; // Penanda eksplisit transaksi khusus masuk kolom Agenda & Pengingat Tugas
+  specialAgendaNote?: string; // Catatan pengingat khusus untuk Agenda
+  specialAgendaDueDate?: string; // Tenggat tanggal Agenda Khusus (YYYY-MM-DD)
   
   // PPh 23 & Bukti Potong (Coretax DJP) properties
   pph23Rate?: number; // Persentase tarif PPh 23 (default 2%)

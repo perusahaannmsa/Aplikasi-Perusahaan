@@ -18,7 +18,7 @@ import {
   VolumeX,
   Play
 } from 'lucide-react';
-import { formatDateIndonesian } from '../utils';
+import { formatDateIndonesian, isAutoDjpBupotAgendaItem } from '../utils';
 import { agendaSound } from '../utils/agendaAudioAlert';
 
 interface AgendaReminderBannerProps {
@@ -58,8 +58,9 @@ export function AgendaReminderBanner({
     agendaSound.playMelody();
   };
 
-  // Pending tasks that are due today or overdue
+  // Pending tasks that are due today or overdue (excluding auto DJP Bupot cards)
   const dueItems = agendaItems.filter(item => {
+    if (isAutoDjpBupotAgendaItem(item)) return false;
     if (item.status === 'completed') return false;
     return item.dueDate <= todayStr;
   }).sort((a, b) => {

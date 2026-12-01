@@ -19,7 +19,10 @@ import {
 } from '../utils/monthlyTransactions';
 import {
   calculateTaxDueDate,
+  filterOutAutoDjpBupotAgendaItems,
+  isAutoDjpBupotAgendaItem,
   isExplicitBuktiPotongInvoice,
+  isInvoiceDjpReported,
 } from '../utils/agendaTaxSync';
 import { AgendaManager } from './AgendaManager';
 import { CoretaxVoucherViewerModal } from './CoretaxVoucherViewerModal';
@@ -185,18 +188,44 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
 
   const cleanCompany = (activeCompanyId || userProfile?.companyId || 'nmsa').toLowerCase().trim();
 
-  // Strict explicit opt-in & forward-only DJP Bukti Potong (< Tgl 5 bulan berikutnya) invoices
+  // Seluruh transaksi Invoice otomatis terbaca di kolom Wajib Bupot DJP (< Tgl 5 bulan berikutnya)
+  const legacyDjpLinkedCodes = useMemo(() => {
+    const codeSet = new Set<string>();
+    (agendaItems || []).forEach((item) => {
+      if (!isAutoDjpBupotAgendaItem(item)) return;
+      if (item.voucherCode) {
+        item.voucherCode.split(',').forEach((c) => {
+          const clean = c.trim().toLowerCase();
+          if (clean) codeSet.add(clean);
+        });
+      }
+      if (Array.isArray(item.linkedVoucherCodes)) {
+        item.linkedVoucherCodes.forEach((c) => {
+          const clean = String(c || '').trim().toLowerCase();
+          if (clean) codeSet.add(clean);
+        });
+      }
+    });
+    return codeSet;
+  }, [agendaItems]);
+
   const explicitDjpInvoices = useMemo(() => {
     return (submissions || [])
       .filter((sub) => {
-        if (!isExplicitBuktiPotongInvoice(sub)) return false;
         const sc = (sub.companyId || cleanCompany).toLowerCase().trim();
         if (sub.companyId && sc !== cleanCompany) return false;
-        return true;
+        const kodeLow = String(sub.kode || '').trim().toLowerCase();
+        const idLow = String(sub.id || '').trim().toLowerCase();
+        const invLow = String(sub.invoiceNumber || '').trim().toLowerCase();
+        const inLegacyDjpAgenda =
+          (kodeLow && legacyDjpLinkedCodes.has(kodeLow)) ||
+          (idLow && legacyDjpLinkedCodes.has(idLow)) ||
+          (invLow && legacyDjpLinkedCodes.has(invLow));
+        return isExplicitBuktiPotongInvoice(sub) || inLegacyDjpAgenda;
       })
       .map((sub) => {
         const taxDue = calculateTaxDueDate(sub.tanggal);
-        const isReported = Boolean(sub.djpReported);
+        const isReported = isInvoiceDjpReported(sub);
         const todayMs = Date.parse(`${today.dateStr}T00:00:00Z`) || Date.now();
         const dueMs = Date.parse(`${taxDue.dueDate}T00:00:00Z`) || todayMs;
         const daysLeft = Math.round((dueMs - todayMs) / (1000 * 60 * 60 * 24));
@@ -219,7 +248,7 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
         if (a.isReported !== b.isReported) return a.isReported ? 1 : -1;
         return a.taxDue.dueDate.localeCompare(b.taxDue.dueDate) || String(b.sub.tanggal || '').localeCompare(String(a.sub.tanggal || ''));
       });
-  }, [submissions, cleanCompany, today.dateStr]);
+  }, [submissions, cleanCompany, today.dateStr, legacyDjpLinkedCodes]);
 
   const bupotStats = useMemo(() => {
     const total = explicitDjpInvoices.length;
@@ -236,21 +265,8 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
   }, [explicitDjpInvoices]);
 
   const effectiveAgendaItems = useMemo(() => {
-    const coveredSet = new Set(bupotAvailablePeriods);
-    return (agendaItems || []).filter((item) => {
-      if (
-        coveredSet.size > 0 &&
-        item.category === 'Pajak' &&
-        item.taxPeriod &&
-        coveredSet.has(item.taxPeriod) &&
-        (item.id.startsWith('agenda_djp_bupot_') ||
-          (item.title || '').toLowerCase().includes('bukti potong djp'))
-      ) {
-        return false;
-      }
-      return true;
-    });
-  }, [agendaItems, bupotAvailablePeriods]);
+    return filterOutAutoDjpBupotAgendaItems(agendaItems || []);
+  }, [agendaItems]);
 
   const agendaStats = useMemo(() => {
     const activeCount = effectiveAgendaItems.filter((it) => it.status === 'pending').length;
@@ -927,7 +943,7 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
             </span>
           </div>
           <div className="mt-1 text-[11px] text-stone-500 truncate">
-            Invoice ditandai wajib lapor Coretax
+            Seluruh transaksi Invoice wajib lapor Coretax
           </div>
         </button>
 
@@ -948,7 +964,7 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
             </span>
           </div>
           <div className="mt-1 text-[11px] text-stone-500 truncate">
-            Klik untuk fokus ke daftar tugas
+            Tugas manual &amp; transaksi khusus ditandai
           </div>
         </button>
       </div>
@@ -1337,7 +1353,7 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
                 Wajib Buat &amp; Lapor Bukti Potong Pajak ke DJP
               </h3>
               <p className="text-xs text-stone-300 max-w-2xl">
-                Transaksi berjenis <strong>Invoice</strong> yang Anda tandai untuk dibuatkan Bukti Potong DJP (batas pelaporan sebelum tanggal 5 bulan berikutnya).
+                Seluruh transaksi berjenis <strong>Invoice</strong> otomatis masuk ke daftar ini untuk dibuatkan &amp; dilaporkan Bukti Potong pajaknya ke DJP (batas pelaporan sebelum tanggal 5 bulan berikutnya).
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1381,7 +1397,7 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
                   onChange={(e) => setBupotPeriodFilter(e.target.value)}
                   className="px-3 py-2 rounded-xl border border-stone-200 bg-stone-50 text-xs font-bold text-stone-800 outline-none cursor-pointer"
                 >
-                  <option value="ALL">Semua Masa Pajak (Mulai Nov 2026)</option>
+                  <option value="ALL">Semua Masa Pajak</option>
                   {bupotAvailablePeriods.map((p) => (
                     <option key={p} value={p}>
                       Masa Pajak: {formatMonthKeyIndonesian(p)}
@@ -1411,7 +1427,7 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
                     Belum Ada Invoice Wajib Bukti Potong DJP
                   </h4>
                   <p className="text-[11px] text-stone-500">
-                    Saat membuat Voucher Invoice dan mencentang &ldquo;Tandai Sebagai Invoice (Wajib Lapor Bupot DJP)&rdquo;, daftar tagihannya otomatis muncul di sini.
+                    Setiap transaksi berjenis Invoice otomatis muncul di daftar Wajib Bupot DJP ini.
                   </p>
                 </div>
               </div>
@@ -1642,6 +1658,17 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
             onSaveNpwpRecords={onSaveNpwpRecords}
             userProfile={userProfile}
             onOpenSubmissionForPrint={onViewVoucher}
+            onUnmarkSpecialTransaction={async (subIdOrKode) => {
+              if (!onUpdateSubmission) return;
+              const target = submissions.find((s) => s.id === subIdOrKode || s.kode === subIdOrKode);
+              if (!target || !target.specialAgendaReminder) return;
+              await onUpdateSubmission({
+                ...target,
+                specialAgendaReminder: false,
+                agendaItemId: undefined,
+                updatedAt: new Date().toISOString(),
+              });
+            }}
             onClose={onBackToList}
           />
         </section>

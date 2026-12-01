@@ -1,9 +1,9 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { Submission, ActivityLog } from '../types';
+import { Submission, ActivityLog, AgendaCategory, AgendaPriority } from '../types';
 import { formatRupiah, formatDateIndonesian, isPettyCashSubmission, getPettyCashCustodian, isInvoiceSubmission, sortSubmissionsDescending } from '../utils';
 import { getVoucherShareLink } from '../utils/appLinks';
-import { Search, Eye, Edit2, Trash2, Calendar, MapPin, DollarSign, Plus, Copy, RefreshCw, Cloud, CloudUpload, FileText, Database, History, FileSpreadsheet, CheckCircle, AlertCircle, Printer, Check, ExternalLink, Coins, User, Bell, ChevronDown, Sparkles, Share2, Send, MoreVertical, Receipt, Building2, X, AlertTriangle, Info, Layers, Filter, CreditCard, Star, Download, RotateCcw, SlidersHorizontal, EyeOff, ArrowLeftRight, Loader2 } from 'lucide-react';
+import { Search, Eye, Edit2, Trash2, Calendar, CalendarDays, MapPin, DollarSign, Plus, Copy, RefreshCw, Cloud, CloudUpload, FileText, Database, History, FileSpreadsheet, CheckCircle, AlertCircle, Printer, Check, ExternalLink, Coins, User, Bell, ChevronDown, Sparkles, Share2, Send, MoreVertical, Receipt, Building2, X, AlertTriangle, Info, Layers, Filter, CreditCard, Star, Download, RotateCcw, SlidersHorizontal, EyeOff, ArrowLeftRight, Loader2 } from 'lucide-react';
 import { loadActivityLogsFromFirestore, isFirebaseConfigured, triggerGoogleDriveAutoRefresh } from '../firebase';
 import { LiveClock } from './LiveClock';
 import { normalizeText, extractYearMonth, normalizeExactTransactionCode, normalizeExactDateKey, getSubmissionTotalValue, TwoWaySyncPreview, TwoWaySyncResult } from '../utils/duplicateDetector';
@@ -34,6 +34,17 @@ interface SubmissionsListProps {
   userProfile?: any;
   onMarkAsPaid?: (id: string) => void;
   onBulkUpdateSubmissions?: (updatedSubs: Submission[], customNotice?: string) => Promise<void> | void;
+  onToggleSpecialAgenda?: (
+    submission: Submission,
+    options: {
+      enable: boolean;
+      title?: string;
+      category?: AgendaCategory;
+      priority?: AgendaPriority;
+      dueDate?: string;
+      note?: string;
+    }
+  ) => Promise<void> | void;
   layoutMode?: 'standard' | 'spreadsheet' | 'audit_logs' | 'invoice_recap' | 'unpaid_outstanding' | 'petty_cash_recap';
   onLayoutModeChange?: (mode: 'standard' | 'spreadsheet' | 'audit_logs' | 'invoice_recap' | 'unpaid_outstanding' | 'petty_cash_recap') => void;
   pettyCashHolders?: string[];
@@ -73,6 +84,7 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
   userProfile,
   onMarkAsPaid,
   onBulkUpdateSubmissions,
+  onToggleSpecialAgenda,
   layoutMode: propLayoutMode,
   onLayoutModeChange,
   pettyCashHolders = [],
@@ -143,6 +155,13 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
 
   const [deleteConfirmSub, setDeleteConfirmSub] = useState<Submission | null>(null);
   const [deleteIncludeDrive, setDeleteIncludeDrive] = useState<boolean>(true);
+  const [specialAgendaModalSub, setSpecialAgendaModalSub] = useState<Submission | null>(null);
+  const [specialAgendaTitle, setSpecialAgendaTitle] = useState('');
+  const [specialAgendaCategory, setSpecialAgendaCategory] = useState<AgendaCategory>('Keuangan');
+  const [specialAgendaPriority, setSpecialAgendaPriority] = useState<AgendaPriority>('tinggi');
+  const [specialAgendaDueDate, setSpecialAgendaDueDate] = useState('');
+  const [specialAgendaNote, setSpecialAgendaNote] = useState('');
+  const [isSavingSpecialAgenda, setIsSavingSpecialAgenda] = useState(false);
   const didAutoExpandPeriodRef = useRef<boolean>(false);
 
   // Filter khusus duplikat ketat (100% sama: Tanggal, Nominal, Penerima & Jenis Transaksi, serta bulan sama beda tanggal)
@@ -3370,6 +3389,16 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
                           </span>
                         )}
 
+                        {sub.specialAgendaReminder && (
+                          <span
+                            className="inline-flex items-center gap-1 text-[9px] font-mono bg-indigo-600 text-white font-black px-2 py-0.5 rounded-md shadow-3xs uppercase"
+                            title="Transaksi khusus ditandai masuk Agenda & Pengingat Tugas"
+                          >
+                            <CalendarDays size={10} />
+                            <span>Agenda Khusus</span>
+                          </span>
+                        )}
+
                         {sub.isPettyCash && (
                           <span className="text-[9px] font-mono bg-violet-600 text-white font-black px-2 py-0.5 rounded-md shadow-3xs uppercase">
                             Petty Cash
@@ -3774,6 +3803,16 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
                             {sub.isInvoice && (
                               <span className="inline-block text-[9px] font-mono bg-amber-500 text-white font-black px-2 py-0.5 rounded-md shadow-3xs uppercase tracking-wider">
                                 Invoice
+                              </span>
+                            )}
+
+                            {sub.specialAgendaReminder && (
+                              <span
+                                className="inline-flex items-center gap-1 text-[9px] font-mono bg-indigo-600 text-white font-black px-2 py-0.5 rounded-md shadow-3xs uppercase tracking-wider"
+                                title="Transaksi khusus ditandai masuk Agenda & Pengingat Tugas"
+                              >
+                                <CalendarDays size={10} />
+                                <span>Agenda Khusus</span>
                               </span>
                             )}
 
@@ -7031,6 +7070,44 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
               );
             })()}
 
+            {/* 0b. Tandai Transaksi Khusus ke Kolom Agenda & Pengingat Tugas */}
+            {onToggleSpecialAgenda && (() => {
+              const isMarkedAgenda = Boolean(activeActionSub.specialAgendaReminder);
+              return (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = activeActionSub;
+                    setOpenActionMenuId(null);
+                    setActionMenuPosition(null);
+                    setSpecialAgendaTitle(
+                      `Transaksi Khusus: ${target.kode || 'HO'} — ${target.dibayarkanKepada || 'Transaksi'}`
+                    );
+                    setSpecialAgendaCategory(isInvoiceSubmission(target) ? 'Vendor & Tagihan' : 'Keuangan');
+                    setSpecialAgendaPriority('tinggi');
+                    setSpecialAgendaDueDate(
+                      target.specialAgendaDueDate || target.tanggal || new Date().toISOString().split('T')[0]
+                    );
+                    setSpecialAgendaNote(target.specialAgendaNote || target.notes || '');
+                    setSpecialAgendaModalSub(target);
+                  }}
+                  className={`w-full px-3.5 py-2 text-xs font-bold flex items-center gap-2.5 transition text-left cursor-pointer ${
+                    isMarkedAgenda
+                      ? 'bg-indigo-50 text-indigo-950 hover:bg-indigo-100 border-b border-indigo-200'
+                      : 'text-indigo-700 hover:bg-indigo-50'
+                  }`}
+                  title={
+                    isMarkedAgenda
+                      ? 'Kelola atau hapus transaksi ini dari Agenda & Pengingat Tugas'
+                      : 'Tandai transaksi khusus ini agar masuk ke kolom Agenda & Pengingat Tugas'
+                  }
+                >
+                  <CalendarDays size={15} className="text-indigo-600 shrink-0" />
+                  <span>{isMarkedAgenda ? 'Kelola / Hapus Agenda Khusus' : 'Tandai ke Agenda Khusus'}</span>
+                </button>
+              );
+            })()}
+
             {/* 0. Upload ke Firebase Firestore */}
             {onUploadSingleToFirestore && (() => {
               const idLow = String(activeActionSub.id || '').toLowerCase().trim();
@@ -7368,6 +7445,180 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
                 <Trash2 size={14} />
                 <span>Ya, Hapus Transaksi</span>
               </button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* IN-APP SPECIAL AGENDA MARKING MODAL */}
+      {specialAgendaModalSub && onToggleSpecialAgenda && createPortal(
+        <div
+          className="fixed inset-0 z-[10052] bg-stone-950/60 backdrop-blur-xs flex items-center justify-center p-4 print:hidden"
+          onClick={() => !isSavingSpecialAgenda && setSpecialAgendaModalSub(null)}
+        >
+          <div
+            className="w-full max-w-md bg-white rounded-2xl border border-stone-200 shadow-2xl overflow-hidden animate-fade-in"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-indigo-50 border-b border-indigo-200 px-5 py-4 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-indigo-600 text-white rounded-xl">
+                  <CalendarDays size={18} />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-stone-900 font-display">
+                    {specialAgendaModalSub.specialAgendaReminder
+                      ? 'Kelola Transaksi Khusus di Agenda'
+                      : 'Tandai ke Agenda & Pengingat Tugas'}
+                  </h3>
+                  <p className="text-[11px] font-mono text-indigo-800 font-semibold">
+                    {specialAgendaModalSub.kode || specialAgendaModalSub.id} · {specialAgendaModalSub.dibayarkanKepada}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingSpecialAgenda}
+                onClick={() => setSpecialAgendaModalSub(null)}
+                className="p-1.5 rounded-lg text-stone-500 hover:bg-indigo-100 hover:text-stone-800 transition cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3.5 text-xs text-stone-700">
+              <p className="text-[11px] text-stone-500 leading-relaxed">
+                Hanya transaksi khusus yang Anda tandai di sini yang akan muncul di kolom <strong>Agenda &amp; Pengingat Tugas</strong>.
+              </p>
+
+              <div>
+                <label className="block font-bold text-stone-800 mb-1">Judul Pengingat Agenda</label>
+                <input
+                  type="text"
+                  value={specialAgendaTitle}
+                  onChange={(e) => setSpecialAgendaTitle(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-stone-300 bg-white text-xs text-stone-900 focus:border-indigo-500 outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Kategori</label>
+                  <select
+                    value={specialAgendaCategory}
+                    onChange={(e) => setSpecialAgendaCategory(e.target.value as AgendaCategory)}
+                    className="w-full px-3 py-2 rounded-xl border border-stone-300 bg-white text-xs text-stone-900 focus:border-indigo-500 outline-none"
+                  >
+                    <option value="Keuangan">Keuangan</option>
+                    <option value="Vendor & Tagihan">Vendor &amp; Tagihan</option>
+                    <option value="Pajak">Pajak</option>
+                    <option value="Penggajian">Penggajian</option>
+                    <option value="SPPD & Lapangan">SPPD &amp; Lapangan</option>
+                    <option value="Operasional">Operasional</option>
+                    <option value="Administrasi">Administrasi</option>
+                    <option value="Lainnya">Lainnya</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Prioritas</label>
+                  <select
+                    value={specialAgendaPriority}
+                    onChange={(e) => setSpecialAgendaPriority(e.target.value as AgendaPriority)}
+                    className="w-full px-3 py-2 rounded-xl border border-stone-300 bg-white text-xs text-stone-900 focus:border-indigo-500 outline-none"
+                  >
+                    <option value="tinggi">Tinggi</option>
+                    <option value="sedang">Sedang</option>
+                    <option value="normal">Normal</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-stone-800 mb-1">Tanggal Pengingat / Jatuh Tempo</label>
+                <input
+                  type="date"
+                  value={specialAgendaDueDate}
+                  onChange={(e) => setSpecialAgendaDueDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-stone-300 bg-white text-xs font-mono text-stone-900 focus:border-indigo-500 outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-stone-800 mb-1">Catatan Khusus (Opsional)</label>
+                <textarea
+                  rows={2}
+                  value={specialAgendaNote}
+                  onChange={(e) => setSpecialAgendaNote(e.target.value)}
+                  placeholder="Contoh: Follow up faktur asli atau jadwal pembayaran khusus..."
+                  className="w-full px-3 py-2 rounded-xl border border-stone-300 bg-white text-xs text-stone-900 focus:border-indigo-500 outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 bg-stone-50 border-t border-stone-200 flex flex-wrap items-center justify-between gap-2">
+              {specialAgendaModalSub.specialAgendaReminder ? (
+                <button
+                  type="button"
+                  disabled={isSavingSpecialAgenda}
+                  onClick={async () => {
+                    const target = specialAgendaModalSub;
+                    setIsSavingSpecialAgenda(true);
+                    try {
+                      await onToggleSpecialAgenda(target, { enable: false });
+                      setSpecialAgendaModalSub(null);
+                      setBulkActionToast(`✓ ${target.kode || 'Transaksi'} dihapus dari kolom Agenda & Pengingat Tugas.`);
+                      setTimeout(() => setBulkActionToast(null), 5000);
+                    } finally {
+                      setIsSavingSpecialAgenda(false);
+                    }
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-xs transition cursor-pointer disabled:opacity-60"
+                >
+                  Hapus dari Agenda
+                </button>
+              ) : (
+                <div />
+              )}
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isSavingSpecialAgenda}
+                  onClick={() => setSpecialAgendaModalSub(null)}
+                  className="px-4 py-2 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 text-stone-700 font-bold text-xs transition cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingSpecialAgenda}
+                  onClick={async () => {
+                    const target = specialAgendaModalSub;
+                    setIsSavingSpecialAgenda(true);
+                    try {
+                      await onToggleSpecialAgenda(target, {
+                        enable: true,
+                        title: specialAgendaTitle.trim(),
+                        category: specialAgendaCategory,
+                        priority: specialAgendaPriority,
+                        dueDate: specialAgendaDueDate,
+                        note: specialAgendaNote.trim(),
+                      });
+                      setSpecialAgendaModalSub(null);
+                      setBulkActionToast(`📌 ${target.kode || 'Transaksi'} ditandai sebagai Transaksi Khusus di kolom Agenda & Pengingat Tugas.`);
+                      setTimeout(() => setBulkActionToast(null), 5000);
+                    } finally {
+                      setIsSavingSpecialAgenda(false);
+                    }
+                  }}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm transition cursor-pointer disabled:opacity-60"
+                >
+                  <CalendarDays size={14} />
+                  <span>{isSavingSpecialAgenda ? 'Menyimpan...' : 'Simpan ke Agenda Khusus'}</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>,

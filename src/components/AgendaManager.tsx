@@ -41,7 +41,7 @@ import {
   StickyNote,
   ExternalLink
 } from 'lucide-react';
-import { formatDateIndonesian, formatRupiah, isInvoiceSubmission, formatTransactionsSummaryNote } from '../utils';
+import { formatDateIndonesian, formatRupiah, isInvoiceSubmission, formatTransactionsSummaryNote, isAutoDjpBupotAgendaItem } from '../utils';
 import { LiveClock } from './LiveClock';
 import { agendaSound, SoundMelodyType, requestAgendaNotificationPermission } from '../utils/agendaAudioAlert';
 import { CoretaxVoucherViewerModal } from './CoretaxVoucherViewerModal';
@@ -54,6 +54,7 @@ interface AgendaManagerProps {
   onSaveNpwpRecords?: (records: NpwpRecord[]) => Promise<{ firestoreSynced: boolean; error?: string }> | void;
   userProfile: any;
   onOpenSubmissionForPrint?: (sub: Submission) => void;
+  onUnmarkSpecialTransaction?: (submissionIdOrKode: string) => Promise<void> | void;
   onClose: () => void;
   embedded?: boolean;
   hideKpiStrip?: boolean;
@@ -87,6 +88,7 @@ export function AgendaManager({
   onSaveNpwpRecords,
   userProfile,
   onOpenSubmissionForPrint,
+  onUnmarkSpecialTransaction,
   onClose,
   embedded = false,
   hideKpiStrip = false,
@@ -286,9 +288,14 @@ export function AgendaManager({
   };
 
   const handleDeleteItem = (id: string) => {
+    const target = agendaItems.find((it) => it.id === id);
     if (window.confirm('Apakah Anda yakin ingin menghapus agenda kegiatan ini?')) {
       const newList = agendaItems.filter(item => item.id !== id);
       onSaveAgendaItems(newList);
+      if (target && onUnmarkSpecialTransaction && target.id.startsWith('agenda_special_')) {
+        const subId = target.id.replace(/^agenda_special_/, '');
+        onUnmarkSpecialTransaction(subId);
+      }
     }
   };
 
@@ -309,23 +316,11 @@ export function AgendaManager({
     onSaveAgendaItems(newList);
   };
 
-  // Deduplicate auto-generated DJP Bupot agenda cards already represented in dedicated DJP Bupot section
+  // Selalu keluarkan kartu otomatis Wajib Lapor Bukti Potong DJP (kini dipindah penuh ke kolom Wajib Bupot DJP)
+  // sehingga kolom Agenda & Pengingat Tugas hanya berisi tugas manual & transaksi khusus yang ditandai.
   const visibleAgendaItems = useMemo(() => {
-    if (!coveredBupotPeriods || coveredBupotPeriods.length === 0) return agendaItems;
-    const coveredSet = new Set(coveredBupotPeriods);
-    return agendaItems.filter((item) => {
-      if (
-        item.category === 'Pajak' &&
-        item.taxPeriod &&
-        coveredSet.has(item.taxPeriod) &&
-        (item.id.startsWith('agenda_djp_bupot_') ||
-          (item.title || '').toLowerCase().includes('bukti potong djp'))
-      ) {
-        return false;
-      }
-      return true;
-    });
-  }, [agendaItems, coveredBupotPeriods]);
+    return (agendaItems || []).filter((item) => !isAutoDjpBupotAgendaItem(item));
+  }, [agendaItems]);
 
   useEffect(() => {
     if (externalAddTrigger > 0) {
@@ -528,7 +523,7 @@ export function AgendaManager({
                 )}
               </div>
               <p className="text-xs text-stone-500">
-                Pengingat kegiatan kerja, jatuh tempo invoice vendor, rekonsiliasi kas, dan catatan tugas tim.
+                Khusus pengingat agenda kerja manual dan transaksi khusus yang Anda tandai (seluruh Invoice Bupot tampil di kolom Wajib Bupot DJP).
               </p>
             </div>
           </div>
@@ -878,10 +873,10 @@ export function AgendaManager({
                 <CheckCircle2 size={24} />
               </div>
               <h3 className="text-base font-bold text-stone-800">
-                Tidak ada agenda kegiatan yang cocok
+                Belum ada agenda atau transaksi khusus yang ditandai
               </h3>
               <p className="text-xs text-stone-500 max-w-sm mx-auto">
-                Semua tugas pada kriteria ini sudah selesai atau belum ditambahkan. Klik tombol di bawah untuk membuat agenda baru.
+                Kolom ini hanya menampilkan tugas manual dan transaksi khusus yang Anda tandai. Klik tombol di bawah untuk membuat agenda baru atau tandai transaksi dari daftar utama.
               </p>
               <button
                 onClick={() => handleOpenAddModal()}
