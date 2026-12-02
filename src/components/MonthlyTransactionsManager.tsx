@@ -170,9 +170,10 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
   const [coretaxPreviewSub, setCoretaxPreviewSub] = useState<Submission | null>(null);
 
   // States for DJP Bukti Potong (< Tgl 5)
+  const defaultBupotPeriod = useMemo(() => shiftMonthKey(today.monthKey, -1), [today.monthKey]);
   const [bupotSearchQuery, setBupotSearchQuery] = useState('');
   const [bupotStatusFilter, setBupotStatusFilter] = useState<'all' | 'pending' | 'reported' | 'exempted'>('all');
-  const [bupotPeriodFilter, setBupotPeriodFilter] = useState<string>('ALL');
+  const [bupotPeriodFilter, setBupotPeriodFilter] = useState<string>(() => shiftMonthKey(today.monthKey, -1));
   const [editingBupotId, setEditingBupotId] = useState<string | null>(null);
   const [bupotNumberDraft, setBupotNumberDraft] = useState<string>('');
   const [bupotNoteDraft, setBupotNoteDraft] = useState<string>('');
@@ -303,20 +304,30 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
     [allTaggedDjpInvoices]
   );
 
+  const periodFilteredExplicitInvoices = useMemo(() => {
+    if (bupotPeriodFilter === 'ALL') return explicitDjpInvoices;
+    return explicitDjpInvoices.filter((x) => x.taxDue.taxPeriod === bupotPeriodFilter);
+  }, [explicitDjpInvoices, bupotPeriodFilter]);
+
+  const periodFilteredExemptedInvoices = useMemo(() => {
+    if (bupotPeriodFilter === 'ALL') return exemptedDjpInvoices;
+    return exemptedDjpInvoices.filter((x) => x.taxDue.taxPeriod === bupotPeriodFilter);
+  }, [exemptedDjpInvoices, bupotPeriodFilter]);
+
   const bupotStats = useMemo(() => {
-    const total = explicitDjpInvoices.length;
-    const reported = explicitDjpInvoices.filter((x) => x.isReported).length;
+    const total = periodFilteredExplicitInvoices.length;
+    const reported = periodFilteredExplicitInvoices.filter((x) => x.isReported).length;
     const pending = total - reported;
-    const overdue = explicitDjpInvoices.filter((x) => x.isOverdue).length;
-    const exemptedCount = exemptedDjpInvoices.length;
+    const overdue = periodFilteredExplicitInvoices.filter((x) => x.isOverdue).length;
+    const exemptedCount = periodFilteredExemptedInvoices.length;
     return { total, reported, pending, overdue, exemptedCount };
-  }, [explicitDjpInvoices, exemptedDjpInvoices]);
+  }, [periodFilteredExplicitInvoices, periodFilteredExemptedInvoices]);
 
   const bupotAvailablePeriods = useMemo(() => {
-    const periods = new Set<string>();
-    explicitDjpInvoices.forEach((x) => periods.add(x.taxDue.taxPeriod));
+    const periods = new Set<string>([defaultBupotPeriod]);
+    allTaggedDjpInvoices.forEach((x) => periods.add(x.taxDue.taxPeriod));
     return Array.from(periods).sort().reverse();
-  }, [explicitDjpInvoices]);
+  }, [allTaggedDjpInvoices, defaultBupotPeriod]);
 
   const effectiveAgendaItems = useMemo(() => {
     return filterOutAutoDjpBupotAgendaItems(agendaItems || []);
@@ -1079,7 +1090,9 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
             </span>
           </div>
           <div className="mt-1 text-[11px] text-stone-500 truncate">
-            Seluruh transaksi Invoice wajib lapor Coretax
+            {bupotPeriodFilter === 'ALL'
+              ? 'Semua Bulan · Seluruh Invoice wajib lapor Coretax'
+              : `Masa Pajak ${formatMonthKeyIndonesian(bupotPeriodFilter)} · Wajib lapor Coretax`}
           </div>
         </button>
 
@@ -1489,7 +1502,14 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
                 Wajib Buat &amp; Lapor Bukti Potong Pajak ke DJP
               </h3>
               <p className="text-xs text-stone-300 max-w-2xl">
-                Seluruh transaksi berjenis <strong>Invoice</strong> otomatis masuk ke daftar ini untuk dibuatkan &amp; dilaporkan Bukti Potong pajaknya ke DJP (batas pelaporan sebelum tanggal 5 bulan berikutnya).
+                Seluruh transaksi berjenis <strong>Invoice</strong> otomatis masuk ke daftar ini untuk dibuatkan &amp; dilaporkan Bukti Potong pajaknya ke DJP (batas pelaporan sebelum tanggal 5 bulan berikutnya).{' '}
+                <span className="text-amber-300 font-semibold">
+                  Filter aktif:{' '}
+                  {bupotPeriodFilter === 'ALL'
+                    ? 'Semua Bulan'
+                    : `Masa Pajak ${formatMonthKeyIndonesian(bupotPeriodFilter)}`}
+                  .
+                </span>
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1546,7 +1566,7 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
                   onChange={(e) => setBupotPeriodFilter(e.target.value)}
                   className="px-3 py-2 rounded-xl border border-stone-200 bg-stone-50 text-xs font-bold text-stone-800 outline-none cursor-pointer"
                 >
-                  <option value="ALL">Semua Masa Pajak</option>
+                  <option value="ALL">Semua Bulan (Semua Masa Pajak)</option>
                   {bupotAvailablePeriods.map((p) => (
                     <option key={p} value={p}>
                       Masa Pajak: {formatMonthKeyIndonesian(p)}
@@ -1576,6 +1596,8 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
                   <h4 className="text-xs sm:text-sm font-black text-stone-800">
                     {bupotStatusFilter === 'exempted'
                       ? 'Belum Ada Transaksi Invoice yang Dikecualikan'
+                      : bupotPeriodFilter !== 'ALL'
+                      ? `Belum Ada Invoice Wajib Bupot di Masa Pajak ${formatMonthKeyIndonesian(bupotPeriodFilter)}`
                       : 'Belum Ada Invoice Wajib Bukti Potong DJP'}
                   </h4>
                   <p className="text-[11px] text-stone-500">
@@ -1585,6 +1607,15 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
                   </p>
                 </div>
               </div>
+              {bupotPeriodFilter !== 'ALL' && explicitDjpInvoices.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setBupotPeriodFilter('ALL')}
+                  className="px-3 py-1.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold cursor-pointer shrink-0"
+                >
+                  Lihat Semua Bulan ({explicitDjpInvoices.length})
+                </button>
+              )}
             </div>
           ) : (
             <div className="space-y-3">
