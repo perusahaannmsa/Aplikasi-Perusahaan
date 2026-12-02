@@ -4888,7 +4888,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
           }
           @page {
             size: A4 portrait;
-            margin: 8mm 12mm 8mm 12mm;
+            margin: 0mm;
           }
           @page image-page {
             size: A4 portrait;
@@ -4953,23 +4953,30 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
             color: #000000 !important;
             border-color: #000000 !important;
           }
-          /* Ensure each form fits exactly on a single A4 page without overflowing to 2nd blank sheet */
+          /* Ensure each form fits exactly on a single A4 page with balanced 8mm 12mm margins */
           .page-break {
             border: none !important;
             padding: 0 !important;
             margin: 0 !important;
             width: 100% !important;
+            max-width: 100% !important;
             height: auto !important;
             min-height: 0 !important;
-            max-height: 268mm !important;
+            max-height: 290mm !important;
             overflow: hidden !important;
             box-sizing: border-box !important;
             box-shadow: none !important;
             page-break-inside: avoid !important;
             break-inside: avoid !important;
           }
+          .page-break:not(.is-image-page) {
+            padding: 8mm 12mm 8mm 12mm !important;
+            max-height: 290mm !important;
+          }
           .print-image-page-wrapper {
             page: image-page !important;
+            width: 100% !important;
+            max-width: 100% !important;
             margin: 0 !important;
             padding: 0 !important;
           }
@@ -4985,6 +4992,9 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
             min-height: 0 !important;
             margin: 0 !important;
             padding: 0 !important;
+            display: flex !important;
+            align-items: center !important;
+            justify-content: center !important;
           }
           .page-break.is-image-page.print-landscape {
             page: landscape-page !important;
@@ -4997,7 +5007,9 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
             width: 100% !important;
             height: 100% !important;
             object-fit: contain !important;
+            object-position: center center !important;
             display: block !important;
+            margin: 0 auto !important;
             max-width: 100% !important;
             max-height: 100% !important;
           }
