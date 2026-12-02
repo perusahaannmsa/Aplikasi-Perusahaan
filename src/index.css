@@ -716,9 +716,13 @@ html, body {
     size: A4 portrait;
     margin: 8mm 12mm 8mm 12mm;
   }
+  @page image-page {
+    size: A4 portrait;
+    margin: 0mm;
+  }
   @page landscape-page {
     size: A4 landscape;
-    margin: 8mm 12mm 8mm 12mm;
+    margin: 0mm;
   }
   html, body, #app-root, main, #submissions-list-container {
     display: block !important;
@@ -740,13 +744,30 @@ html, body {
     overflow: hidden !important;
     box-sizing: border-box !important;
   }
+  .print-image-page-wrapper {
+    page: image-page !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  .print-image-page-wrapper.print-landscape-wrapper {
+    page: landscape-page !important;
+  }
   .page-break.is-image-page {
-    height: 270mm !important;
-    max-height: 270mm !important;
+    page: image-page !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: 296mm !important;
+    max-height: 296mm !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
   }
   .page-break.is-image-page.print-landscape {
-    height: 185mm !important;
-    max-height: 185mm !important;
+    page: landscape-page !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: 209mm !important;
+    max-height: 209mm !important;
   }
   .print-force-page-break {
     page-break-after: always !important;

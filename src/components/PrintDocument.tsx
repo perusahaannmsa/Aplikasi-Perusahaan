@@ -506,7 +506,7 @@ const syncDriveFilesToAppFormat = (driveFiles: any[], cleanJenis: string, cleanP
 };
 
 // PageScaleWrapper wraps a print sheet to fit the responsive layout of the viewport on screen while remaining unscaled in print
-const PageScaleWrapper: React.FC<{ children: React.ReactNode; isLandscape?: boolean; isLastPage?: boolean }> = ({ children, isLandscape, isLastPage }) => {
+const PageScaleWrapper: React.FC<{ children: React.ReactNode; isLandscape?: boolean; isLastPage?: boolean; isImagePage?: boolean }> = ({ children, isLandscape, isLastPage, isImagePage }) => {
   const [scale, setScale] = useState(1);
   const containerRef = React.useRef<HTMLDivElement>(null);
   
@@ -550,14 +550,14 @@ const PageScaleWrapper: React.FC<{ children: React.ReactNode; isLandscape?: bool
     return (
       <div 
         ref={containerRef} 
-        className={`w-full flex flex-col items-center justify-center print:!block print:!w-full print:!max-w-full print:!h-auto print:!overflow-visible ${!isLastPage ? "print-force-page-break" : "print:!break-after-avoid print:!page-break-after-avoid"}`}
+        className={`w-full flex flex-col items-center justify-center print:!block print:!w-full print:!max-w-full print:!h-auto print:!overflow-visible print:!p-0 print:!m-0 ${isImagePage ? (isLandscape ? "print-image-page-wrapper print-landscape-wrapper" : "print-image-page-wrapper") : ""} ${!isLastPage ? "print-force-page-break" : "print:!break-after-avoid print:!page-break-after-avoid"}`}
       >
         <div 
           style={{ 
             width: `${targetWidth * scale}px`,
             height: `${targetHeight * scale}px`,
           }}
-          className="relative overflow-hidden flex items-start justify-start print:!w-full print:!max-w-full print:!h-auto print:!overflow-visible print:!block print:!static"
+          className="relative overflow-hidden flex items-start justify-start print:!w-full print:!max-w-full print:!h-auto print:!overflow-visible print:!block print:!static print:!p-0 print:!m-0"
         >
           <div 
             style={{ 
@@ -577,8 +577,8 @@ const PageScaleWrapper: React.FC<{ children: React.ReactNode; isLandscape?: bool
 
   // Normal scale (no scaling needed)
   return (
-    <div ref={containerRef} className={`w-full flex flex-col items-center print:!block print:!w-full print:!max-w-full print:!h-auto print:!overflow-visible ${!isLastPage ? "print-force-page-break" : "print:!break-after-avoid print:!page-break-after-avoid"}`}>
-      <div className="shrink-0 print:!block print:!w-full print:!max-w-full print:!h-auto print:!overflow-visible">
+    <div ref={containerRef} className={`w-full flex flex-col items-center print:!block print:!w-full print:!max-w-full print:!h-auto print:!overflow-visible print:!p-0 print:!m-0 ${isImagePage ? (isLandscape ? "print-image-page-wrapper print-landscape-wrapper" : "print-image-page-wrapper") : ""} ${!isLastPage ? "print-force-page-break" : "print:!break-after-avoid print:!page-break-after-avoid"}`}>
+      <div className="shrink-0 print:!block print:!w-full print:!max-w-full print:!h-auto print:!overflow-visible print:!p-0 print:!m-0">
         {children}
       </div>
     </div>
@@ -4575,7 +4575,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                 </div>
               )}
 
-              <PageScaleWrapper isLandscape={isLandscape} isLastPage={idx === visiblePages.length - 1}>
+              <PageScaleWrapper isLandscape={isLandscape} isLastPage={idx === visiblePages.length - 1} isImagePage={true}>
                 {/* Responsive container matching orientation format on screen & print */}
                 <div 
                   className={`bg-white border border-stone-250 shadow-md rounded-xl print:shadow-none print:border-none print:rounded-none print:!p-0 print:!m-0 page-break is-image-page relative overflow-hidden bg-stone-50/10 flex items-center justify-center transition-all duration-200 ${
@@ -4890,9 +4890,13 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
             size: A4 portrait;
             margin: 8mm 12mm 8mm 12mm;
           }
+          @page image-page {
+            size: A4 portrait;
+            margin: 0mm;
+          }
           @page landscape-page {
             size: A4 landscape;
-            margin: 8mm 12mm 8mm 12mm;
+            margin: 0mm;
           }
           html, body, #app-root, main, #app-root > main {
             background-color: white !important;
@@ -4964,14 +4968,30 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
             page-break-inside: avoid !important;
             break-inside: avoid !important;
           }
+          .print-image-page-wrapper {
+            page: image-page !important;
+            margin: 0 !important;
+            padding: 0 !important;
+          }
+          .print-image-page-wrapper.print-landscape-wrapper {
+            page: landscape-page !important;
+          }
           .page-break.is-image-page {
-            height: 270mm !important;
-            max-height: 270mm !important;
+            page: image-page !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            height: 296mm !important;
+            max-height: 296mm !important;
+            min-height: 0 !important;
+            margin: 0 !important;
+            padding: 0 !important;
           }
           .page-break.is-image-page.print-landscape {
-            height: 185mm !important;
-            max-height: 185mm !important;
             page: landscape-page !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            height: 209mm !important;
+            max-height: 209mm !important;
           }
           .page-break.is-image-page img {
             width: 100% !important;
