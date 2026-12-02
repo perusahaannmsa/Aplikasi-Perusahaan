@@ -728,7 +728,7 @@ export const CicilanSheetContent: React.FC<{
       {/* Lembar cicilan dirancang pas dan ringkas (tidak memanjang ke bawah berlebihan & pas 1 halaman) */}
       <div className={`w-[210mm] max-w-full print:!w-full print:!max-w-full bg-white ${
         isUltraDense ? 'p-[6mm]' : isDense ? 'p-[8mm]' : 'p-[10mm]'
-      } border border-stone-250 shadow-md rounded-xl print:shadow-none print:border-none print:rounded-none print:!p-0 print:!m-0 page-break flex flex-col box-border overflow-hidden print:overflow-hidden print:max-h-[285mm]`}>
+      } border border-stone-250 shadow-md rounded-xl print:shadow-none print:border-none print:rounded-none print:!py-[8mm] print:!px-[12mm] print:!m-0 page-break flex flex-col box-border overflow-hidden print:overflow-hidden print:!max-h-[288mm]`}>
         
         {/* Main Content Area */}
         <div className={spacingClass}>
@@ -3580,7 +3580,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
             {/* ================= PAGE 1: BUKTI PENGELUARAN KAS / BANK (STANDARD 100% LAYOUT) ================= */}
             {printLayoutMode === 'standard' && (activeTab === 'both' || activeTab === 'pengajuan') && (
               <PageScaleWrapper isLandscape={false} isLastPage={!hasMoreAfterF1}>
-                <div className={`w-[210mm] max-w-full print:!w-full print:!max-w-full ${isUltraDenseF1 ? 'min-h-[297mm] p-[8mm] sm:p-[10mm]' : isDenseF1 ? 'min-h-[297mm] p-[10mm] sm:p-[12mm]' : 'min-h-[297mm] p-[14mm] sm:p-[15mm]'} bg-white border border-stone-250 shadow-md rounded-xl print:shadow-none print:border-none print:rounded-none print:!p-0 print:!m-0 print:!min-h-0 print:!h-auto print:!max-h-[268mm] print:!overflow-hidden page-break flex flex-col justify-between box-border`}>
+                <div className={`w-[210mm] max-w-full print:!w-full print:!max-w-full ${isUltraDenseF1 ? 'min-h-[297mm] p-[8mm] sm:p-[10mm]' : isDenseF1 ? 'min-h-[297mm] p-[10mm] sm:p-[12mm]' : 'min-h-[297mm] p-[14mm] sm:p-[15mm]'} bg-white border border-stone-250 shadow-md rounded-xl print:shadow-none print:border-none print:rounded-none print:!py-[8mm] print:!px-[12mm] print:!m-0 print:!min-h-0 print:!h-auto print:!max-h-[288mm] print:!overflow-hidden page-break flex flex-col justify-between box-border`}>
                   
                   {/* Top Content: Header, Meta, Table & Terbilang */}
                   <div className="flex-1 flex flex-col justify-start">
@@ -3727,7 +3727,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
         {/* ================= PAGE 1: BUKTI PENGELUARAN KAS / BANK (COMPACT TOP LAYOUT) ================= */}
         {printLayoutMode === 'compact_70' && (activeTab === 'both' || activeTab === 'pengajuan') && (
           <PageScaleWrapper isLandscape={false} isLastPage={!hasMoreAfterF1}>
-            <div className="w-[210mm] print:w-full min-h-[297mm] print:!h-auto print:!max-h-[268mm] bg-white p-[8mm] border border-stone-250 shadow-md rounded-xl print:shadow-none print:border-none print:rounded-none page-break flex flex-col justify-between box-border overflow-hidden print:!overflow-hidden">
+            <div className="w-[210mm] print:w-full min-h-[297mm] print:!min-h-0 print:!h-auto print:!max-h-[288mm] bg-white p-[8mm] print:!py-[8mm] print:!px-[12mm] border border-stone-250 shadow-md rounded-xl print:shadow-none print:border-none print:rounded-none page-break flex flex-col justify-between box-border overflow-hidden print:!overflow-hidden">
               
               {/* Top Half (50%): F1 Box */}
               <div className="w-full border-[1.5px] border-black p-4 bg-white text-xs sm:text-sm flex-1 flex flex-col justify-between box-border overflow-hidden">
@@ -3855,7 +3855,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
 
           return (
             <PageScaleWrapper isLandscape={false} isLastPage={!hasMoreAfterF2}>
-              <div className={`w-[210mm] max-w-full print:!w-full print:!max-w-full ${isUltraDenseF2 ? 'min-h-[297mm] p-[8mm] sm:p-[10mm]' : isDenseF2 ? 'min-h-[297mm] p-[10mm] sm:p-[12mm]' : 'min-h-[297mm] p-[14mm] sm:p-[15mm]'} bg-white border border-stone-250 shadow-md rounded-xl print:shadow-none print:border-none print:rounded-none print:!p-0 print:!m-0 print:!min-h-0 print:!h-auto print:!max-h-[268mm] print:!overflow-hidden page-break flex flex-col justify-between box-border`}>
+              <div className={`w-[210mm] max-w-full print:!w-full print:!max-w-full ${isUltraDenseF2 ? 'min-h-[297mm] p-[8mm] sm:p-[10mm]' : isDenseF2 ? 'min-h-[297mm] p-[10mm] sm:p-[12mm]' : 'min-h-[297mm] p-[14mm] sm:p-[15mm]'} bg-white border border-stone-250 shadow-md rounded-xl print:shadow-none print:border-none print:rounded-none print:!py-[8mm] print:!px-[12mm] print:!m-0 print:!min-h-0 print:!h-auto print:!max-h-[288mm] print:!overflow-hidden page-break flex flex-col justify-between box-border`}>
                 
                 {/* Top Content: Header, Meta & Table */}
                 <div className="flex-1 flex flex-col justify-start">
@@ -3966,7 +3966,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
         {/* ================= PAGE 2: FORMULIR PENGAJUAN HO (COMPACT TOP LAYOUT) ================= */}
         {showF2 && printLayoutMode === 'compact_70' && (activeTab === 'both' || activeTab === 'pengajuan') && (
           <PageScaleWrapper isLandscape={false} isLastPage={!hasMoreAfterF2}>
-            <div className="w-[210mm] print:w-full min-h-[297mm] print:!h-auto print:!max-h-[268mm] bg-white p-[8mm] border border-stone-250 shadow-md rounded-xl print:shadow-none print:border-none print:rounded-none page-break flex flex-col justify-between box-border overflow-hidden print:!overflow-hidden">
+            <div className="w-[210mm] print:w-full min-h-[297mm] print:!min-h-0 print:!h-auto print:!max-h-[288mm] bg-white p-[8mm] print:!py-[8mm] print:!px-[12mm] border border-stone-250 shadow-md rounded-xl print:shadow-none print:border-none print:rounded-none page-break flex flex-col justify-between box-border overflow-hidden print:!overflow-hidden">
               
               {/* Top Half (50%): F2 Box */}
               <div className="w-full border-[1.5px] border-black p-4 bg-white text-xs sm:text-sm flex-1 flex flex-col justify-between box-border overflow-hidden">
@@ -4073,7 +4073,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
         {/* ================= ECO 1-PAGE COMBINED LAYOUT (50% F1 / 50% F2) ================= */}
         {printLayoutMode === 'eco_1page' && (activeTab === 'both' || activeTab === 'pengajuan') && (
           <PageScaleWrapper isLandscape={false} isLastPage={!hasMoreAfterF2}>
-            <div className="w-[210mm] print:w-full min-h-[297mm] print:h-[297mm] bg-white p-[8mm] border border-stone-250 shadow-md rounded-xl print:shadow-none print:border-none print:rounded-none page-break flex flex-col justify-between box-border overflow-hidden">
+            <div className="w-[210mm] print:w-full min-h-[297mm] print:!min-h-0 print:!h-auto print:!max-h-[288mm] bg-white p-[8mm] print:!py-[8mm] print:!px-[12mm] border border-stone-250 shadow-md rounded-xl print:shadow-none print:border-none print:rounded-none page-break flex flex-col justify-between box-border overflow-hidden">
               
               {/* Top Half (50%): F1 (BUKTI PENGELUARAN KAS / BANK) */}
               <div className="w-full border-[1.5px] border-black p-4 bg-white text-xs sm:text-sm flex-1 flex flex-col justify-between box-border overflow-hidden">
@@ -4328,7 +4328,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                 </div>
               )}
               <PageScaleWrapper isLandscape={false} isLastPage={activeTab === 'slip_gaji' || !hasMoreAfterSalarySlip}>
-                <div className="w-[210mm] max-w-full print:!w-full print:!max-w-full min-h-[297mm] bg-white p-[15mm] border border-stone-250 shadow-md rounded-xl print:shadow-none print:border-none print:rounded-none print:!p-0 print:!m-0 page-break box-border">
+                <div className="w-[210mm] max-w-full print:!w-full print:!max-w-full min-h-[297mm] print:!min-h-0 print:!h-auto print:!max-h-[288mm] bg-white p-[15mm] border border-stone-250 shadow-md rounded-xl print:shadow-none print:border-none print:rounded-none print:!py-[8mm] print:!px-[12mm] print:!m-0 page-break box-border">
                   
                   {/* Header */}
                   <div className="flex justify-between items-start mb-6 border-b border-black pb-4">
@@ -4939,7 +4939,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
             padding-bottom: 0 !important;
             gap: 0 !important;
           }
-          .print\:hidden {
+          .print\\:hidden {
             display: none !important;
           }
           /* Reset screen scale and prevent rasterization blur */
