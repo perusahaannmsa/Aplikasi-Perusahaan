@@ -1,11 +1,22 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AgendaItem,
+  BupotExemptCompany,
   MonthlyRecurringTransaction,
   NpwpRecord,
+  Pph23CacheMeta,
+  Pph23CompanyRule,
   Submission,
 } from '../types';
 import { isVendorOrCompanyMatch } from '../utils';
+import {
+  BUPOT_EXEMPT_REASON_PRESETS,
+  addCompanyToBupotExemptList,
+  addCompanyToPph23ObligatedList,
+  findBupotExemptCompanyMatch,
+  findPph23ObligatedCompanyMatch,
+  removeCompanyMatchFromList,
+} from '../utils/bupotExemption';
 import {
   MONTHLY_TRANSACTION_PRESETS,
   MonthlyDetectionResult,
@@ -26,6 +37,7 @@ import {
 } from '../utils/agendaTaxSync';
 import { AgendaManager } from './AgendaManager';
 import { CoretaxVoucherViewerModal } from './CoretaxVoucherViewerModal';
+import { BupotExemptCompaniesModal } from './BupotExemptCompaniesModal';
 import {
   ArrowLeft,
   CalendarClock,
@@ -44,8 +56,11 @@ import {
   Plus,
   Receipt,
   Repeat,
+  RotateCcw,
   Search,
   ShieldAlert,
+  ShieldCheck,
+  ShieldOff,
   Sparkles,
   Trash2,
   Unlink,
@@ -70,6 +85,18 @@ interface MonthlyTransactionsManagerProps {
   onSaveAgendaItems?: (items: AgendaItem[]) => void;
   npwpRecords?: NpwpRecord[];
   onSaveNpwpRecords?: (records: NpwpRecord[]) => Promise<{ firestoreSynced: boolean; error?: string }> | void;
+  bupotExemptCompanies?: BupotExemptCompany[];
+  pph23ObligatedCompanies?: Pph23CompanyRule[];
+  onSaveBupotExemptCompanies?: (updated: BupotExemptCompany[], deletedId?: string) => void;
+  onSavePph23ObligatedCompanies?: (updated: Pph23CompanyRule[], deletedId?: string) => void;
+  onSavePph23Classification?: (params: {
+    obligated: Pph23CompanyRule[];
+    exempt: BupotExemptCompany[];
+    deletedObligatedId?: string;
+    deletedExemptId?: string;
+  }) => void;
+  pph23CacheMeta?: Pph23CacheMeta | null;
+  onRefreshPph23FromFirebase?: () => Promise<void> | void;
   initialSubTab?: 'all' | 'recurring' | 'bupot_djp' | 'agenda';
   onSubTabChange?: (tab: 'all' | 'recurring' | 'bupot_djp' | 'agenda') => void;
 }
@@ -124,6 +151,13 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
   onSaveAgendaItems,
   npwpRecords = [],
   onSaveNpwpRecords,
+  bupotExemptCompanies = [],
+  pph23ObligatedCompanies = [],
+  onSaveBupotExemptCompanies,
+  onSavePph23ObligatedCompanies,
+  onSavePph23Classification,
+  pph23CacheMeta,
+  onRefreshPph23FromFirebase,
   initialSubTab = 'all',
   onSubTabChange,
 }) => {
@@ -137,12 +171,15 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
 
   // States for DJP Bukti Potong (< Tgl 5)
   const [bupotSearchQuery, setBupotSearchQuery] = useState('');
-  const [bupotStatusFilter, setBupotStatusFilter] = useState<'all' | 'pending' | 'reported'>('all');
+  const [bupotStatusFilter, setBupotStatusFilter] = useState<'all' | 'pending' | 'reported' | 'exempted'>('all');
   const [bupotPeriodFilter, setBupotPeriodFilter] = useState<string>('ALL');
   const [editingBupotId, setEditingBupotId] = useState<string | null>(null);
   const [bupotNumberDraft, setBupotNumberDraft] = useState<string>('');
   const [bupotNoteDraft, setBupotNoteDraft] = useState<string>('');
   const [savingBupotId, setSavingBupotId] = useState<string | null>(null);
+  const [isExemptModalOpen, setIsExemptModalOpen] = useState(false);
+  const [exemptDraftSubId, setExemptDraftSubId] = useState<string | null>(null);
+  const [exemptReasonDraft, setExemptReasonDraft] = useState<string>(BUPOT_EXEMPT_REASON_PRESETS[0]);
 
   useEffect(() => {
     setActiveSubTab(initialSubTab || 'all');
@@ -209,7 +246,7 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
     return codeSet;
   }, [agendaItems]);
 
-  const explicitDjpInvoices = useMemo(() => {
+  const allTaggedDjpInvoices = useMemo(() => {
     return (submissions || [])
       .filter((sub) => {
         const sc = (sub.companyId || cleanCompany).toLowerCase().trim();
@@ -226,15 +263,21 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
       .map((sub) => {
         const taxDue = calculateTaxDueDate(sub.tanggal);
         const isReported = isInvoiceDjpReported(sub);
+        const exemptMatch = findBupotExemptCompanyMatch(sub.dibayarkanKepada, bupotExemptCompanies);
+        const obligatedMatch = exemptMatch
+          ? undefined
+          : findPph23ObligatedCompanyMatch(sub.dibayarkanKepada, pph23ObligatedCompanies);
         const todayMs = Date.parse(`${today.dateStr}T00:00:00Z`) || Date.now();
         const dueMs = Date.parse(`${taxDue.dueDate}T00:00:00Z`) || todayMs;
         const daysLeft = Math.round((dueMs - todayMs) / (1000 * 60 * 60 * 24));
-        const isOverdue = !isReported && today.dateStr >= taxDue.dueDate;
-        const isDueSoon = !isReported && !isOverdue && daysLeft <= 7;
+        const isOverdue = !isReported && !exemptMatch && today.dateStr >= taxDue.dueDate;
+        const isDueSoon = !isReported && !exemptMatch && !isOverdue && daysLeft <= 7;
         return {
           sub,
           taxDue,
           isReported,
+          exemptMatch,
+          obligatedMatch,
           daysLeft,
           isOverdue,
           isDueSoon,
@@ -248,15 +291,26 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
         if (a.isReported !== b.isReported) return a.isReported ? 1 : -1;
         return a.taxDue.dueDate.localeCompare(b.taxDue.dueDate) || String(b.sub.tanggal || '').localeCompare(String(a.sub.tanggal || ''));
       });
-  }, [submissions, cleanCompany, today.dateStr, legacyDjpLinkedCodes]);
+  }, [submissions, cleanCompany, today.dateStr, legacyDjpLinkedCodes, bupotExemptCompanies, pph23ObligatedCompanies]);
+
+  const explicitDjpInvoices = useMemo(
+    () => allTaggedDjpInvoices.filter((entry) => !entry.exemptMatch),
+    [allTaggedDjpInvoices]
+  );
+
+  const exemptedDjpInvoices = useMemo(
+    () => allTaggedDjpInvoices.filter((entry) => Boolean(entry.exemptMatch)),
+    [allTaggedDjpInvoices]
+  );
 
   const bupotStats = useMemo(() => {
     const total = explicitDjpInvoices.length;
     const reported = explicitDjpInvoices.filter((x) => x.isReported).length;
     const pending = total - reported;
     const overdue = explicitDjpInvoices.filter((x) => x.isOverdue).length;
-    return { total, reported, pending, overdue };
-  }, [explicitDjpInvoices]);
+    const exemptedCount = exemptedDjpInvoices.length;
+    return { total, reported, pending, overdue, exemptedCount };
+  }, [explicitDjpInvoices, exemptedDjpInvoices]);
 
   const bupotAvailablePeriods = useMemo(() => {
     const periods = new Set<string>();
@@ -278,15 +332,97 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
 
   const filteredDjpInvoices = useMemo(() => {
     const q = bupotSearchQuery.trim().toLowerCase();
-    return explicitDjpInvoices.filter((entry) => {
+    const baseList = bupotStatusFilter === 'exempted' ? exemptedDjpInvoices : explicitDjpInvoices;
+    return baseList.filter((entry) => {
       if (bupotPeriodFilter !== 'ALL' && entry.taxDue.taxPeriod !== bupotPeriodFilter) return false;
       if (bupotStatusFilter === 'pending' && entry.isReported) return false;
       if (bupotStatusFilter === 'reported' && !entry.isReported) return false;
       if (!q) return true;
-      const hay = `${entry.sub.kode || ''} ${entry.sub.invoiceNumber || ''} ${entry.sub.dibayarkanKepada || ''} ${entry.sub.bupotNumber || ''} ${entry.sub.notes || ''} ${entry.taxDue.monthName} ${entry.taxDue.nextMonthName}`.toLowerCase();
+      const hay = `${entry.sub.kode || ''} ${entry.sub.invoiceNumber || ''} ${entry.sub.dibayarkanKepada || ''} ${entry.sub.bupotNumber || ''} ${entry.sub.notes || ''} ${entry.exemptMatch?.reason || ''} ${entry.taxDue.monthName} ${entry.taxDue.nextMonthName}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [explicitDjpInvoices, bupotPeriodFilter, bupotStatusFilter, bupotSearchQuery]);
+  }, [explicitDjpInvoices, exemptedDjpInvoices, bupotPeriodFilter, bupotStatusFilter, bupotSearchQuery]);
+
+  const handleConfirmExcludeCompany = (companyName: string, reason?: string) => {
+    if ((!onSaveBupotExemptCompanies && !onSavePph23Classification) || !companyName.trim()) return;
+    const npwpRec = npwpRecords.find((r) => isVendorOrCompanyMatch(r.companyName, companyName));
+    const { nextList: nextExempt } = addCompanyToBupotExemptList(
+      bupotExemptCompanies,
+      companyName,
+      reason,
+      userProfile?.fullName,
+      npwpRec?.npwpNumber
+    );
+    if (onSavePph23Classification) {
+      const { nextList: nextObligated, removedIds } = removeCompanyMatchFromList(
+        pph23ObligatedCompanies,
+        companyName
+      );
+      onSavePph23Classification({
+        obligated: nextObligated,
+        exempt: nextExempt,
+        deletedObligatedId: removedIds[0],
+      });
+    } else {
+      onSaveBupotExemptCompanies?.(nextExempt);
+    }
+    setExemptDraftSubId(null);
+  };
+
+  const handleRestoreExemptedCompany = (exemptId: string, companyName?: string) => {
+    if (!onSaveBupotExemptCompanies && !onSavePph23Classification) return;
+    const nextExempt = (bupotExemptCompanies || []).filter((c) => c.id !== exemptId);
+    if (onSavePph23Classification && companyName?.trim()) {
+      const npwpRec = npwpRecords.find((r) => isVendorOrCompanyMatch(r.companyName, companyName));
+      const { nextList: nextObligated } = addCompanyToPph23ObligatedList(
+        pph23ObligatedCompanies,
+        companyName,
+        {
+          npwpNumber: npwpRec?.npwpNumber,
+          taxStatus: npwpRec?.taxStatus,
+          defaultRate: npwpRec?.npwpNumber ? 2 : 4,
+          addedBy: userProfile?.fullName,
+        }
+      );
+      onSavePph23Classification({
+        obligated: nextObligated,
+        exempt: nextExempt,
+        deletedExemptId: exemptId,
+      });
+    } else {
+      onSaveBupotExemptCompanies?.(nextExempt, exemptId);
+    }
+  };
+
+  const handleSaveVendorAsObligated = (sub: Submission) => {
+    const companyName = (sub.dibayarkanKepada || '').trim();
+    if (!companyName) return;
+    const npwpRec = npwpRecords.find((r) => isVendorOrCompanyMatch(r.companyName, companyName));
+    const npwpNumber = npwpRec?.npwpNumber || sub.vendorNpwp;
+    const { nextList: nextObligated } = addCompanyToPph23ObligatedList(
+      pph23ObligatedCompanies,
+      companyName,
+      {
+        npwpNumber,
+        taxStatus: npwpRec?.taxStatus || (npwpNumber ? 'PKP' : 'Non-PKP'),
+        defaultRate: sub.pph23Rate ?? (npwpNumber ? 2 : 4),
+        addedBy: userProfile?.fullName,
+      }
+    );
+    if (onSavePph23Classification) {
+      const { nextList: nextExempt, removedIds } = removeCompanyMatchFromList(
+        bupotExemptCompanies,
+        companyName
+      );
+      onSavePph23Classification({
+        obligated: nextObligated,
+        exempt: nextExempt,
+        deletedExemptId: removedIds[0],
+      });
+    } else {
+      onSavePph23ObligatedCompanies?.(nextObligated);
+    }
+  };
 
   const handleToggleDjpReported = async (
     entry: (typeof explicitDjpInvoices)[number],
@@ -1365,6 +1501,19 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
                 <div className="text-[10px] font-mono text-emerald-200 uppercase">Sudah Lapor</div>
                 <div className="text-lg font-black text-emerald-300 tabular-nums">{bupotStats.reported}</div>
               </div>
+              {(onSaveBupotExemptCompanies || onSavePph23Classification) && (
+                <button
+                  type="button"
+                  onClick={() => setIsExemptModalOpen(true)}
+                  className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/20 font-bold text-xs transition cursor-pointer flex items-center gap-1.5"
+                  title="Kelola daftar perusahaan Kena PPh 23 Bupot dan Tidak Kena PPh 23 (Cache-First Firebase)"
+                >
+                  <ShieldCheck size={14} className="text-emerald-300" />
+                  <span>
+                    Kena PPh 23 ({pph23ObligatedCompanies.length}) · Non-Bupot ({bupotExemptCompanies.length})
+                  </span>
+                </button>
+              )}
               {onOpenPph23View && (
                 <button
                   type="button"
@@ -1378,7 +1527,7 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
             </div>
           </div>
 
-          {explicitDjpInvoices.length > 0 && (
+          {(allTaggedDjpInvoices.length > 0 || bupotExemptCompanies.length > 0 || pph23ObligatedCompanies.length > 0) && (
             <div className="bg-white rounded-2xl border border-stone-200 p-4 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 shadow-3xs">
               <div className="relative flex-1">
                 <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-stone-400" />
@@ -1410,9 +1559,10 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
                   onChange={(e) => setBupotStatusFilter(e.target.value as any)}
                   className="px-3 py-2 rounded-xl border border-stone-200 bg-stone-50 text-xs font-bold text-stone-800 outline-none cursor-pointer"
                 >
-                  <option value="all">Semua Status ({bupotStats.total})</option>
+                  <option value="all">Semua Wajib Bupot ({bupotStats.total})</option>
                   <option value="pending">Wajib Lapor / Belum ({bupotStats.pending})</option>
                   <option value="reported">Sudah Lapor DJP ({bupotStats.reported})</option>
+                  <option value="exempted">Dikecualikan Non-Bupot ({bupotStats.exemptedCount})</option>
                 </select>
               </div>
             </div>
@@ -1424,10 +1574,14 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
                 <FileCheck2 size={22} className="text-stone-400 shrink-0" />
                 <div>
                   <h4 className="text-xs sm:text-sm font-black text-stone-800">
-                    Belum Ada Invoice Wajib Bukti Potong DJP
+                    {bupotStatusFilter === 'exempted'
+                      ? 'Belum Ada Transaksi Invoice yang Dikecualikan'
+                      : 'Belum Ada Invoice Wajib Bukti Potong DJP'}
                   </h4>
                   <p className="text-[11px] text-stone-500">
-                    Setiap transaksi berjenis Invoice otomatis muncul di daftar Wajib Bupot DJP ini.
+                    {bupotStatusFilter === 'exempted'
+                      ? 'Anda dapat menambahkan perusahaan yang tidak dipotong PPh 23 melalui tombol "PT Bebas E-Bupot".'
+                      : 'Setiap transaksi berjenis Invoice (di luar daftar perusahaan bebas E-Bupot) otomatis muncul di sini.'}
                   </p>
                 </div>
               </div>
@@ -1455,7 +1609,12 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
                     <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                       <div className="space-y-1.5 min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          {isReported ? (
+                          {entry.exemptMatch ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-stone-200 text-stone-800 border border-stone-300 text-[10px] font-black uppercase">
+                              <ShieldOff size={12} />
+                              Dikecualikan dari E-Bupot
+                            </span>
+                          ) : isReported ? (
                             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-black uppercase">
                               <CheckCircle2 size={12} />
                               Sudah Lapor DJP
@@ -1481,6 +1640,13 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
                               No. Inv: {sub.invoiceNumber}
                             </span>
                           )}
+
+                          {entry.obligatedMatch && !entry.exemptMatch && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 border border-emerald-200 text-[10px] font-bold text-emerald-900">
+                              <ShieldCheck size={11} />
+                              <span>Tersimpan: Kena PPh 23 ({entry.obligatedMatch.defaultRate ?? 2}%)</span>
+                            </span>
+                          )}
                         </div>
 
                         <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
@@ -1491,6 +1657,12 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
                             {formatRupiah(amount)}
                           </span>
                         </div>
+
+                        {entry.exemptMatch && (
+                          <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1 inline-block">
+                            Alasan Non-Potong: <strong>{entry.exemptMatch.reason || 'Tidak dipotong PPh 23'}</strong>
+                          </div>
+                        )}
 
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-stone-600">
                           <span>Tanggal Transaksi: <strong>{sub.tanggal}</strong></span>
@@ -1548,7 +1720,51 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
                           <span>Buka Voucher</span>
                         </button>
 
-                        {!isReported && (
+                        {(onSaveBupotExemptCompanies || onSavePph23Classification) && (
+                          entry.exemptMatch ? (
+                            <button
+                              type="button"
+                              onClick={() => handleRestoreExemptedCompany(entry.exemptMatch!.id, sub.dibayarkanKepada)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold cursor-pointer transition"
+                              title="Pindahkan perusahaan ini ke daftar Kena PPh 23 Bupot"
+                            >
+                              <RotateCcw size={13} />
+                              <span>Pindah ke Kena PPh 23</span>
+                            </button>
+                          ) : (
+                            <>
+                              {!entry.obligatedMatch && (onSavePph23Classification || onSavePph23ObligatedCompanies) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSaveVendorAsObligated(sub)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold cursor-pointer transition"
+                                  title="Simpan perusahaan ini ke Daftar Kena PPh 23 Bupot di Firebase"
+                                >
+                                  <ShieldCheck size={13} />
+                                  <span>Simpan Kena PPh 23</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (exemptDraftSubId === sub.id) {
+                                    setExemptDraftSubId(null);
+                                  } else {
+                                    setExemptDraftSubId(sub.id);
+                                    setExemptReasonDraft(BUPOT_EXEMPT_REASON_PRESETS[0]);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-stone-100 hover:bg-amber-100 text-stone-700 hover:text-amber-950 border border-stone-200 hover:border-amber-300 text-xs font-bold cursor-pointer transition"
+                                title="Masukkan perusahaan ini ke daftar Tidak Kena PPh 23 / Non-Bupot"
+                              >
+                                <ShieldOff size={13} />
+                                <span>Kecualikan PT</span>
+                              </button>
+                            </>
+                          )
+                        )}
+
+                        {!entry.exemptMatch && !isReported && (
                           <button
                             type="button"
                             onClick={() => {
@@ -1567,27 +1783,70 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
                           </button>
                         )}
 
-                        <button
-                          type="button"
-                          disabled={isSavingThis}
-                          onClick={() => handleToggleDjpReported(entry)}
-                          className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-black cursor-pointer transition shadow-3xs disabled:opacity-50 ${
-                            isReported
-                              ? 'bg-white hover:bg-stone-100 text-stone-700 border border-stone-300'
-                              : 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                          }`}
-                        >
-                          <CheckCircle2 size={14} />
-                          <span>
-                            {isSavingThis
-                              ? 'Menyimpan...'
-                              : isReported
-                              ? 'Batalkan Status Lapor'
-                              : 'Tandai Sudah Lapor DJP'}
-                          </span>
-                        </button>
+                        {!entry.exemptMatch && (
+                          <button
+                            type="button"
+                            disabled={isSavingThis}
+                            onClick={() => handleToggleDjpReported(entry)}
+                            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-black cursor-pointer transition shadow-3xs disabled:opacity-50 ${
+                              isReported
+                                ? 'bg-white hover:bg-stone-100 text-stone-700 border border-stone-300'
+                                : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                            }`}
+                          >
+                            <CheckCircle2 size={14} />
+                            <span>
+                              {isSavingThis
+                                ? 'Menyimpan...'
+                                : isReported
+                                ? 'Batalkan Status Lapor'
+                                : 'Tandai Sudah Lapor DJP'}
+                            </span>
+                          </button>
+                        )}
                       </div>
                     </div>
+
+                    {exemptDraftSubId === sub.id && (
+                      <div className="pt-3 border-t border-amber-200 bg-amber-50/60 -mx-4 sm:-mx-5 px-4 sm:px-5 pb-3 rounded-b-2xl flex flex-col sm:flex-row sm:items-end justify-between gap-2.5">
+                        <div className="flex-1 space-y-1">
+                          <label className="block text-[11px] font-bold text-amber-950">
+                            Kecualikan seluruh transaksi Invoice &ldquo;{sub.dibayarkanKepada}&rdquo; dari E-Bupot DJP &amp; PPh 23:
+                          </label>
+                          <input
+                            type="text"
+                            list="inline-exempt-reasons"
+                            value={exemptReasonDraft}
+                            onChange={(e) => setExemptReasonDraft(e.target.value)}
+                            placeholder="Alasan tidak dipotong PPh 23..."
+                            className="w-full px-3 py-1.5 rounded-xl border border-amber-300 bg-white text-xs text-stone-900"
+                          />
+                          <datalist id="inline-exempt-reasons">
+                            {BUPOT_EXEMPT_REASON_PRESETS.map((r) => (
+                              <option key={r} value={r} />
+                            ))}
+                          </datalist>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleConfirmExcludeCompany(sub.dibayarkanKepada || '', exemptReasonDraft)
+                            }
+                            className="px-3.5 py-1.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-black cursor-pointer"
+                          >
+                            Ya, Kecualikan PT Ini
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setExemptDraftSubId(null)}
+                            className="px-3 py-1.5 rounded-xl bg-white hover:bg-stone-100 text-stone-700 border border-stone-300 text-xs font-bold cursor-pointer"
+                          >
+                            Batal
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     {isEditingThis && (
                       <div className="pt-3 border-t border-stone-200 grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
@@ -1975,6 +2234,24 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
         onOpenFullPrint={onViewVoucher}
         onSaveNpwpRecords={onSaveNpwpRecords}
       />
+
+      {(onSaveBupotExemptCompanies || onSavePph23Classification) && (
+        <BupotExemptCompaniesModal
+          isOpen={isExemptModalOpen}
+          onClose={() => setIsExemptModalOpen(false)}
+          exemptCompanies={bupotExemptCompanies}
+          pph23ObligatedCompanies={pph23ObligatedCompanies}
+          submissions={submissions}
+          npwpRecords={npwpRecords}
+          activeCompanyId={cleanCompany}
+          userFullName={userProfile?.fullName}
+          cacheMeta={pph23CacheMeta}
+          onSaveExemptCompanies={onSaveBupotExemptCompanies || (() => {})}
+          onSavePph23ObligatedCompanies={onSavePph23ObligatedCompanies}
+          onSaveClassification={onSavePph23Classification}
+          onRefreshFromFirebase={onRefreshPph23FromFirebase}
+        />
+      )}
     </div>
   );
 };

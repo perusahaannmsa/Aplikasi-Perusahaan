@@ -412,6 +412,38 @@ export interface AgendaItem {
   updatedAt?: string;
 }
 
+export interface BupotExemptCompany {
+  id: string;
+  companyName: string; // Nama perusahaan / vendor yang dikecualikan dari E-Bupot / PPh 23
+  npwpNumber?: string; // Opsional NPWP jika tercatat
+  reason?: string; // Alasan pengecualian (misal: Pembelian Barang / Non-Jasa)
+  addedBy?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface Pph23CompanyRule {
+  id: string;
+  companyName: string; // Nama perusahaan / vendor yang wajib masuk E-Bupot & dipotong PPh 23
+  npwpNumber?: string; // NPWP perusahaan rekanan
+  taxStatus?: 'PKP' | 'Non-PKP';
+  defaultRate?: number; // Tarif default PPh 23 (misal: 2% ber-NPWP, 4% non-NPWP)
+  serviceType?: string; // Jenis jasa objek PPh 23 (misal: Jasa Konsultan, Sewa Alat, dll)
+  notes?: string;
+  addedBy?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface Pph23CacheMeta {
+  hydratedFromFirebase: boolean;
+  lastReadAt: string | null;
+  lastSavedAt: string | null;
+  source: 'cache' | 'firebase';
+  obligatedCount: number;
+  exemptCount: number;
+}
+
 /* ============================================================================
  * FITUR RAB & ANGGARAN PROYEK (PROJECT BUDGET & RAB - ACCURATE STYLE)
  * ============================================================================ */

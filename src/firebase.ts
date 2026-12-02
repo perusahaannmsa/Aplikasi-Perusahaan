@@ -37,7 +37,7 @@ import {
   browserLocalPersistence,
   inMemoryPersistence
 } from 'firebase/auth';
-import { Submission, SubmissionItem, ActivityLog, NpwpRecord, CompanyProfile, InternalMemo, Worker, MonthlyRecurringTransaction, EmployeeLoan, EmployeeLeaveLetter } from './types';
+import { Submission, SubmissionItem, ActivityLog, NpwpRecord, CompanyProfile, InternalMemo, Worker, MonthlyRecurringTransaction, EmployeeLoan, EmployeeLeaveLetter, BupotExemptCompany, Pph23CompanyRule, Pph23CacheMeta } from './types';
 import { INITIAL_WORKERS } from './constantsAbsen';
 import { isPettyCashSubmission, getPettyCashCustodian, isInvoiceSubmission } from './utils';
 import { hydrateCompanySignersFromServerSettings } from './utils/companySigners';
@@ -988,11 +988,15 @@ export const initializeFirebaseApp = (_customConfig?: any): boolean => {
   }
 };
 
-// Asynchronously validate connection
+// Asynchronously validate connection (at most once per session to conserve daily read quota)
+let hasTestedFirestoreConnection = false;
 async function testConnection() {
+  if (hasTestedFirestoreConnection) return;
   if (!firestoreDb || !hasAuthenticatedFirebaseUser() || isFirestoreQuotaExceeded() || isFirestorePermissionDenied() || isFirestoreInternalDegraded()) return;
+  hasTestedFirestoreConnection = true;
   try {
     await withTimeout(getDocFromServer(doc(firestoreDb, 'test', 'connection')), 6000, 'Tes koneksi Firestore');
+    recordFirestoreReads(1);
     console.log('📡 Firestore database connection status: ACTIVE');
   } catch (error: any) {
     markFirestoreInternalAssertion(error);
@@ -4820,11 +4824,24 @@ const readLocalNpwpBackup = (delSet: Set<string>): NpwpRecord[] => {
   }
 };
 
-// Fetch NPWP Records from Firestore (merging safely with local & server backup)
-export const loadNpwpRecordsFromFirestore = async (): Promise<NpwpRecord[]> => {
+const NPWP_CACHE_HYDRATED_KEY = 'nmsa_npwp_firebase_hydrated_v1';
+
+// Fetch NPWP Records Cache-First (read from cache if populated; query Firestore only when cache is empty or forceRefresh=true)
+export const loadNpwpRecordsFromFirestore = async (forceRefresh: boolean = false): Promise<NpwpRecord[]> => {
   const deletedList = getDeletedNpwpIds();
   const delSet = new Set(deletedList);
   const localRecords = readLocalNpwpBackup(delSet);
+  const isHydrated = (() => {
+    try {
+      return localStorage.getItem(NPWP_CACHE_HYDRATED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  })();
+
+  if (!forceRefresh && localRecords.length > 0 && isHydrated) {
+    return localRecords;
+  }
 
   if (!isFirebaseConfigured() || !firestoreDb || !hasAuthenticatedFirebaseUser() || isFirestoreQuotaExceeded() || isFirestorePermissionDenied() || isFirestoreInternalDegraded()) {
     return localRecords;
@@ -4861,6 +4878,7 @@ export const loadNpwpRecordsFromFirestore = async (): Promise<NpwpRecord[]> => {
     if (cloudList.length === 0) {
       try {
         const compSnap = await withTimeout(getDoc(doc(firestoreDb, 'companies', 'nmsa')), 6000, 'Baca company NPWP');
+        recordFirestoreReads(1);
         if (compSnap.exists()) {
           const compData = compSnap.data();
           if (compData && Array.isArray(compData.npwpRecords) && compData.npwpRecords.length > 0) {
@@ -4914,6 +4932,9 @@ export const loadNpwpRecordsFromFirestore = async (): Promise<NpwpRecord[]> => {
     if (merged.length > 0) {
       localStorage.setItem('npwp_records_v1', JSON.stringify(merged));
     }
+    try {
+      localStorage.setItem(NPWP_CACHE_HYDRATED_KEY, '1');
+    } catch (_) {}
     return merged;
   } catch (error) {
     markFirestoreQuotaExceeded(error);
@@ -5017,6 +5038,7 @@ export const saveSingleNpwpRecordToFirestore = async (
       list.unshift(normalizedRecord);
     }
     localStorage.setItem('npwp_records_v1', JSON.stringify(list));
+    localStorage.setItem(NPWP_CACHE_HYDRATED_KEY, '1');
 
     // 2. Persist to server unified-storage
     fetch('/api/unified-storage', {
@@ -5062,6 +5084,7 @@ export const saveNpwpRecordsToFirestore = async (
 ): Promise<{ savedToFirestore: boolean; count: number; error?: string }> => {
   try {
     localStorage.setItem('npwp_records_v1', JSON.stringify(records));
+    localStorage.setItem(NPWP_CACHE_HYDRATED_KEY, '1');
   } catch (e) {
     console.warn('Gagal menyimpan NPWP ke localStorage:', e);
   }
@@ -5331,6 +5354,7 @@ export const deleteNpwpRecordFromFirestore = async (
       const list = JSON.parse(stored);
       const remaining = list.filter((r: any) => r.id !== id);
       localStorage.setItem('npwp_records_v1', JSON.stringify(remaining));
+      localStorage.setItem(NPWP_CACHE_HYDRATED_KEY, '1');
       
       // Sync to server
       apiFetch('/api/unified-storage', {
@@ -7129,6 +7153,386 @@ export const subscribeToLeaveLettersFromFirestore = (
   } catch (_) {
     return () => {};
   }
+};
+
+// --- Daftar Perusahaan Kena PPh 23 Bupot & Bebas E-Bupot (Cache-First Cloud Sync) ---
+const BUPOT_EXEMPT_MASTER_DOC_ID = 'bupot_exempt_companies_master';
+const PPH23_COMPANIES_MASTER_DOC_ID = 'pph23_companies_master';
+const PPH23_OBLIGATED_STORAGE_KEY = 'nmsa_pph23_obligated_companies_v1';
+const PPH23_OBLIGATED_DELETED_KEY = 'nmsa_pph23_obligated_deleted_ids_v1';
+const BUPOT_EXEMPT_STORAGE_KEY = 'nmsa_bupot_exempt_companies_v1';
+const BUPOT_EXEMPT_DELETED_KEY = 'nmsa_bupot_exempt_deleted_ids_v1';
+const PPH23_CACHE_META_KEY = 'nmsa_pph23_firebase_cache_meta_v1';
+
+const mergeClassificationItemsById = <T extends { id: string; createdAt?: string; updatedAt?: string }>(
+  lists: T[][],
+  deletedIds: string[] = []
+): T[] => {
+  const delSet = new Set((deletedIds || []).map(String));
+  const map = new Map<string, T>();
+  lists.forEach((arr) => {
+    (arr || []).forEach((item) => {
+      if (!item || !item.id || delSet.has(String(item.id))) return;
+      const key = String(item.id);
+      const existing = map.get(key);
+      if (!existing) {
+        map.set(key, item);
+      } else {
+        const tEx = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
+        const tIn = new Date(item.updatedAt || item.createdAt || 0).getTime();
+        map.set(key, tIn >= tEx ? { ...existing, ...item } : { ...item, ...existing });
+      }
+    });
+  });
+  return Array.from(map.values());
+};
+
+export const readLocalPph23ClassificationCache = (): {
+  obligated: Pph23CompanyRule[];
+  exempt: BupotExemptCompany[];
+  deletedObligatedIds: string[];
+  deletedExemptIds: string[];
+  meta: Pph23CacheMeta;
+} => {
+  let obligated: Pph23CompanyRule[] = [];
+  let exempt: BupotExemptCompany[] = [];
+  let deletedObligatedIds: string[] = [];
+  let deletedExemptIds: string[] = [];
+  let meta: Pph23CacheMeta = {
+    hydratedFromFirebase: false,
+    lastReadAt: null,
+    lastSavedAt: null,
+    source: 'cache',
+    obligatedCount: 0,
+    exemptCount: 0,
+  };
+  try {
+    const obRaw = localStorage.getItem(PPH23_OBLIGATED_STORAGE_KEY);
+    if (obRaw) {
+      const parsed = JSON.parse(obRaw);
+      if (Array.isArray(parsed)) obligated = parsed;
+    }
+    const obDelRaw = localStorage.getItem(PPH23_OBLIGATED_DELETED_KEY);
+    if (obDelRaw) {
+      const parsed = JSON.parse(obDelRaw);
+      if (Array.isArray(parsed)) deletedObligatedIds = parsed.map(String);
+    }
+    const exRaw = localStorage.getItem(BUPOT_EXEMPT_STORAGE_KEY);
+    if (exRaw) {
+      const parsed = JSON.parse(exRaw);
+      if (Array.isArray(parsed)) exempt = parsed;
+    }
+    const exDelRaw = localStorage.getItem(BUPOT_EXEMPT_DELETED_KEY);
+    if (exDelRaw) {
+      const parsed = JSON.parse(exDelRaw);
+      if (Array.isArray(parsed)) deletedExemptIds = parsed.map(String);
+    }
+    const metaRaw = localStorage.getItem(PPH23_CACHE_META_KEY);
+    if (metaRaw) {
+      const parsed = JSON.parse(metaRaw);
+      if (parsed && typeof parsed === 'object') {
+        meta = { ...meta, ...parsed };
+      }
+    }
+  } catch (_) {}
+  meta.obligatedCount = obligated.length;
+  meta.exemptCount = exempt.length;
+  return { obligated, exempt, deletedObligatedIds, deletedExemptIds, meta };
+};
+
+export const writeLocalPph23ClassificationCache = (params: {
+  obligated: Pph23CompanyRule[];
+  exempt: BupotExemptCompany[];
+  deletedObligatedIds: string[];
+  deletedExemptIds: string[];
+  metaPatch?: Partial<Pph23CacheMeta>;
+}): Pph23CacheMeta => {
+  const prev = readLocalPph23ClassificationCache().meta;
+  const nextMeta: Pph23CacheMeta = {
+    ...prev,
+    ...(params.metaPatch || {}),
+    obligatedCount: params.obligated.length,
+    exemptCount: params.exempt.length,
+  };
+  try {
+    localStorage.setItem(PPH23_OBLIGATED_STORAGE_KEY, JSON.stringify(params.obligated));
+    localStorage.setItem(PPH23_OBLIGATED_DELETED_KEY, JSON.stringify(params.deletedObligatedIds));
+    localStorage.setItem(BUPOT_EXEMPT_STORAGE_KEY, JSON.stringify(params.exempt));
+    localStorage.setItem(BUPOT_EXEMPT_DELETED_KEY, JSON.stringify(params.deletedExemptIds));
+    localStorage.setItem(PPH23_CACHE_META_KEY, JSON.stringify(nextMeta));
+  } catch (_) {}
+  return nextMeta;
+};
+
+let inFlightPph23CacheFirstLoad: Promise<{
+  obligated: Pph23CompanyRule[];
+  exempt: BupotExemptCompany[];
+  deletedObligatedIds: string[];
+  deletedExemptIds: string[];
+  fromCache: boolean;
+  meta: Pph23CacheMeta;
+}> | null = null;
+
+/**
+ * Membaca data Perusahaan Kena PPh 23 Bupot & Tidak Kena PPh 23 dengan pola Cache-First:
+ * - Jika cache lokal sudah terisi (atau sudah pernah terhidrasi & tidak kosong), langsung kembalikan dari cache (0 read Firebase).
+ * - Jika cache lokal kosong (atau forceRefresh = true), baru membaca 1 dokumen master dari Firebase Firestore lalu menyimpannya ke cache.
+ */
+export const loadPph23CompaniesCacheFirst = async (
+  forceRefresh: boolean = false
+): Promise<{
+  obligated: Pph23CompanyRule[];
+  exempt: BupotExemptCompany[];
+  deletedObligatedIds: string[];
+  deletedExemptIds: string[];
+  fromCache: boolean;
+  meta: Pph23CacheMeta;
+}> => {
+  const local = readLocalPph23ClassificationCache();
+  const hasCachedRecords = local.obligated.length > 0 || local.exempt.length > 0;
+
+  if (!forceRefresh && hasCachedRecords && local.meta.hydratedFromFirebase) {
+    return {
+      obligated: local.obligated,
+      exempt: local.exempt,
+      deletedObligatedIds: local.deletedObligatedIds,
+      deletedExemptIds: local.deletedExemptIds,
+      fromCache: true,
+      meta: { ...local.meta, source: 'cache' },
+    };
+  }
+
+  if (inFlightPph23CacheFirstLoad && !forceRefresh) {
+    return inFlightPph23CacheFirstLoad;
+  }
+
+  const runner = (async () => {
+    let cloudObligated: Pph23CompanyRule[] = [];
+    let cloudExempt: BupotExemptCompany[] = [];
+    let cloudDelObligated: string[] = [];
+    let cloudDelExempt: string[] = [];
+    let readSucceeded = false;
+
+    if (
+      isFirebaseConfigured() &&
+      firestoreDb &&
+      hasAuthenticatedFirebaseUser() &&
+      !isFirestoreQuotaExceeded() &&
+      !isFirestorePermissionDenied() &&
+      !isFirestoreInternalDegraded()
+    ) {
+      try {
+        const masterRef = doc(firestoreDb, 'attendance', PPH23_COMPANIES_MASTER_DOC_ID);
+        const snap = await withTimeout(getDoc(masterRef), 10000, 'Memuat data perusahaan PPh 23 Bupot');
+        recordFirestoreReads(1);
+        readSucceeded = true;
+
+        if (snap.exists()) {
+          const data = snap.data() || {};
+          cloudObligated = Array.isArray(data.pph23ObligatedCompanies) ? data.pph23ObligatedCompanies : [];
+          cloudExempt = Array.isArray(data.bupotExemptCompanies) ? data.bupotExemptCompanies : [];
+          cloudDelObligated = Array.isArray(data.deletedPph23ObligatedIds) ? data.deletedPph23ObligatedIds.map(String) : [];
+          cloudDelExempt = Array.isArray(data.deletedBupotExemptIds) ? data.deletedBupotExemptIds.map(String) : [];
+        } else {
+          // Migrasi satu kali dari dokumen lama bupot_exempt_companies_master jika master baru belum dibuat
+          const legacyRef = doc(firestoreDb, 'attendance', BUPOT_EXEMPT_MASTER_DOC_ID);
+          const legacySnap = await withTimeout(getDoc(legacyRef), 10000, 'Memuat data lama bebas E-Bupot');
+          recordFirestoreReads(1);
+          if (legacySnap.exists()) {
+            const legacyData = legacySnap.data() || {};
+            cloudExempt = Array.isArray(legacyData.bupotExemptCompanies) ? legacyData.bupotExemptCompanies : [];
+            cloudDelExempt = Array.isArray(legacyData.deletedBupotExemptIds) ? legacyData.deletedBupotExemptIds.map(String) : [];
+          }
+        }
+      } catch (err: any) {
+        if (err?.code === 'resource-exhausted' || err?.message?.includes('Quota exceeded')) {
+          markFirestoreQuotaExceeded(err);
+        } else if (isFirestorePermissionError(err)) {
+          markFirestorePermissionDenied(err);
+        } else {
+          markFirestoreInternalAssertion(err);
+          console.warn('⚠️ Gagal membaca pph23_companies_master dari Firestore:', err?.message || err);
+        }
+      }
+    }
+
+    // Jika cache kosong dan Firebase belum tersedia/kosong, cek cadangan server unified-storage (0 read Firebase)
+    let serverObligated: Pph23CompanyRule[] = [];
+    let serverExempt: BupotExemptCompany[] = [];
+    let serverDelObligated: string[] = [];
+    let serverDelExempt: string[] = [];
+    try {
+      const srvRes = await apiFetch('/api/unified-storage?scope=pph23');
+      if (srvRes.ok) {
+        const srv = await srvRes.json();
+        serverObligated = Array.isArray(srv?.pph23ObligatedCompanies) ? srv.pph23ObligatedCompanies : [];
+        serverExempt = Array.isArray(srv?.bupotExemptCompanies) ? srv.bupotExemptCompanies : [];
+        serverDelObligated = Array.isArray(srv?.deletedPph23ObligatedIds) ? srv.deletedPph23ObligatedIds.map(String) : [];
+        serverDelExempt = Array.isArray(srv?.deletedBupotExemptIds) ? srv.deletedBupotExemptIds.map(String) : [];
+      }
+    } catch (_) {}
+
+    const mergedDelObligated = Array.from(
+      new Set([...local.deletedObligatedIds, ...cloudDelObligated, ...serverDelObligated])
+    ).slice(-300);
+    const mergedDelExempt = Array.from(
+      new Set([...local.deletedExemptIds, ...cloudDelExempt, ...serverDelExempt])
+    ).slice(-300);
+
+    const mergedObligated = mergeClassificationItemsById(
+      [local.obligated, cloudObligated, serverObligated],
+      mergedDelObligated
+    );
+    const mergedExempt = mergeClassificationItemsById(
+      [local.exempt, cloudExempt, serverExempt],
+      mergedDelExempt
+    );
+
+    const nowIso = new Date().toISOString();
+    const nextMeta = writeLocalPph23ClassificationCache({
+      obligated: mergedObligated,
+      exempt: mergedExempt,
+      deletedObligatedIds: mergedDelObligated,
+      deletedExemptIds: mergedDelExempt,
+      metaPatch: {
+        hydratedFromFirebase: readSucceeded || local.meta.hydratedFromFirebase || mergedObligated.length > 0 || mergedExempt.length > 0,
+        lastReadAt: readSucceeded ? nowIso : local.meta.lastReadAt,
+        source: readSucceeded ? 'firebase' : 'cache',
+      },
+    });
+
+    return {
+      obligated: mergedObligated,
+      exempt: mergedExempt,
+      deletedObligatedIds: mergedDelObligated,
+      deletedExemptIds: mergedDelExempt,
+      fromCache: !readSucceeded,
+      meta: nextMeta,
+    };
+  })().finally(() => {
+    inFlightPph23CacheFirstLoad = null;
+  });
+
+  if (!forceRefresh) {
+    inFlightPph23CacheFirstLoad = runner;
+  }
+  return runner;
+};
+
+/**
+ * Menyimpan seluruh daftar Perusahaan Kena PPh 23 Bupot & Tidak Kena PPh 23 ke cache lokal dan 1 dokumen Firestore.
+ */
+export const savePph23CompaniesToFirestore = async (
+  obligatedItems: Pph23CompanyRule[],
+  exemptItems: BupotExemptCompany[],
+  deletedObligatedIds: string[] = [],
+  deletedExemptIds: string[] = []
+): Promise<{ savedToFirestore: boolean; meta: Pph23CacheMeta }> => {
+  const delObSet = new Set((deletedObligatedIds || []).map(String));
+  const delExSet = new Set((deletedExemptIds || []).map(String));
+  const cleanObligated = cleanUndefined(
+    (obligatedItems || []).filter((item) => item && item.id && !delObSet.has(String(item.id)))
+  ) as Pph23CompanyRule[];
+  const cleanExempt = cleanUndefined(
+    (exemptItems || []).filter((item) => item && item.id && !delExSet.has(String(item.id)))
+  ) as BupotExemptCompany[];
+
+  const nowIso = new Date().toISOString();
+  const nextMeta = writeLocalPph23ClassificationCache({
+    obligated: cleanObligated,
+    exempt: cleanExempt,
+    deletedObligatedIds: Array.from(delObSet).slice(-300),
+    deletedExemptIds: Array.from(delExSet).slice(-300),
+    metaPatch: {
+      hydratedFromFirebase: true,
+      lastSavedAt: nowIso,
+      source: 'cache',
+    },
+  });
+
+  if (
+    !isFirebaseConfigured() ||
+    !firestoreDb ||
+    !hasAuthenticatedFirebaseUser() ||
+    isFirestoreQuotaExceeded() ||
+    isFirestorePermissionDenied() ||
+    isFirestoreInternalDegraded()
+  ) {
+    return { savedToFirestore: false, meta: nextMeta };
+  }
+
+  try {
+    const docRef = doc(firestoreDb, 'attendance', PPH23_COMPANIES_MASTER_DOC_ID);
+    await withTimeout(
+      setDoc(
+        docRef,
+        {
+          pph23ObligatedCompanies: cleanObligated,
+          deletedPph23ObligatedIds: Array.from(delObSet).slice(-300),
+          bupotExemptCompanies: cleanExempt,
+          deletedBupotExemptIds: Array.from(delExSet).slice(-300),
+          totalObligated: cleanObligated.length,
+          totalExempt: cleanExempt.length,
+          updatedAt: nowIso,
+        },
+        { merge: true }
+      ),
+      10000,
+      'Menyimpan daftar perusahaan PPh 23 & Bebas E-Bupot'
+    );
+    recordFirestoreWrites(1);
+    const updatedMeta = writeLocalPph23ClassificationCache({
+      obligated: cleanObligated,
+      exempt: cleanExempt,
+      deletedObligatedIds: Array.from(delObSet).slice(-300),
+      deletedExemptIds: Array.from(delExSet).slice(-300),
+      metaPatch: {
+        hydratedFromFirebase: true,
+        lastSavedAt: nowIso,
+        source: 'firebase',
+      },
+    });
+    return { savedToFirestore: true, meta: updatedMeta };
+  } catch (err: any) {
+    if (err?.code === 'resource-exhausted' || err?.message?.includes('Quota exceeded')) {
+      markFirestoreQuotaExceeded(err);
+    } else if (isFirestorePermissionError(err)) {
+      markFirestorePermissionDenied(err);
+    } else {
+      markFirestoreInternalAssertion(err);
+      console.warn(`⚠️ Gagal menyimpan attendance/${PPH23_COMPANIES_MASTER_DOC_ID} ke Firestore:`, err?.message || err);
+    }
+    return { savedToFirestore: false, meta: nextMeta };
+  }
+};
+
+export const loadBupotExemptCompaniesFromFirestore = async (): Promise<{
+  items: BupotExemptCompany[];
+  deletedIds: string[];
+} | null> => {
+  const res = await loadPph23CompaniesCacheFirst(false);
+  return { items: res.exempt, deletedIds: res.deletedExemptIds };
+};
+
+export const saveBupotExemptCompaniesToFirestore = async (
+  items: BupotExemptCompany[],
+  deletedIds: string[] = []
+): Promise<boolean> => {
+  const cached = readLocalPph23ClassificationCache();
+  const res = await savePph23CompaniesToFirestore(
+    cached.obligated,
+    items,
+    cached.deletedObligatedIds,
+    deletedIds
+  );
+  return res.savedToFirestore;
+};
+
+export const subscribeToBupotExemptCompaniesFromFirestore = (
+  _onUpdate: (items: BupotExemptCompany[], deletedIds: string[]) => void
+): (() => void) => {
+  // Dinonaktifkan untuk menghemat kuota baca harian Firebase; sinkronisasi menggunakan mode Cache-First.
+  return () => {};
 };
 
 // Load initial config checking

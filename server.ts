@@ -2588,6 +2588,12 @@ app.get("/api/unified-storage", (req, res) => {
         scopedPayload.submissions = state.submissions || [];
         scopedPayload.deletedSubmissionIds = state.deletedSubmissionIds || [];
       }
+      if (requestedScopes.has("pph23")) {
+        scopedPayload.pph23ObligatedCompanies = state.pph23ObligatedCompanies || [];
+        scopedPayload.deletedPph23ObligatedIds = state.deletedPph23ObligatedIds || [];
+        scopedPayload.bupotExemptCompanies = state.bupotExemptCompanies || [];
+        scopedPayload.deletedBupotExemptIds = state.deletedBupotExemptIds || [];
+      }
       if (requestedScopes.has("app-meta")) {
         scopedPayload.companySettings = state.companySettings || {};
         scopedPayload.googleDrives = filteredDrives;
@@ -2613,6 +2619,10 @@ app.get("/api/unified-storage", (req, res) => {
           deletedWorkerIds: state.deletedWorkerIds || [],
           monthlyTransactions: state.monthlyTransactions || [],
           deletedMonthlyIds: state.deletedMonthlyIds || [],
+          bupotExemptCompanies: state.bupotExemptCompanies || [],
+          deletedBupotExemptIds: state.deletedBupotExemptIds || [],
+          pph23ObligatedCompanies: state.pph23ObligatedCompanies || [],
+          deletedPph23ObligatedIds: state.deletedPph23ObligatedIds || [],
         };
       }
       return res.json(scopedPayload);
@@ -2675,6 +2685,20 @@ app.post("/api/unified-storage", (req, res) => {
     if (incoming.monthlyTransactions !== undefined && Array.isArray(incoming.monthlyTransactions)) {
       const delMonthly = new Set((state.deletedMonthlyIds || []).map(String));
       state.monthlyTransactions = incoming.monthlyTransactions.filter((m: any) => m && m.id && !delMonthly.has(String(m.id)));
+    }
+    if (incoming.deletedBupotExemptIds !== undefined && Array.isArray(incoming.deletedBupotExemptIds)) {
+      state.deletedBupotExemptIds = Array.from(new Set([...(state.deletedBupotExemptIds || []), ...incoming.deletedBupotExemptIds.map(String)]));
+    }
+    if (incoming.bupotExemptCompanies !== undefined && Array.isArray(incoming.bupotExemptCompanies)) {
+      const delExempt = new Set((state.deletedBupotExemptIds || []).map(String));
+      state.bupotExemptCompanies = incoming.bupotExemptCompanies.filter((c: any) => c && c.id && !delExempt.has(String(c.id)));
+    }
+    if (incoming.deletedPph23ObligatedIds !== undefined && Array.isArray(incoming.deletedPph23ObligatedIds)) {
+      state.deletedPph23ObligatedIds = Array.from(new Set([...(state.deletedPph23ObligatedIds || []), ...incoming.deletedPph23ObligatedIds.map(String)]));
+    }
+    if (incoming.pph23ObligatedCompanies !== undefined && Array.isArray(incoming.pph23ObligatedCompanies)) {
+      const delObligated = new Set((state.deletedPph23ObligatedIds || []).map(String));
+      state.pph23ObligatedCompanies = incoming.pph23ObligatedCompanies.filter((c: any) => c && c.id && !delObligated.has(String(c.id)));
     }
     if (incoming.internalMemos !== undefined) state.internalMemos = incoming.internalMemos;
     if (incoming.projects !== undefined) state.projects = incoming.projects;

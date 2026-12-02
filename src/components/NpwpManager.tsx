@@ -5,7 +5,6 @@ import {
   getTokenForRegisteredDriveEmail,
   loadNpwpRecordsFromFirestore,
   saveNpwpRecordsToFirestore,
-  subscribeToNpwpRecordsFromFirestore,
 } from '../firebase';
 import { downloadNpwpMasterPdf } from '../utils/npwpPdfGenerator';
 import { pphGoogleDriveService } from '../utils/pphDriveService';
@@ -91,35 +90,35 @@ export const NpwpManager: React.FC<NpwpManagerProps> = ({
     }
   };
 
-  // Auto-read Firebase database directly whenever this menu is opened + subscribe real-time
+  // Cache-First: baca dari cache lokal jika sudah terisi; hanya query Firestore jika cache kosong
   useEffect(() => {
     let isMounted = true;
-    setIsSyncingFirebase(true);
+    const hasLocal = npwpRecords.length > 0;
+    if (!hasLocal) {
+      setIsSyncingFirebase(true);
+    }
 
-    loadNpwpRecordsFromFirestore()
+    loadNpwpRecordsFromFirestore(false)
       .then((cloudRecords) => {
         if (!isMounted) return;
         if (cloudRecords && cloudRecords.length > 0) {
           if (onSyncFromCloud) {
             onSyncFromCloud(cloudRecords);
-          } else {
-            const map = new Map<string, NpwpRecord>();
-            npwpRecords.forEach((r) => { if (r?.id) map.set(r.id, r); });
-            cloudRecords.forEach((r) => { if (r?.id) map.set(r.id, r); });
-            onSaveNpwpRecords(Array.from(map.values()));
           }
-          showBannerMessage(
-            `✓ Membaca ${cloudRecords.length} data NPWP langsung dari Cloud Firebase Firestore.`,
-            'success',
-            4500
-          );
-        } else {
+          if (!hasLocal) {
+            showBannerMessage(
+              `✓ Memuat ${cloudRecords.length} data NPWP (Cache-First Firebase).`,
+              'success',
+              4500
+            );
+          }
+        } else if (!hasLocal) {
           showBannerMessage('Database NPWP Firebase siap. Tambahkan data NPWP baru untuk menyimpannya ke Firestore.', 'info', 4000);
         }
       })
       .catch((err) => {
-        console.warn('Auto-read NPWP from Firestore notice:', err);
-        if (isMounted) {
+        console.warn('Cache-first NPWP load notice:', err);
+        if (isMounted && !hasLocal) {
           showBannerMessage('Memuat data NPWP lokal (koneksi Firebase sedang terbatas).', 'info', 4000);
         }
       })
@@ -127,16 +126,8 @@ export const NpwpManager: React.FC<NpwpManagerProps> = ({
         if (isMounted) setIsSyncingFirebase(false);
       });
 
-    const unsub = subscribeToNpwpRecordsFromFirestore((liveRecords) => {
-      if (!isMounted || !Array.isArray(liveRecords)) return;
-      if (onSyncFromCloud && liveRecords.length > 0) {
-        onSyncFromCloud(liveRecords);
-      }
-    });
-
     return () => {
       isMounted = false;
-      unsub();
     };
   }, []);
   
@@ -363,12 +354,12 @@ export const NpwpManager: React.FC<NpwpManagerProps> = ({
     setIsFormModalOpen(true);
   };
 
-  // Manual trigger to pull directly from Firebase Firestore
+  // Manual trigger to pull directly from Firebase Firestore (bypass cache when clicked)
   const handleManualFirebaseSync = async () => {
     setIsSyncingFirebase(true);
     showBannerMessage('Sedang membaca database langsung dari Cloud Firebase Firestore...', 'info', 0);
     try {
-      const cloudData = await loadNpwpRecordsFromFirestore();
+      const cloudData = await loadNpwpRecordsFromFirestore(true);
       if (cloudData && cloudData.length > 0) {
         if (onSyncFromCloud) {
           onSyncFromCloud(cloudData);
@@ -602,7 +593,7 @@ export const NpwpManager: React.FC<NpwpManagerProps> = ({
             <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[10px] font-mono font-bold tracking-wider uppercase">
               Modul Perpajakan & Vendor HO
             </span>
-            <span className="text-stone-400 text-xs font-mono">Firebase Real-Time · Arsip PDF Drive</span>
+            <span className="text-stone-400 text-xs font-mono">Firebase Cache-First · Arsip PDF Drive</span>
           </div>
           <h2 className="text-xl sm:text-2xl font-black font-sans tracking-tight flex items-center gap-2">
             <Receipt className="text-emerald-400 shrink-0" size={26} />

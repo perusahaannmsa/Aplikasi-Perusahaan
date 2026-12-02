@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Submission, SubmissionItem, PaymentMethod, REQUIRED_TRANSACTION_DOCS, Project, ProjectRabItem, CicilanPaymentRecord } from '../types';
+import { Submission, SubmissionItem, PaymentMethod, REQUIRED_TRANSACTION_DOCS, Project, ProjectRabItem, CicilanPaymentRecord, BupotExemptCompany, Pph23CompanyRule } from '../types';
 import { 
   googleDriveLogin, 
   getStoredGoogleDriveToken, 
@@ -14,8 +14,15 @@ import {
 } from '../firebase';
 import { DriveAccountsManager } from './DriveAccountsManager';
 import { SppdIntegration, SppdRecord } from './SppdIntegration';
-import { Trash2, Plus, ArrowLeft, Save, AlertCircle, Sparkles, Cloud, Loader2, FileText, Coins, FileUp, ExternalLink, GitBranch, X, Calculator, Percent, Tag, Receipt, CalendarX, CalendarCheck, AlertTriangle, Calendar, CheckSquare, Clock, FolderKanban, Building2, CheckCircle2, ChevronDown, ChevronUp, Eye, Info, Layers, Check } from 'lucide-react';
+import { Trash2, Plus, ArrowLeft, Save, AlertCircle, Sparkles, Cloud, Loader2, FileText, Coins, FileUp, ExternalLink, GitBranch, X, Calculator, Percent, Tag, Receipt, CalendarX, CalendarCheck, AlertTriangle, Calendar, CheckSquare, Clock, FolderKanban, Building2, CheckCircle2, ChevronDown, ChevronUp, Eye, Info, Layers, Check, ShieldCheck, ShieldOff, RotateCcw } from 'lucide-react';
 import { generateF1PdfBytes, generateF2PdfBytes, formatDateIndonesian, convertImageToPdf, formatRupiah, analyzeVolumeInput, checkIsHolidayOrWeekend, getNextWorkday, getPreviousWorkday, formatDateWithDayIndonesian, getDefaultTransactionDate, HolidayCheckResult, calculateTaxDueDate } from '../utils';
+import {
+  addCompanyToBupotExemptList,
+  addCompanyToPph23ObligatedList,
+  findBupotExemptCompanyMatch,
+  findPph23ObligatedCompanyMatch,
+  removeCompanyMatchFromList,
+} from '../utils/bupotExemption';
 import { areNamesSimilar, toTitleCase } from '../utils/nameConsolidation';
 import {
   PettyCashCustodiansConfig,
@@ -46,6 +53,15 @@ interface SubmissionFormProps {
   custodiansConfig?: PettyCashCustodiansConfig;
   onOpenManageHolders?: () => void;
   onOpenConsolidateModal?: () => void;
+  bupotExemptCompanies?: BupotExemptCompany[];
+  pph23ObligatedCompanies?: Pph23CompanyRule[];
+  onSaveBupotExemptCompanies?: (updated: BupotExemptCompany[], deletedId?: string) => void;
+  onSavePph23Classification?: (params: {
+    obligated: Pph23CompanyRule[];
+    exempt: BupotExemptCompany[];
+    deletedObligatedId?: string;
+    deletedExemptId?: string;
+  }) => void;
 }
 
 const COMMON_NAMES = {
@@ -397,6 +413,10 @@ export const SubmissionForm: React.FC<SubmissionFormProps> = ({
   custodiansConfig: custodiansConfigProp,
   onOpenManageHolders,
   onOpenConsolidateModal,
+  bupotExemptCompanies = [],
+  pph23ObligatedCompanies = [],
+  onSaveBupotExemptCompanies,
+  onSavePph23Classification,
 }) => {
   // Local states
   const [id, setId] = useState('');
@@ -3780,26 +3800,124 @@ export const SubmissionForm: React.FC<SubmissionFormProps> = ({
                   </div>
                 </div>
 
-                {/* KOTAK INFO OTOMATIS WAJIB BUKTI POTONG DJP (< TGL 5 BULAN BERIKUTNYA) */}
+                {/* KOTAK INFO OTOMATIS WAJIB BUKTI POTONG DJP (< TGL 5 BULAN BERIKUTNYA) / STATUS PENGECUALIAN */}
                 {(() => {
                   const taxInfo = calculateTaxDueDate(tanggal);
+                  const exemptMatch = findBupotExemptCompanyMatch(dibayarkanKepada, bupotExemptCompanies);
+                  const obligatedMatch = exemptMatch
+                    ? undefined
+                    : findPph23ObligatedCompanyMatch(dibayarkanKepada, pph23ObligatedCompanies);
+                  if (exemptMatch) {
+                    return (
+                      <div className="p-4 bg-stone-100 border border-stone-300 rounded-2xl shadow-3xs">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-start gap-3">
+                            <ShieldOff size={18} className="text-amber-700 shrink-0 mt-0.5" />
+                            <div className="space-y-1 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-xs font-black text-stone-900 uppercase tracking-wide">
+                                  Dikecualikan dari E-Bupot / Non-Potong PPh 23
+                                </span>
+                                <span className="px-2 py-0.5 text-[10px] font-mono font-bold bg-amber-100 text-amber-900 border border-amber-300 rounded-full">
+                                  Terdaftar: {exemptMatch.companyName}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-stone-600 leading-relaxed">
+                                Perusahaan ini berada di <strong>Daftar PT Tidak Kena PPh 23 (Non-Bupot)</strong> ({exemptMatch.reason || 'Tidak dipotong PPh 23'}). Transaksi tetap tersimpan sebagai Invoice, namun tidak akan masuk ke daftar Wajib Bupot DJP &amp; PPh 23.
+                              </p>
+                            </div>
+                          </div>
+                          {(onSaveBupotExemptCompanies || onSavePph23Classification) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextExempt = bupotExemptCompanies.filter(c => c.id !== exemptMatch.id);
+                                if (onSavePph23Classification) {
+                                  const { nextList: nextObligated } = addCompanyToPph23ObligatedList(
+                                    pph23ObligatedCompanies,
+                                    dibayarkanKepada.trim() || exemptMatch.companyName,
+                                    {
+                                      npwpNumber: exemptMatch.npwpNumber,
+                                      defaultRate: exemptMatch.npwpNumber ? 2 : 4,
+                                      addedBy: userProfile?.fullName,
+                                    }
+                                  );
+                                  onSavePph23Classification({
+                                    obligated: nextObligated,
+                                    exempt: nextExempt,
+                                    deletedExemptId: exemptMatch.id,
+                                  });
+                                } else {
+                                  onSaveBupotExemptCompanies?.(nextExempt, exemptMatch.id);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white hover:bg-emerald-50 text-stone-700 hover:text-emerald-800 border border-stone-300 text-[11px] font-bold cursor-pointer shrink-0 transition"
+                              title="Pindahkan perusahaan ini ke daftar Kena PPh 23 Bupot"
+                            >
+                              <RotateCcw size={12} />
+                              <span>Pindah ke Kena PPh 23</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  }
                   return (
                     <div className="p-4 bg-gradient-to-br from-rose-500/10 via-amber-500/10 to-white border border-amber-400 rounded-2xl shadow-3xs">
-                      <div className="flex items-start gap-3">
-                        <Receipt size={18} className="text-rose-600 shrink-0 mt-0.5" />
-                        <div className="space-y-1.5 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-xs font-black text-stone-900 uppercase tracking-wide flex items-center gap-1.5">
-                              Otomatis Masuk Kolom Wajib Bupot DJP
-                            </span>
-                            <span className="px-2.5 py-0.5 text-[10px] font-mono font-black bg-rose-600 text-white rounded-full">
-                              Wajib Sebelum 5 {taxInfo.nextMonthName} {taxInfo.nextYear}
-                            </span>
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                        <div className="flex items-start gap-3 flex-1">
+                          <Receipt size={18} className="text-rose-600 shrink-0 mt-0.5" />
+                          <div className="space-y-1.5 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-black text-stone-900 uppercase tracking-wide flex items-center gap-1.5">
+                                Otomatis Masuk Kolom Wajib Bupot DJP
+                              </span>
+                              <span className="px-2.5 py-0.5 text-[10px] font-mono font-black bg-rose-600 text-white rounded-full">
+                                Wajib Sebelum 5 {taxInfo.nextMonthName} {taxInfo.nextYear}
+                              </span>
+                              {obligatedMatch && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold bg-emerald-100 text-emerald-900 border border-emerald-300 rounded-full">
+                                  <ShieldCheck size={11} />
+                                  <span>Tersimpan: Kena PPh 23 ({obligatedMatch.defaultRate ?? 2}%)</span>
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-stone-700 leading-relaxed">
+                              Seluruh transaksi <strong>Invoice Masa {taxInfo.monthName} {taxInfo.year}</strong> otomatis masuk ke kolom <strong>Wajib Bupot DJP (&lt; Tgl 5)</strong> agar dibuatkan &amp; dilaporkan Bukti Potong pajaknya ke DJP (Coretax) tanpa mencemari kolom Agenda Kerja.
+                            </p>
                           </div>
-                          <p className="text-[11px] text-stone-700 leading-relaxed">
-                            Seluruh transaksi <strong>Invoice Masa {taxInfo.monthName} {taxInfo.year}</strong> otomatis masuk ke kolom <strong>Wajib Bupot DJP (&lt; Tgl 5)</strong> agar dibuatkan &amp; dilaporkan Bukti Potong pajaknya ke DJP (Coretax) tanpa mencemari kolom Agenda Kerja.
-                          </p>
                         </div>
+                        {(onSaveBupotExemptCompanies || onSavePph23Classification) && dibayarkanKepada.trim() && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const { nextList: nextExempt } = addCompanyToBupotExemptList(
+                                bupotExemptCompanies,
+                                dibayarkanKepada.trim(),
+                                'Transaksi Invoice tidak dipotong PPh 23',
+                                userProfile?.fullName
+                              );
+                              if (onSavePph23Classification) {
+                                const { nextList: nextObligated, removedIds } = removeCompanyMatchFromList(
+                                  pph23ObligatedCompanies,
+                                  dibayarkanKepada.trim()
+                                );
+                                onSavePph23Classification({
+                                  obligated: nextObligated,
+                                  exempt: nextExempt,
+                                  deletedObligatedId: removedIds[0],
+                                });
+                              } else {
+                                onSaveBupotExemptCompanies?.(nextExempt);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-stone-100 text-stone-700 border border-stone-300 text-[11px] font-bold cursor-pointer shrink-0 transition"
+                            title={`Masukkan "${dibayarkanKepada.trim()}" ke daftar PT Non-Bupot`}
+                          >
+                            <ShieldOff size={12} className="text-amber-600" />
+                            <span>Kecualikan PT Ini</span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   );

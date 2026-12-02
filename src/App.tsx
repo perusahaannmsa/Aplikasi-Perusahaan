@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Submission, SubmissionItem, PettyCashReport, TransactionType, NpwpRecord, AgendaItem, AgendaCategory, AgendaPriority, Project, ProjectRabItem, ProjectExpense, InternalMemo, EmployeeLoan, MonthlyRecurringTransaction } from './types';
+import { Submission, SubmissionItem, PettyCashReport, TransactionType, NpwpRecord, AgendaItem, AgendaCategory, AgendaPriority, Project, ProjectRabItem, ProjectExpense, InternalMemo, EmployeeLoan, MonthlyRecurringTransaction, BupotExemptCompany, Pph23CompanyRule, Pph23CacheMeta } from './types';
 import { INITIAL_SUBMISSIONS } from './data/initialData';
 import { INITIAL_AGENDA_ITEMS } from './data/initialAgenda';
 import { SubmissionsList } from './components/SubmissionsList';
@@ -62,6 +62,7 @@ import {
   isInvoiceSubmission,
   isExplicitBuktiPotongInvoice,
   isInvoiceDjpReported,
+  isSubmissionBupotExempt,
   isAutoDjpBupotAgendaItem,
   filterOutAutoDjpBupotAgendaItems,
   syncSpecialTransactionToAgenda,
@@ -112,7 +113,6 @@ import {
   saveActivityLogToFirestore,
   getSubmissionFromFirestore,
   loadNpwpRecordsFromFirestore,
-  subscribeToNpwpRecordsFromFirestore,
   saveSingleNpwpRecordToFirestore,
   saveNpwpRecordsToFirestore,
   deleteNpwpRecordFromFirestore,
@@ -139,6 +139,9 @@ import {
   loadMonthlyTransactionsFromFirestore,
   saveMonthlyTransactionsToFirestore,
   subscribeToMonthlyTransactionsFromFirestore,
+  readLocalPph23ClassificationCache,
+  loadPph23CompaniesCacheFirst,
+  savePph23CompaniesToFirestore,
   subscribeToSubmissionsFromFirestore,
   sortSubmissionsList,
   mergeSubmissionsSafely,
@@ -537,6 +540,130 @@ export default function App() {
     } catch (e) {}
   };
 
+  // Daftar Perusahaan Kena PPh 23 Bupot & Tidak Kena PPh 23 (Cache-First Firebase)
+  const [deletedPph23ObligatedIds, setDeletedPph23ObligatedIds] = useState<string[]>(() => {
+    return readLocalPph23ClassificationCache().deletedObligatedIds;
+  });
+
+  const [pph23ObligatedCompanies, setPph23ObligatedCompanies] = useState<Pph23CompanyRule[]>(() => {
+    return readLocalPph23ClassificationCache().obligated;
+  });
+
+  const [deletedBupotExemptIds, setDeletedBupotExemptIds] = useState<string[]>(() => {
+    return readLocalPph23ClassificationCache().deletedExemptIds;
+  });
+
+  const [bupotExemptCompanies, setBupotExemptCompanies] = useState<BupotExemptCompany[]>(() => {
+    return readLocalPph23ClassificationCache().exempt;
+  });
+
+  const [pph23CacheMeta, setPph23CacheMeta] = useState<Pph23CacheMeta>(() => {
+    return readLocalPph23ClassificationCache().meta;
+  });
+
+  const mergeClassificationListSafely = <T extends { id: string; createdAt?: string; updatedAt?: string }>(
+    localList: T[],
+    incomingList: T[],
+    deletedIds: string[]
+  ): T[] => {
+    const delSet = new Set((deletedIds || []).map(String));
+    const map = new Map<string, T>();
+    for (const item of localList || []) {
+      if (item && item.id && !delSet.has(String(item.id))) {
+        map.set(String(item.id), item);
+      }
+    }
+    for (const item of incomingList || []) {
+      if (!item || !item.id || delSet.has(String(item.id))) continue;
+      const existing = map.get(String(item.id));
+      if (!existing) {
+        map.set(String(item.id), item);
+      } else {
+        const tEx = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
+        const tIn = new Date(item.updatedAt || item.createdAt || 0).getTime();
+        if (tIn >= tEx) {
+          map.set(String(item.id), { ...existing, ...item });
+        }
+      }
+    }
+    return Array.from(map.values());
+  };
+
+  const handleSavePph23Classification = async (params: {
+    obligated: Pph23CompanyRule[];
+    exempt: BupotExemptCompany[];
+    deletedObligatedId?: string;
+    deletedExemptId?: string;
+  }) => {
+    const nextDeletedOb = params.deletedObligatedId
+      ? Array.from(new Set([...deletedPph23ObligatedIds, String(params.deletedObligatedId)])).slice(-300)
+      : deletedPph23ObligatedIds;
+    const nextDeletedEx = params.deletedExemptId
+      ? Array.from(new Set([...deletedBupotExemptIds, String(params.deletedExemptId)])).slice(-300)
+      : deletedBupotExemptIds;
+
+    const delObSet = new Set(nextDeletedOb.map(String));
+    const delExSet = new Set(nextDeletedEx.map(String));
+
+    const cleanObligated = (params.obligated || []).filter((it) => it && it.id && !delObSet.has(String(it.id)));
+    const cleanExempt = (params.exempt || []).filter((it) => it && it.id && !delExSet.has(String(it.id)));
+
+    setDeletedPph23ObligatedIds(nextDeletedOb);
+    setPph23ObligatedCompanies(cleanObligated);
+    setDeletedBupotExemptIds(nextDeletedEx);
+    setBupotExemptCompanies(cleanExempt);
+
+    savePph23CompaniesToFirestore(cleanObligated, cleanExempt, nextDeletedOb, nextDeletedEx)
+      .then((res) => {
+        if (res?.meta) setPph23CacheMeta(res.meta);
+      })
+      .catch(() => {});
+
+    try {
+      fetch('/api/unified-storage', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pph23ObligatedCompanies: cleanObligated,
+          deletedPph23ObligatedIds: nextDeletedOb,
+          bupotExemptCompanies: cleanExempt,
+          deletedBupotExemptIds: nextDeletedEx,
+        }),
+      }).catch(() => {});
+    } catch (e) {}
+  };
+
+  const handleSavePph23ObligatedCompanies = async (
+    updatedList: Pph23CompanyRule[],
+    deletedId?: string
+  ) => {
+    await handleSavePph23Classification({
+      obligated: updatedList,
+      exempt: bupotExemptCompanies,
+      deletedObligatedId: deletedId,
+    });
+  };
+
+  const handleSaveBupotExemptCompanies = async (
+    updatedList: BupotExemptCompany[],
+    deletedId?: string
+  ) => {
+    await handleSavePph23Classification({
+      obligated: pph23ObligatedCompanies,
+      exempt: updatedList,
+      deletedExemptId: deletedId,
+    });
+  };
+
+  const handleRefreshPph23FromFirebase = async () => {
+    const cloudRes = await loadPph23CompaniesCacheFirst(true);
+    setDeletedPph23ObligatedIds(cloudRes.deletedObligatedIds);
+    setPph23ObligatedCompanies(cloudRes.obligated);
+    setDeletedBupotExemptIds(cloudRes.deletedExemptIds);
+    setBupotExemptCompanies(cloudRes.exempt);
+    setPph23CacheMeta(cloudRes.meta);
+  };
+
   const [isHoldersModalOpen, setIsHoldersModalOpen] = useState(false);
   const [isConsolidateNamesModalOpen, setIsConsolidateNamesModalOpen] = useState(false);
   const [isDriveOrphanCleanerOpen, setIsDriveOrphanCleanerOpen] = useState(false);
@@ -670,6 +797,30 @@ export default function App() {
                   return merged;
                 });
               }
+              if (fbData.pph23ObligatedCompanies && Array.isArray(fbData.pph23ObligatedCompanies)) {
+                const delObIds = Array.from(new Set([...deletedPph23ObligatedIds, ...((fbData.deletedPph23ObligatedIds || []) as string[]).map(String)]));
+                setDeletedPph23ObligatedIds(delObIds);
+                setPph23ObligatedCompanies(prev => {
+                  const merged = mergeClassificationListSafely(prev, fbData.pph23ObligatedCompanies, delObIds);
+                  try {
+                    localStorage.setItem('nmsa_pph23_obligated_companies_v1', JSON.stringify(merged));
+                    localStorage.setItem('nmsa_pph23_obligated_deleted_ids_v1', JSON.stringify(delObIds));
+                  } catch (_) {}
+                  return merged;
+                });
+              }
+              if (fbData.bupotExemptCompanies && Array.isArray(fbData.bupotExemptCompanies)) {
+                const delIds = Array.from(new Set([...deletedBupotExemptIds, ...((fbData.deletedBupotExemptIds || []) as string[]).map(String)]));
+                setDeletedBupotExemptIds(delIds);
+                setBupotExemptCompanies(prev => {
+                  const merged = mergeClassificationListSafely(prev, fbData.bupotExemptCompanies, delIds);
+                  try {
+                    localStorage.setItem('nmsa_bupot_exempt_companies_v1', JSON.stringify(merged));
+                    localStorage.setItem('nmsa_bupot_exempt_deleted_ids_v1', JSON.stringify(delIds));
+                  } catch (_) {}
+                  return merged;
+                });
+              }
               if (fbData.projects && Array.isArray(fbData.projects) && fbData.projects.length > 0) {
                 setProjects(fbData.projects);
                 localStorage.setItem('nmsa_projects_v1', JSON.stringify(fbData.projects));
@@ -784,6 +935,30 @@ export default function App() {
                 try {
                   localStorage.setItem(STORAGE_KEY_MONTHLY_TRANSACTIONS, JSON.stringify(merged));
                   localStorage.setItem('nmsa_monthly_deleted_ids_v1', JSON.stringify(delIds));
+                } catch (_) {}
+                return merged;
+              });
+            }
+            if (raw.pph23ObligatedCompanies && Array.isArray(raw.pph23ObligatedCompanies)) {
+              const delObIds = Array.from(new Set([...deletedPph23ObligatedIds, ...((raw.deletedPph23ObligatedIds || []) as string[]).map(String)]));
+              setDeletedPph23ObligatedIds(delObIds);
+              setPph23ObligatedCompanies(prev => {
+                const merged = mergeClassificationListSafely(prev, raw.pph23ObligatedCompanies, delObIds);
+                try {
+                  localStorage.setItem('nmsa_pph23_obligated_companies_v1', JSON.stringify(merged));
+                  localStorage.setItem('nmsa_pph23_obligated_deleted_ids_v1', JSON.stringify(delObIds));
+                } catch (_) {}
+                return merged;
+              });
+            }
+            if (raw.bupotExemptCompanies && Array.isArray(raw.bupotExemptCompanies)) {
+              const delIds = Array.from(new Set([...deletedBupotExemptIds, ...((raw.deletedBupotExemptIds || []) as string[]).map(String)]));
+              setDeletedBupotExemptIds(delIds);
+              setBupotExemptCompanies(prev => {
+                const merged = mergeClassificationListSafely(prev, raw.bupotExemptCompanies, delIds);
+                try {
+                  localStorage.setItem('nmsa_bupot_exempt_companies_v1', JSON.stringify(merged));
+                  localStorage.setItem('nmsa_bupot_exempt_deleted_ids_v1', JSON.stringify(delIds));
                 } catch (_) {}
                 return merged;
               });
@@ -1457,26 +1632,39 @@ export default function App() {
 
     if (!authUser) return;
 
-    if (view === 'npwp' || view === 'pph23') {
-      loadNpwpRecordsFromFirestore()
-        .then(records => {
-          if (records && records.length > 0) {
-            setNpwpRecords(records);
-            localStorage.setItem('npwp_records_v1', JSON.stringify(records));
-            console.log(`☁️ [Auto-Fetch] ${records.length} data NPWP berhasil dibaca langsung dari Firebase Firestore.`);
-          }
+    if (view === 'npwp' || view === 'pph23' || view === 'bulanan' || view === 'agenda' || view === 'form') {
+      // Cache-First: hanya membaca Firebase jika cache lokal kosong (0 read saat cache terisi)
+      loadPph23CompaniesCacheFirst(false)
+        .then(res => {
+          setDeletedPph23ObligatedIds(res.deletedObligatedIds);
+          setPph23ObligatedCompanies(prev => mergeClassificationListSafely(prev, res.obligated, res.deletedObligatedIds));
+          setDeletedBupotExemptIds(res.deletedExemptIds);
+          setBupotExemptCompanies(prev => mergeClassificationListSafely(prev, res.exempt, res.deletedExemptIds));
+          setPph23CacheMeta(res.meta);
         })
-        .catch(err => console.warn('Auto-read NPWP from Firestore failed:', err));
-    } else if (view === 'sppd') {
-      loadSppdRecordsFromFirestore()
-        .then(records => {
-          if (records && records.length > 0) {
-            setSppdRecords(records);
-            localStorage.setItem('sppd_records_v1', JSON.stringify(records));
-            console.log(`☁️ [Auto-Fetch] ${records.length} data SPPD berhasil dibaca langsung dari Firebase Firestore.`);
-          }
-        })
-        .catch(err => console.warn('Auto-read SPPD from Firestore failed:', err));
+        .catch(() => {});
+
+      if (view === 'npwp' || view === 'pph23') {
+        loadNpwpRecordsFromFirestore(false)
+          .then(records => {
+            if (records && records.length > 0) {
+              setNpwpRecords(records);
+            }
+          })
+          .catch(err => console.warn('Cache-first NPWP load notice:', err));
+      }
+    }
+    if (view === 'sppd') {
+      if (sppdRecords.length === 0) {
+        loadSppdRecordsFromFirestore()
+          .then(records => {
+            if (records && records.length > 0) {
+              setSppdRecords(records);
+              localStorage.setItem('sppd_records_v1', JSON.stringify(records));
+            }
+          })
+          .catch(err => console.warn('Auto-read SPPD from Firestore failed:', err));
+      }
     } else if (view === 'list') {
       // Realtime Firestore listener + reconciliation keep 'submissions' automatically synchronized across all devices
     } else if (view === 'absen' || view === 'pinjaman' || view === 'cuti') {
@@ -1510,22 +1698,24 @@ export default function App() {
         })
         .catch(err => console.warn('Auto-read Attendance from Firestore failed:', err));
     } else if (view === 'bulanan') {
-      loadMonthlyTransactionsFromFirestore()
-        .then(cloudRes => {
-          if (cloudRes) {
-            const mergedDel = Array.from(new Set([...deletedMonthlyIds, ...(cloudRes.deletedIds || [])]));
-            setDeletedMonthlyIds(mergedDel);
-            setMonthlyTransactions(prev => {
-              const merged = mergeMonthlyListsSafely(prev, cloudRes.items || [], mergedDel);
-              try {
-                localStorage.setItem(STORAGE_KEY_MONTHLY_TRANSACTIONS, JSON.stringify(merged));
-                localStorage.setItem('nmsa_monthly_deleted_ids_v1', JSON.stringify(mergedDel));
-              } catch (_) {}
-              return merged;
-            });
-          }
-        })
-        .catch(err => console.warn('Auto-read Monthly transactions from Firestore failed:', err));
+      if (monthlyTransactions.length === 0) {
+        loadMonthlyTransactionsFromFirestore()
+          .then(cloudRes => {
+            if (cloudRes) {
+              const mergedDel = Array.from(new Set([...deletedMonthlyIds, ...(cloudRes.deletedIds || [])]));
+              setDeletedMonthlyIds(mergedDel);
+              setMonthlyTransactions(prev => {
+                const merged = mergeMonthlyListsSafely(prev, cloudRes.items || [], mergedDel);
+                try {
+                  localStorage.setItem(STORAGE_KEY_MONTHLY_TRANSACTIONS, JSON.stringify(merged));
+                  localStorage.setItem('nmsa_monthly_deleted_ids_v1', JSON.stringify(mergedDel));
+                } catch (_) {}
+                return merged;
+              });
+            }
+          })
+          .catch(err => console.warn('Auto-read Monthly transactions from Firestore failed:', err));
+      }
     }
   }, [view, authUser?.uid]);
 
@@ -1906,11 +2096,12 @@ export default function App() {
     const cleanComp = (userProfile?.companyId || '').toLowerCase().trim();
     return submissions.filter((s) => {
       if (!isExplicitBuktiPotongInvoice(s)) return false;
+      if (isSubmissionBupotExempt(s, bupotExemptCompanies)) return false;
       if (isInvoiceDjpReported(s)) return false;
       if (cleanComp && s.companyId && s.companyId.toLowerCase().trim() !== cleanComp) return false;
       return true;
     });
-  }, [submissions, userProfile?.companyId]);
+  }, [submissions, userProfile?.companyId, bupotExemptCompanies]);
 
   const pendingBupotDjpCount = pendingBupotInvoices.length;
 
@@ -2397,13 +2588,18 @@ export default function App() {
             localStorage.setItem('NUSANTARA_ACTIVE_COMPANY_PROFILE', JSON.stringify({ ...companyDetails, id: companyId }));
           } catch {}
 
-          // Load submissions safely from Cloud Firestore with timeout & server/local backup preservation
+          // Load submissions safely: gunakan cache lokal/server jika sudah ada, biar subscribeToSubmissionsFromFirestore yang sinkron 1x tanpa double-read getDocs
           try {
-            setIsCloudSyncing(true);
+            const preLocalBackup = loadAllLocalSubmissionsForCompany(companyId);
+            const hasLocalSubmissionsCache = preLocalBackup.length > 0;
+            setIsCloudSyncing(!hasLocalSubmissionsCache);
+
             const [, cloudRes] = await withTimeout(
               Promise.all([
                 ensureServerBackupLoaded(),
-                loadSubmissionsFromFirestoreSafe(companyId),
+                hasLocalSubmissionsCache
+                  ? Promise.resolve({ ok: true, list: [] as Submission[], error: undefined, errorCode: undefined })
+                  : loadSubmissionsFromFirestoreSafe(companyId),
               ]),
               14000,
               'Sinkronisasi awal transaksi'
@@ -2422,13 +2618,15 @@ export default function App() {
               delIds
             );
 
-            if (cloudRes.ok) {
-              updateCloudInventoryFromList(cloudRes.list);
-            } else {
-              resetCloudInventory();
+            if (!hasLocalSubmissionsCache) {
+              if (cloudRes.ok) {
+                updateCloudInventoryFromList(cloudRes.list);
+              } else {
+                resetCloudInventory();
+              }
             }
 
-            if (cloudRes.ok && cloudRes.list.length > 0) {
+            if (!hasLocalSubmissionsCache && cloudRes.ok && cloudRes.list.length > 0) {
               const combined = mergeSubmissionsSafely([bestBackup, cloudRes.list], delIds);
               persistSubmissionsToLocalCaches(combined, companyId);
               setSubmissions(combined);
@@ -2438,14 +2636,16 @@ export default function App() {
             } else if (bestBackup.length > 0) {
               persistSubmissionsToLocalCaches(bestBackup, companyId);
               setSubmissions(bestBackup);
-              const reason = cloudRes.errorCode === 'permission-denied'
-                ? 'Akses baca Firestore dibatasi Security Rules Firebase Console'
-                : cloudRes.errorCode === 'resource-exhausted'
-                ? 'Kuota baca harian Firestore (Spark) sedang cooldown sementara'
-                : cloudRes.errorCode === 'internal-sdk-error' || cloudRes.errorCode === 'deadline-exceeded'
-                ? 'Sinkronisasi Cloud Firestore tertunda sementara (timeout/stream reset)'
-                : (cloudRes.ok ? 'Firestore masih kosong (0 dokumen)' : `Koneksi Firestore terkendala (${cloudRes.error || 'offline'})`);
-              setCloudSyncNotice(`⚠️ ${reason}. Menampilkan ${bestBackup.length} transaksi dari cadangan server/lokal.`);
+              if (!hasLocalSubmissionsCache) {
+                const reason = cloudRes.errorCode === 'permission-denied'
+                  ? 'Akses baca Firestore dibatasi Security Rules Firebase Console'
+                  : cloudRes.errorCode === 'resource-exhausted'
+                  ? 'Kuota baca harian Firestore (Spark) sedang cooldown sementara'
+                  : cloudRes.errorCode === 'internal-sdk-error' || cloudRes.errorCode === 'deadline-exceeded'
+                  ? 'Sinkronisasi Cloud Firestore tertunda sementara (timeout/stream reset)'
+                  : (cloudRes.ok ? 'Firestore masih kosong (0 dokumen)' : `Koneksi Firestore terkendala (${cloudRes.error || 'offline'})`);
+                setCloudSyncNotice(`⚠️ ${reason}. Menampilkan ${bestBackup.length} transaksi dari cadangan server/lokal.`);
+              }
             } else {
               setSubmissions([]);
             }
@@ -3119,36 +3319,23 @@ export default function App() {
       setSubmissions(merged);
     });
 
-    // 2. NPWP initial load & realtime listener
-    loadNpwpRecordsFromFirestore()
+    // 2. NPWP Cache-First load (hanya membaca Firestore jika cache kosong; tanpa onSnapshot ganda)
+    loadNpwpRecordsFromFirestore(false)
       .then(fsRecords => {
         if (fsRecords && fsRecords.length > 0) {
+          const delIds = getDeletedNpwpIds();
           setNpwpRecords(prev => {
-            const map = new Map<string, NpwpRecord>();
-            prev.forEach(r => map.set(r.id, r));
-            fsRecords.forEach(r => map.set(r.id, r));
-            const merged = Array.from(map.values());
-            localStorage.setItem('npwp_records_v1', JSON.stringify(merged));
+            const merged = mergeNpwpListsSafely(fsRecords, prev, delIds);
+            try {
+              localStorage.setItem('npwp_records_v1', JSON.stringify(merged));
+            } catch (_) {}
             return merged;
           });
         }
       })
-      .catch(err => console.warn('Firestore NPWP sync skipped:', err));
+      .catch(err => console.warn('Firestore NPWP cache-first sync skipped:', err));
 
-    const unsubscribeNpwp = subscribeToNpwpRecordsFromFirestore((records) => {
-      if (records && records.length > 0) {
-        const delIds = getDeletedNpwpIds();
-        setNpwpRecords((prev) => {
-          const merged = mergeNpwpListsSafely(records, prev, delIds);
-          try {
-            localStorage.setItem('npwp_records_v1', JSON.stringify(merged));
-          } catch (_) {}
-          return merged;
-        });
-      }
-    });
-
-    // 3. Monthly transactions initial load & realtime listener
+    // 3. Monthly transactions listener (hanya load manual jika cache lokal kosong)
     const applyCloudMonthlyUpdate = (cloudItems: MonthlyRecurringTransaction[], cloudDeletedIds: string[]) => {
       let existingLocalDeleted: string[] = [];
       try {
@@ -3168,33 +3355,53 @@ export default function App() {
       });
     };
 
-    loadMonthlyTransactionsFromFirestore()
-      .then(cloudRes => {
-        if (cloudRes) {
-          applyCloudMonthlyUpdate(cloudRes.items || [], cloudRes.deletedIds || []);
-        }
-      })
-      .catch(err => console.warn('Firestore Monthly sync skipped:', err));
+    if (monthlyTransactions.length === 0) {
+      loadMonthlyTransactionsFromFirestore()
+        .then(cloudRes => {
+          if (cloudRes) {
+            applyCloudMonthlyUpdate(cloudRes.items || [], cloudRes.deletedIds || []);
+          }
+        })
+        .catch(err => console.warn('Firestore Monthly sync skipped:', err));
+    }
 
     const unsubscribeMonthly = subscribeToMonthlyTransactionsFromFirestore((cloudItems, cloudDeletedIds) => {
       applyCloudMonthlyUpdate(cloudItems, cloudDeletedIds);
     });
 
-    // 4. SPPD & Connected Drives initial authenticated sync
-    loadSppdRecordsFromFirestore()
-      .then(fsRecords => {
-        if (fsRecords && fsRecords.length > 0) {
-          setSppdRecords(prev => {
-            const map = new Map<string, SPPDRecord>();
-            prev.forEach(r => map.set(r.id, r));
-            fsRecords.forEach(r => map.set(r.id, r));
-            const merged = Array.from(map.values());
-            localStorage.setItem('sppd_records_v1', JSON.stringify(merged));
-            return merged;
-          });
-        }
+    // 3B. Daftar Perusahaan Kena PPh 23 Bupot & Tidak Kena PPh 23 (STRICT Cache-First: 0 read jika cache sudah terisi)
+    loadPph23CompaniesCacheFirst(false)
+      .then(cloudRes => {
+        if (!cloudRes) return;
+        setDeletedPph23ObligatedIds(cloudRes.deletedObligatedIds);
+        setPph23ObligatedCompanies(prev =>
+          mergeClassificationListSafely(prev, cloudRes.obligated, cloudRes.deletedObligatedIds)
+        );
+        setDeletedBupotExemptIds(cloudRes.deletedExemptIds);
+        setBupotExemptCompanies(prev =>
+          mergeClassificationListSafely(prev, cloudRes.exempt, cloudRes.deletedExemptIds)
+        );
+        setPph23CacheMeta(cloudRes.meta);
       })
-      .catch(err => console.warn('Local SPPD sync skipped:', err));
+      .catch(err => console.warn('Firestore PPh 23 companies cache-first sync skipped:', err));
+
+    // 4. SPPD & Connected Drives initial authenticated sync (hanya jika cache SPPD lokal kosong)
+    if (sppdRecords.length === 0) {
+      loadSppdRecordsFromFirestore()
+        .then(fsRecords => {
+          if (fsRecords && fsRecords.length > 0) {
+            setSppdRecords(prev => {
+              const map = new Map<string, SPPDRecord>();
+              prev.forEach(r => map.set(r.id, r));
+              fsRecords.forEach(r => map.set(r.id, r));
+              const merged = Array.from(map.values());
+              localStorage.setItem('sppd_records_v1', JSON.stringify(merged));
+              return merged;
+            });
+          }
+        })
+        .catch(err => console.warn('Local SPPD sync skipped:', err));
+    }
 
     loadConnectedDrivesFromFirestore()
       .then(drives => {
@@ -3209,7 +3416,9 @@ export default function App() {
       if ((getPendingFirestoreSyncCount() > 0 || getPendingFirestoreDeleteIds().length > 0) && !isFirestoreQuotaExceeded()) {
         flushFirestoreQueue().catch(() => {});
       }
-      if (!forceFullCheck && now - lastFocusSyncAt < 10 * 60 * 1000) return;
+      // Hemat kuota Spark Firebase: jangan lakukan getDocs massal berulang setiap pindah tab/fokus; cukup saat reconnect online
+      if (!forceFullCheck) return;
+      if (now - lastFocusSyncAt < 10 * 60 * 1000) return;
       lastFocusSyncAt = now;
       handleForceCloudSync(true).catch(() => {});
     };
@@ -3226,7 +3435,6 @@ export default function App() {
 
     return () => {
       unsubSubs();
-      unsubscribeNpwp();
       unsubscribeMonthly();
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('online', onOnline);
@@ -4965,6 +5173,10 @@ export default function App() {
             custodiansConfig={pettyCashCustodiansConfig}
             onOpenManageHolders={() => setIsHoldersModalOpen(true)}
             onOpenConsolidateModal={() => setIsConsolidateNamesModalOpen(true)}
+            bupotExemptCompanies={bupotExemptCompanies}
+            pph23ObligatedCompanies={pph23ObligatedCompanies}
+            onSaveBupotExemptCompanies={handleSaveBupotExemptCompanies}
+            onSavePph23Classification={handleSavePph23Classification}
             onSave={handleSaveSubmission}
             onCancel={() => {
               setEditingSubmission(null);
@@ -5113,6 +5325,15 @@ export default function App() {
             onSaveNpwpRecords={handleSaveNpwpRecords}
             onSyncNpwpFromCloud={handleSyncNpwpFromCloud}
             onUpdateSubmission={handleSaveSubmission}
+            bupotExemptCompanies={bupotExemptCompanies}
+            pph23ObligatedCompanies={pph23ObligatedCompanies}
+            onSaveBupotExemptCompanies={handleSaveBupotExemptCompanies}
+            onSavePph23ObligatedCompanies={handleSavePph23ObligatedCompanies}
+            onSavePph23Classification={handleSavePph23Classification}
+            pph23CacheMeta={pph23CacheMeta}
+            onRefreshPph23FromFirebase={handleRefreshPph23FromFirebase}
+            activeCompanyId={userProfile?.companyId}
+            userFullName={userProfile?.fullName}
             onSelectSubmission={(sub) => {
               setActiveSubmission(sub);
               setPrintInitialTab('both');
@@ -5263,6 +5484,13 @@ export default function App() {
             onSaveAgendaItems={handleSaveAgendaItems}
             npwpRecords={npwpRecords}
             onSaveNpwpRecords={handleSaveNpwpRecords}
+            bupotExemptCompanies={bupotExemptCompanies}
+            pph23ObligatedCompanies={pph23ObligatedCompanies}
+            onSaveBupotExemptCompanies={handleSaveBupotExemptCompanies}
+            onSavePph23ObligatedCompanies={handleSavePph23ObligatedCompanies}
+            onSavePph23Classification={handleSavePph23Classification}
+            pph23CacheMeta={pph23CacheMeta}
+            onRefreshPph23FromFirebase={handleRefreshPph23FromFirebase}
             initialSubTab={view === 'agenda' ? 'all' : bulananInitialTab}
             onSubTabChange={(tab) => setBulananInitialTab(tab)}
           />

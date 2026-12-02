@@ -1,7 +1,15 @@
 import React, { useState, useMemo } from 'react';
-import { Submission, NpwpRecord } from '../types';
+import { Submission, NpwpRecord, BupotExemptCompany, Pph23CompanyRule, Pph23CacheMeta } from '../types';
 import { formatRupiah, formatDateIndonesian, isVendorOrCompanyMatch, isInvoiceSubmission } from '../utils';
+import {
+  addCompanyToBupotExemptList,
+  addCompanyToPph23ObligatedList,
+  findBupotExemptCompanyMatch,
+  findPph23ObligatedCompanyMatch,
+  removeCompanyMatchFromList,
+} from '../utils/bupotExemption';
 import { NpwpManager } from './NpwpManager';
+import { BupotExemptCompaniesModal } from './BupotExemptCompaniesModal';
 import {
   FileText,
   Search,
@@ -12,6 +20,7 @@ import {
   Building2,
   ExternalLink,
   ShieldCheck,
+  ShieldOff,
   AlertCircle,
   Clock,
   ArrowRight,
@@ -30,6 +39,7 @@ import {
   ChevronDown,
   CheckCircle2,
   Loader2,
+  RotateCcw,
   Upload
 } from 'lucide-react';
 import { pphGoogleDriveService } from '../utils/pphDriveService';
@@ -42,6 +52,20 @@ interface Pph23BupotRecapProps {
   onUpdateSubmission: (submission: Submission) => void;
   onSelectSubmission?: (sub: Submission) => void;
   onBackToVoucher?: () => void;
+  bupotExemptCompanies?: BupotExemptCompany[];
+  pph23ObligatedCompanies?: Pph23CompanyRule[];
+  onSaveBupotExemptCompanies?: (updated: BupotExemptCompany[], deletedId?: string) => void;
+  onSavePph23ObligatedCompanies?: (updated: Pph23CompanyRule[], deletedId?: string) => void;
+  onSavePph23Classification?: (params: {
+    obligated: Pph23CompanyRule[];
+    exempt: BupotExemptCompany[];
+    deletedObligatedId?: string;
+    deletedExemptId?: string;
+  }) => void;
+  pph23CacheMeta?: Pph23CacheMeta | null;
+  onRefreshPph23FromFirebase?: () => Promise<void> | void;
+  activeCompanyId?: string;
+  userFullName?: string;
 }
 
 // Helper to compute previous month in 'YYYY-MM'
@@ -113,10 +137,21 @@ export const Pph23BupotRecap: React.FC<Pph23BupotRecapProps> = ({
   onSyncNpwpFromCloud,
   onUpdateSubmission,
   onSelectSubmission,
-  onBackToVoucher
+  onBackToVoucher,
+  bupotExemptCompanies = [],
+  pph23ObligatedCompanies = [],
+  onSaveBupotExemptCompanies,
+  onSavePph23ObligatedCompanies,
+  onSavePph23Classification,
+  pph23CacheMeta,
+  onRefreshPph23FromFirebase,
+  activeCompanyId,
+  userFullName,
 }) => {
   const [activeTab, setActiveTab] = useState<'recap' | 'npwp_list'>('recap');
   const [searchQuery, setSearchQuery] = useState('');
+  const [isExemptModalOpen, setIsExemptModalOpen] = useState(false);
+  const [showExemptedInvoices, setShowExemptedInvoices] = useState(false);
   
   // Default filter: previous month (e.g. if current is September, default is August)
   const defaultPrevMonth = useMemo(() => getPreviousMonthString(), []);
@@ -177,8 +212,15 @@ export const Pph23BupotRecap: React.FC<Pph23BupotRecapProps> = ({
   // Helper to compute effective DPP, rate, and PPh 23
   const getPphDetails = (sub: Submission) => {
     const dpp = calculateInvoiceDpp(sub);
-    const npwp = findNpwpForVendor(sub.dibayarkanKepada) || sub.vendorNpwp;
-    const defaultRate = npwp ? 2 : 4; // 2% for registered NPWP, 4% for non-NPWP
+    const matchedNpwpRec = findNpwpForVendor(sub.dibayarkanKepada);
+    const ruleMatch = findPph23ObligatedCompanyMatch(sub.dibayarkanKepada, pph23ObligatedCompanies);
+    const effectiveNpwp = matchedNpwpRec?.npwpNumber || sub.vendorNpwp || ruleMatch?.npwpNumber;
+    const defaultRate =
+      typeof ruleMatch?.defaultRate === 'number'
+        ? ruleMatch.defaultRate
+        : effectiveNpwp
+        ? 2
+        : 4; // Gunakan tarif perusahaan PPh 23 tersimpan atau 2% ber-NPWP / 4% non-NPWP
     const rate = sub.pph23Rate !== undefined ? sub.pph23Rate : defaultRate;
     const pphAmount = sub.pph23Amount !== undefined ? sub.pph23Amount : Math.round(dpp * (rate / 100));
     const netAmount = Math.max(0, dpp - pphAmount);
@@ -188,15 +230,29 @@ export const Pph23BupotRecap: React.FC<Pph23BupotRecapProps> = ({
       rate,
       pphAmount,
       netAmount,
-      hasNpwp: !!npwp,
-      npwpRecord: findNpwpForVendor(sub.dibayarkanKepada)
+      hasNpwp: !!effectiveNpwp,
+      npwpRecord: matchedNpwpRec,
+      ruleMatch,
     };
   };
 
-  // 1. Filter ALL submissions to ONLY TRANSAKSI TAGIHAN (Invoice)
-  const allInvoiceSubmissions = useMemo(() => {
+  // 1. Filter ALL submissions to ONLY TRANSAKSI TAGIHAN (Invoice), respecting Bupot Exempt Company list
+  const rawInvoiceSubmissions = useMemo(() => {
     return submissions.filter(sub => isInvoiceSubmission(sub));
   }, [submissions]);
+
+  const exemptedInvoicesCount = useMemo(() => {
+    return rawInvoiceSubmissions.filter(sub =>
+      Boolean(findBupotExemptCompanyMatch(sub.dibayarkanKepada, bupotExemptCompanies))
+    ).length;
+  }, [rawInvoiceSubmissions, bupotExemptCompanies]);
+
+  const allInvoiceSubmissions = useMemo(() => {
+    if (showExemptedInvoices) return rawInvoiceSubmissions;
+    return rawInvoiceSubmissions.filter(
+      sub => !findBupotExemptCompanyMatch(sub.dibayarkanKepada, bupotExemptCompanies)
+    );
+  }, [rawInvoiceSubmissions, bupotExemptCompanies, showExemptedInvoices]);
 
   // Available months derived from all invoice submissions (plus previous and current month)
   const availableMonths = useMemo(() => {
@@ -265,7 +321,7 @@ export const Pph23BupotRecap: React.FC<Pph23BupotRecapProps> = ({
       totalNetto,
       npwpRegisteredCount
     };
-  }, [filteredInvoices, npwpRecords]);
+  }, [filteredInvoices, npwpRecords, pph23ObligatedCompanies]);
 
   // Month navigation: previous / next month
   const handlePrevMonthNav = () => {
@@ -679,6 +735,24 @@ export const Pph23BupotRecap: React.FC<Pph23BupotRecapProps> = ({
             {npwpRecords.length}
           </span>
         </button>
+
+        {(onSaveBupotExemptCompanies || onSavePph23Classification) && (
+          <button
+            type="button"
+            onClick={() => setIsExemptModalOpen(true)}
+            className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer bg-stone-50 hover:bg-amber-50 text-stone-700 hover:text-amber-950 border border-stone-200 hover:border-amber-300 ml-auto"
+            title="Kelola daftar perusahaan yang Kena PPh 23 Bupot dan Tidak Kena PPh 23 (Cache-First Firebase)"
+          >
+            <ShieldCheck size={14} className="text-emerald-600" />
+            <span>Kena PPh 23 &amp; Non-Bupot</span>
+            <span className="font-mono text-[10px] bg-emerald-100 text-emerald-900 px-1.5 py-0.2 rounded font-bold">
+              {pph23ObligatedCompanies.length} Kena
+            </span>
+            <span className="font-mono text-[10px] bg-amber-200 text-amber-950 px-1.5 py-0.2 rounded font-bold">
+              {bupotExemptCompanies.length} Non-Bupot
+            </span>
+          </button>
+        )}
       </div>
 
       {activeTab === 'npwp_list' ? (
@@ -862,11 +936,30 @@ export const Pph23BupotRecap: React.FC<Pph23BupotRecapProps> = ({
           </div>
 
           {/* Quick Info Badge */}
-          <div className="flex items-center gap-2 text-xs text-stone-500 font-mono shrink-0">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-stone-500 font-mono shrink-0">
             <span className="w-2 h-2 rounded-full bg-amber-500"></span>
             <span>
               Menampilkan <strong className="text-stone-800 font-bold">{filteredInvoices.length}</strong> transaksi tagihan
             </span>
+            {exemptedInvoicesCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowExemptedInvoices(v => !v)}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[10px] font-sans font-bold cursor-pointer transition ${
+                  showExemptedInvoices
+                    ? 'bg-amber-100 text-amber-950 border-amber-300'
+                    : 'bg-stone-100 hover:bg-stone-200 text-stone-700 border-stone-200'
+                }`}
+                title="Klik untuk menampilkan/menyembunyikan invoice milik perusahaan yang masuk Daftar Non-Bupot"
+              >
+                <ShieldOff size={11} />
+                <span>
+                  {showExemptedInvoices
+                    ? `Sembunyikan Non-Bupot (${exemptedInvoicesCount})`
+                    : `${exemptedInvoicesCount} Dikecualikan`}
+                </span>
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -940,8 +1033,8 @@ export const Pph23BupotRecap: React.FC<Pph23BupotRecapProps> = ({
                 </tr>
               ) : (
                 filteredInvoices.map((sub, idx) => {
-                  const { dpp, rate, pphAmount, hasNpwp, npwpRecord } = getPphDetails(sub);
-                  const displayNpwp = npwpRecord?.npwpNumber || sub.vendorNpwp;
+                  const { dpp, rate, pphAmount, hasNpwp, npwpRecord, ruleMatch } = getPphDetails(sub);
+                  const displayNpwp = npwpRecord?.npwpNumber || sub.vendorNpwp || ruleMatch?.npwpNumber;
                   const docNumber = sub.invoiceNumber || sub.kode || 'Tanpa No Dokumen';
                   const driveFileCount = (sub.googleDriveFiles || []).length;
                   const hasDriveFiles = driveFileCount > 0 || !!sub.googleDriveFileUrl || !!sub.bupotDriveUrl;
@@ -997,9 +1090,17 @@ export const Pph23BupotRecap: React.FC<Pph23BupotRecapProps> = ({
                         <div className="font-bold text-stone-900 text-xs">
                           {sub.dibayarkanKepada}
                         </div>
-                        <span className="text-[10px] text-stone-400 font-mono">
-                          {sub.dibayarkanDengan || 'Transfer'}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                          <span className="text-[10px] text-stone-400 font-mono">
+                            {sub.dibayarkanDengan || 'Transfer'}
+                          </span>
+                          {ruleMatch && (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 text-[9px] font-bold">
+                              <ShieldCheck size={9} />
+                              <span>Kena PPh 23 ({ruleMatch.defaultRate ?? 2}%)</span>
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       {/* 4. NPWP */}
@@ -1121,11 +1222,109 @@ export const Pph23BupotRecap: React.FC<Pph23BupotRecapProps> = ({
                           <button
                             type="button"
                             onClick={() => handleOpenEdit(sub)}
-                            className="p-1.5 bg-stone-50 hover:bg-amber-100 hover:text-amber-900 text-stone-400 rounded-lg transition"
+                            className="p-1.5 bg-stone-50 hover:bg-amber-100 hover:text-amber-900 text-stone-400 rounded-lg transition cursor-pointer"
                             title="Sesuaikan DPP / Tarif PPh 23"
                           >
                             <Edit3 size={12} />
                           </button>
+
+                          {(onSaveBupotExemptCompanies || onSavePph23Classification) && (() => {
+                            const exemptMatch = findBupotExemptCompanyMatch(sub.dibayarkanKepada, bupotExemptCompanies);
+                            const isSavedObligated = Boolean(ruleMatch);
+                            return exemptMatch ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextExempt = bupotExemptCompanies.filter(c => c.id !== exemptMatch.id);
+                                  if (onSavePph23Classification) {
+                                    const { nextList: nextObligated } = addCompanyToPph23ObligatedList(
+                                      pph23ObligatedCompanies,
+                                      sub.dibayarkanKepada || exemptMatch.companyName,
+                                      {
+                                        npwpNumber: displayNpwp || exemptMatch.npwpNumber,
+                                        defaultRate: (displayNpwp || exemptMatch.npwpNumber) ? 2 : 4,
+                                        addedBy: userFullName,
+                                      }
+                                    );
+                                    onSavePph23Classification({
+                                      obligated: nextObligated,
+                                      exempt: nextExempt,
+                                      deletedExemptId: exemptMatch.id,
+                                    });
+                                  } else {
+                                    onSaveBupotExemptCompanies?.(nextExempt, exemptMatch.id);
+                                  }
+                                }}
+                                className="p-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-lg transition cursor-pointer"
+                                title="Pindahkan perusahaan ini ke daftar Kena PPh 23 Bupot"
+                              >
+                                <RotateCcw size={12} />
+                              </button>
+                            ) : (
+                              <>
+                                {!isSavedObligated && (onSavePph23Classification || onSavePph23ObligatedCompanies) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (!sub.dibayarkanKepada?.trim()) return;
+                                      const { nextList: nextObligated } = addCompanyToPph23ObligatedList(
+                                        pph23ObligatedCompanies,
+                                        sub.dibayarkanKepada,
+                                        {
+                                          npwpNumber: displayNpwp,
+                                          taxStatus: npwpRecord?.taxStatus || (displayNpwp ? 'PKP' : 'Non-PKP'),
+                                          defaultRate: rate,
+                                          addedBy: userFullName,
+                                        }
+                                      );
+                                      if (onSavePph23Classification) {
+                                        onSavePph23Classification({
+                                          obligated: nextObligated,
+                                          exempt: bupotExemptCompanies,
+                                        });
+                                      } else {
+                                        onSavePph23ObligatedCompanies?.(nextObligated);
+                                      }
+                                    }}
+                                    className="p-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-lg transition cursor-pointer"
+                                    title={`Simpan "${sub.dibayarkanKepada}" ke Daftar Kena PPh 23 Bupot di Firebase`}
+                                  >
+                                    <ShieldCheck size={12} />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (!sub.dibayarkanKepada?.trim()) return;
+                                    const { nextList: nextExempt } = addCompanyToBupotExemptList(
+                                      bupotExemptCompanies,
+                                      sub.dibayarkanKepada,
+                                      'Transaksi Invoice tidak dipotong PPh 23',
+                                      userFullName,
+                                      displayNpwp
+                                    );
+                                    if (onSavePph23Classification) {
+                                      const { nextList: remaining, removedIds } = removeCompanyMatchFromList(
+                                        pph23ObligatedCompanies,
+                                        sub.dibayarkanKepada
+                                      );
+                                      onSavePph23Classification({
+                                        obligated: remaining,
+                                        exempt: nextExempt,
+                                        deletedObligatedId: removedIds[0],
+                                      });
+                                    } else {
+                                      onSaveBupotExemptCompanies?.(nextExempt);
+                                    }
+                                  }}
+                                  className="p-1.5 bg-stone-50 hover:bg-amber-100 text-stone-400 hover:text-amber-900 rounded-lg transition cursor-pointer"
+                                  title={`Pindahkan "${sub.dibayarkanKepada}" ke Daftar Tidak Kena PPh 23 (Non-Bupot)`}
+                                >
+                                  <ShieldOff size={12} />
+                                </button>
+                              </>
+                            );
+                          })()}
                         </div>
                       </td>
                     </tr>
@@ -1717,6 +1916,24 @@ export const Pph23BupotRecap: React.FC<Pph23BupotRecapProps> = ({
         </div>
       )}
         </>
+      )}
+
+      {(onSaveBupotExemptCompanies || onSavePph23Classification) && (
+        <BupotExemptCompaniesModal
+          isOpen={isExemptModalOpen}
+          onClose={() => setIsExemptModalOpen(false)}
+          exemptCompanies={bupotExemptCompanies}
+          pph23ObligatedCompanies={pph23ObligatedCompanies}
+          submissions={submissions}
+          npwpRecords={npwpRecords}
+          activeCompanyId={activeCompanyId}
+          userFullName={userFullName}
+          cacheMeta={pph23CacheMeta}
+          onSaveExemptCompanies={onSaveBupotExemptCompanies || (() => {})}
+          onSavePph23ObligatedCompanies={onSavePph23ObligatedCompanies}
+          onSaveClassification={onSavePph23Classification}
+          onRefreshFromFirebase={onRefreshPph23FromFirebase}
+        />
       )}
     </div>
   );

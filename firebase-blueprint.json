@@ -132,6 +132,39 @@
         "updatedAt": { "type": "string" }
       },
       "required": ["id", "nomorPinjaman", "namaKaryawan", "jumlahPinjaman", "status"]
+    },
+    "bupotExemptCompany": {
+      "title": "BupotExemptCompany",
+      "description": "Companies and vendors exempted from PPh 23 cutting and E-Bupot DJP reporting even when transactions are tagged as Invoices.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "companyName": { "type": "string" },
+        "npwpNumber": { "type": "string" },
+        "reason": { "type": "string" },
+        "addedBy": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "companyName"]
+    },
+    "pph23CompanyRule": {
+      "title": "Pph23CompanyRule",
+      "description": "Companies and vendors explicitly classified as subject to PPh 23 withholding and E-Bupot DJP reporting.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "companyName": { "type": "string" },
+        "npwpNumber": { "type": "string" },
+        "taxStatus": { "type": "string", "enum": ["PKP", "Non-PKP"] },
+        "defaultRate": { "type": "number" },
+        "serviceType": { "type": "string" },
+        "notes": { "type": "string" },
+        "addedBy": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "companyName"]
     }
   },
   "firestore": {
@@ -149,7 +182,7 @@
     },
     "attendance": {
       "schema": "attendanceRecord",
-      "description": "Daily employee attendance, weekly meal allowance reports, workers_master, internal_memos_master, employee_loans_master, and monthly_transactions_master."
+      "description": "Daily employee attendance, weekly meal allowance reports, workers_master, internal_memos_master, employee_loans_master, monthly_transactions_master, bupot_exempt_companies_master, pph23_companies_master, and rep_*."
     },
     "internal_memos": {
       "schema": "internalMemo",
