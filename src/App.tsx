@@ -55,6 +55,13 @@ import {
   isSubmissionSettledForMonthly,
 } from './utils/monthlyTransactions';
 import { ThemeSelectorModal, AppTheme } from './components/ThemeSelectorModal';
+import {
+  DisplaySettings,
+  DEFAULT_DISPLAY_SETTINGS,
+  loadDisplaySettings,
+  saveDisplaySettings,
+  getRootFontSizeForScale,
+} from './utils/displaySettings';
 import { getSynchronizedAttendanceWorkers, getSavedEmployeeLoans, saveEmployeeLoans, isLoanSubmission, syncLoansWithSubmissions } from './utils/loanUtils';
 import {
   isPettyCashSubmission,
@@ -183,6 +190,37 @@ export default function App() {
       console.error(e);
     }
   }, [theme]);
+
+  const [displaySettings, setDisplaySettings] = useState<DisplaySettings>(() => loadDisplaySettings());
+
+  const handleUpdateDisplaySettings = (patch: Partial<DisplaySettings>) => {
+    setDisplaySettings((prev) => {
+      const next = { ...prev, ...patch };
+      saveDisplaySettings(next);
+      return next;
+    });
+  };
+
+  const handleResetDisplaySettings = () => {
+    const next = { ...DEFAULT_DISPLAY_SETTINGS };
+    saveDisplaySettings(next);
+    setDisplaySettings(next);
+  };
+
+  useEffect(() => {
+    const rootFontSize = getRootFontSizeForScale(displaySettings.textScale);
+    document.documentElement.style.fontSize = rootFontSize;
+    saveDisplaySettings(displaySettings);
+  }, [displaySettings]);
+
+  const displayRootClasses = [
+    `theme-${theme}`,
+    `density-${displaySettings.density}`,
+    displaySettings.reduceMotion ? 'reduce-motion' : '',
+    displaySettings.cornerStyle !== 'theme' ? `corner-${displaySettings.cornerStyle}` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   useEffect(() => {
     try {
@@ -2355,9 +2393,16 @@ export default function App() {
   // Sync view to 'absen' if attendance path/params are in URL
   useEffect(() => {
     const sParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams();
+    const rawIdParam = (sParams.get('id') || '').toLowerCase();
+    const isSubIdParam =
+      rawIdParam.startsWith('sub-') ||
+      rawIdParam.startsWith('tx-') ||
+      rawIdParam.startsWith('vcr-') ||
+      rawIdParam.startsWith('inv-') ||
+      (rawIdParam.length > 10 && !rawIdParam.startsWith('w-') && !rawIdParam.startsWith('kar-') && !rawIdParam.startsWith('worker-'));
     const hasWorkerOrAbsen = 
       sParams.has('workerId') || 
-      sParams.has('id') || 
+      (sParams.has('id') && !isSubIdParam && !sParams.has('transaksi') && !sParams.has('nominal') && !sParams.has('kode')) || 
       sParams.has('quick') || 
       sParams.get('view') === 'absen' || 
       sParams.get('tab') === 'absen' ||
@@ -4456,7 +4501,7 @@ export default function App() {
 
   if (isAbsenRoute && (!authUser || searchParams.has('quick') || searchParams.has('workerId') || searchParams.get('view') === 'absen' || currentPath.includes('absen') || currentHash.includes('absen'))) {
     return (
-      <div id="app-root" className={`min-h-screen bg-slate-950 text-slate-100 flex flex-col antialiased theme-${theme}`}>
+      <div id="app-root" className={`min-h-screen bg-slate-950 text-slate-100 flex flex-col antialiased ${displayRootClasses}`}>
         <AbsensiHarianNmsa
           onClose={() => {
             window.history.pushState({}, '', '/');
@@ -4498,7 +4543,7 @@ export default function App() {
 
   if (isSharedViewRoute) {
     return (
-      <div id="app-root" className={`min-h-screen bg-stone-50 text-stone-850 flex flex-col antialiased theme-${theme}`}>
+      <div id="app-root" className={`min-h-screen bg-stone-50 text-stone-850 flex flex-col antialiased ${displayRootClasses}`}>
         {/* Public Header bar with brand styling & explicit Print/PDF actions */}
         <header className="bg-stone-900 border-b border-stone-800 sticky top-0 z-50 shadow-md print:hidden">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -4667,7 +4712,7 @@ export default function App() {
 
   if (isIndividualUploaderView) {
     return (
-      <div id="app-root" className={`min-h-screen bg-stone-50 text-stone-850 flex flex-col antialiased theme-${theme}`}>
+      <div id="app-root" className={`min-h-screen bg-stone-50 text-stone-850 flex flex-col antialiased ${displayRootClasses}`}>
         <header className="bg-white border-b border-stone-200 sticky top-0 z-40 shadow-xs print:hidden">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
             <div className="flex items-center justify-between min-h-18 py-2 md:py-0">
@@ -4791,7 +4836,7 @@ export default function App() {
   }
 
   return (
-    <div id="app-root" className={`min-h-screen bg-stone-50 text-stone-850 flex flex-col antialiased theme-${theme}`}>
+    <div id="app-root" className={`min-h-screen bg-stone-50 text-stone-850 flex flex-col antialiased ${displayRootClasses}`}>
       
       {/* GLOBAL HEADER - Sticky at the top on scroll */}
       <header className="app-global-header bg-white border-b border-stone-200 sticky top-0 z-[1000] shadow-xs print:hidden">
@@ -4835,7 +4880,9 @@ export default function App() {
             {/* HEADER RIGHT ACTIONS: CLEAN, COMPACT & RESPONSIVE */}
             <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
               {/* Real-time System Clock (WIB) - Shown on tablet/desktop to save mobile width */}
-              <LiveClock variant="badge" className="hidden sm:inline-flex min-w-0 max-w-[160px] sm:max-w-[220px]" />
+              {displaySettings.showHeaderClock && (
+                <LiveClock variant="badge" className="hidden sm:inline-flex min-w-0 max-w-[160px] sm:max-w-[220px]" />
+              )}
 
               {/* Direct Dedicated Button: Bulanan & Agenda Pengingat */}
               {(() => {
@@ -4914,16 +4961,18 @@ export default function App() {
     </header>
 
     {/* PERSISTENT REMINDER BANNER FOR DUE / OVERDUE AGENDA ITEMS */}
-    <AgendaReminderBanner
-      agendaItems={agendaItems}
-      onToggleComplete={handleToggleAgendaComplete}
-      onOpenAgendaView={() => {
-        setBulananInitialTab('all');
-        setView('bulanan');
-        setTimeout(() => document.getElementById('section-agenda')?.scrollIntoView({ behavior: 'smooth' }), 120);
-      }}
-      onPostponeOneDay={handlePostponeAgenda}
-    />
+    {displaySettings.showHomeBanners && (
+      <AgendaReminderBanner
+        agendaItems={agendaItems}
+        onToggleComplete={handleToggleAgendaComplete}
+        onOpenAgendaView={() => {
+          setBulananInitialTab('all');
+          setView('bulanan');
+          setTimeout(() => document.getElementById('section-agenda')?.scrollIntoView({ behavior: 'smooth' }), 120);
+        }}
+        onPostponeOneDay={handlePostponeAgenda}
+      />
+    )}
 
     {/* FIRESTORE QUOTA EXCEEDED INFORMATIONAL NOTICE */}
     {showQuotaBanner && (
@@ -4978,7 +5027,7 @@ export default function App() {
         {/* VIEW 1: Submissions Data History & Backup Operations */}
         <div className={view === 'list' ? 'space-y-6' : 'hidden'}>
           {/* Compact Monthly Recurring Transaction Reminder Strip (< Tgl 15) */}
-          {pendingMonthlySummary.pendingCount > 0 && (
+          {displaySettings.showHomeBanners && pendingMonthlySummary.pendingCount > 0 && (
             <div
               className={`print:hidden rounded-2xl border px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-3xs ${
                 pendingMonthlySummary.overdueCount > 0
@@ -5026,7 +5075,7 @@ export default function App() {
           )}
 
           {/* Mandatory DJP Bukti Potong Reminder Strip (< Tgl 5 Bulan Berikutnya, Explicit Invoice Only) */}
-          {pendingBupotDjpCount > 0 && (
+          {displaySettings.showHomeBanners && pendingBupotDjpCount > 0 && (
             <div className="print:hidden rounded-2xl border border-rose-300 bg-rose-50/90 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-3xs text-rose-950">
               <div className="flex items-start sm:items-center gap-3 min-w-0">
                 <div className="p-2 rounded-xl bg-rose-600 text-white shrink-0">
@@ -5062,6 +5111,10 @@ export default function App() {
             submissions={submissions}
             layoutMode={layoutMode}
             onLayoutModeChange={setLayoutMode}
+            voucherViewStyle={displaySettings.voucherViewStyle}
+            voucherPageSize={displaySettings.voucherPageSize}
+            showKpiSummary={displaySettings.showKpiSummary}
+            onUpdateVoucherPageSize={(size) => handleUpdateDisplaySettings({ voucherPageSize: size })}
             userProfile={userProfile}
             pettyCashHolders={pettyCashHolders}
             onForceCloudSync={() => handleForceCloudSync(false)}
@@ -5202,7 +5255,6 @@ export default function App() {
             onOpenSppdEditor={() => handleOpenSppdEditor(activeSubmission)}
             onNavigateToPettyCashMapping={(sub) => {
               setTargetAccurateSubmission(sub);
-              setPreviousView('print');
               setView('accurate', { preservePrevious: true });
             }}
             onUpdateSubmission={async (updated) => {
@@ -5231,7 +5283,10 @@ export default function App() {
         {view === 'sppd' && (
           <SppdManager
             onPostToVoucherHO={(sppd) => handleImportSppdToSubmission(sppd)}
-            onClose={() => setView('list')}
+            onClose={() => {
+              setTargetSppdId(null);
+              setView(previousView && previousView !== 'sppd' && previousView !== 'print' && previousView !== 'form' ? previousView : 'list');
+            }}
             initialSppdId={targetSppdId}
           />
         )}
@@ -5284,15 +5339,22 @@ export default function App() {
             onSelectSubmissionForView={(sub) => {
               setActiveSubmission(sub);
               setPrintInitialTab('both');
-              setView('print');
+              setView('print', { preservePrevious: true });
             }}
             onOpenSppdForm={() => {
+              setTargetSppdId(null);
               setView('sppd');
             }}
             onPostToVoucherHO={(sppd) => {
               handleImportSppdToSubmission(sppd);
             }}
-            onBack={() => setView(previousView || 'list')}
+            onBack={() =>
+              setView(
+                previousView && previousView !== 'accurate' && previousView !== 'print' && previousView !== 'form'
+                  ? previousView
+                  : 'list'
+              )
+            }
           />
         )}
 
@@ -5306,13 +5368,19 @@ export default function App() {
             onOpenSubmissionForPrint={(sub) => {
               setActiveSubmission(sub);
               setPrintInitialTab('both');
-              setView('print');
+              setView('print', { preservePrevious: true });
             }}
             onEditSubmissionNote={(sub) => {
               setEditingSubmission(sub);
-              setView('form');
+              setView('form', { preservePrevious: true });
             }}
-            onClose={() => setView(previousView || 'list')}
+            onClose={() =>
+              setView(
+                previousView && previousView !== 'ledger' && previousView !== 'print' && previousView !== 'form'
+                  ? previousView
+                  : 'list'
+              )
+            }
             onOpenRab={() => setView('rab')}
           />
         )}
@@ -5408,7 +5476,10 @@ export default function App() {
           <InternalMemoManager
             submissions={submissions}
             initialSubmissionForMemo={memoSubmissionTarget}
-            onBackToList={() => setView('list')}
+            onBackToList={() => {
+              setMemoSubmissionTarget(null);
+              setView('list');
+            }}
             userProfile={userProfile}
             onCreateVoucher={handleCreateVoucherFromMemo}
           />
@@ -5507,11 +5578,16 @@ export default function App() {
             onBackToDashboard={() => setView('list')}
             onNavigateView={(target) => {
               if (target === 'memo') setMemoSubmissionTarget(null);
+              if (target === 'sppd') setTargetSppdId(null);
               if (target === 'bulanan' || target === 'agenda') setBulananInitialTab('all');
               setView(target);
             }}
             onOpenWhatsApp={() => setIsWhatsAppModalOpen(true)}
-            onOpenGoogleDrive={() => setIsGoogleDriveSettingsOpen(true)}
+            onOpenGoogleDrive={() => {
+              setDriveSettingsInitialTab('whitelist');
+              setDriveSettingsTargetEmail('');
+              setIsGoogleDriveSettingsOpen(true);
+            }}
             onOpenDriveCleaner={() => setIsDriveOrphanCleanerOpen(true)}
           />
         )}
@@ -5522,6 +5598,9 @@ export default function App() {
             userProfile={userProfile}
             authUser={authUser}
             theme={theme}
+            displaySettings={displaySettings}
+            onUpdateDisplaySettings={handleUpdateDisplaySettings}
+            onResetDisplaySettings={handleResetDisplaySettings}
             masterDriveEmail={masterDriveEmail}
             onSelectTheme={(t) => handleSelectTheme(t)}
             onBackToDashboard={() => setView('list')}

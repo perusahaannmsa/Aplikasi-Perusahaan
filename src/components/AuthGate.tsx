@@ -5,6 +5,7 @@ import {
   isFirebaseConfigured,
   loginToFirebase,
   resetPasswordViaEmail,
+  isNonDeliverableAuthEmail,
   loadSubmissionsFromFirestore,
   getUserProfileFromFirestore,
   switchToProductionDatabase,
@@ -14,14 +15,14 @@ import {
 } from '../firebase';
 import { Submission } from '../types';
 import { NusantaraLogo } from './NusantaraLogo';
-import { Key, Lock, Mail, ShieldCheck, Database, Info, Loader2, RefreshCw, Eye, EyeOff, AlertTriangle, ExternalLink, ShieldAlert, CheckCircle2 } from 'lucide-react';
+import { Key, Lock, Mail, ShieldCheck, Database, Info, Loader2, RefreshCw, Eye, EyeOff, AlertTriangle, ExternalLink, CheckCircle2, ArrowLeft } from 'lucide-react';
 
 interface AuthGateProps {
   onLoginSuccess: (user: any, initialData: Submission[]) => void;
 }
 
 export const AuthGate: React.FC<AuthGateProps> = ({ onLoginSuccess }) => {
-  const [mode, setMode] = useState<'login' | 'config'>('login');
+  const [mode, setMode] = useState<'login' | 'reset' | 'config'>('login');
   const [isConfigured, setIsConfigured] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
@@ -32,6 +33,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onLoginSuccess }) => {
   const [loginEmail, setLoginEmail] = useState<string>('');
   const [loginPassword, setLoginPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [resetEmail, setResetEmail] = useState<string>('');
 
   // Form Fields - Firebase Config
   const [apiKey, setApiKey] = useState('');
@@ -224,11 +226,28 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onLoginSuccess }) => {
     }
   };
 
-  const handleResetPassword = async () => {
-    if (!loginEmail.trim()) {
+  const handleOpenResetMode = () => {
+    setStatusMsg(null);
+    setResetEmail(loginEmail.trim());
+    setMode('reset');
+  };
+
+  const handleResetPassword = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const targetEmail = (mode === 'reset' ? resetEmail : loginEmail).trim();
+
+    if (!targetEmail) {
       setStatusMsg({
         type: 'error',
-        text: 'Silakan ketikkan alamat E-Mail resmi Anda pada kolom di bawah terlebih dahulu untuk mengirim tautan pemulihan sandi.'
+        text: 'Masukkan alamat e-mail aktif yang terdaftar di Firebase Authentication.'
+      });
+      return;
+    }
+
+    if (isNonDeliverableAuthEmail(targetEmail)) {
+      setStatusMsg({
+        type: 'error',
+        text: `Alamat "${targetEmail}" adalah email buatan tanpa kotak masuk (inbox), sehingga tautan reset tidak dapat terkirim via email. Gunakan alamat Gmail aktif yang terdaftar atau atur ulang kata sandi langsung di Firebase Console.`
       });
       return;
     }
@@ -236,19 +255,26 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onLoginSuccess }) => {
     setIsLoading(true);
     setStatusMsg({
       type: 'info',
-      text: `Mengirimkan tautan pemulihan kata sandi ke ${loginEmail.trim()}...`
+      text: `Mengirimkan tautan pemulihan kata sandi ke ${targetEmail}...`
     });
 
     try {
-      await resetPasswordViaEmail(loginEmail.trim());
+      await resetPasswordViaEmail(targetEmail);
       setStatusMsg({
         type: 'success',
-        text: `Email pemulihan kata sandi telah dikirim ke ${loginEmail.trim()}. Silakan periksa inbox / spam Anda.`
+        text: `Tautan pemulihan telah dikirim ke ${targetEmail}. Jika akun tersebut terdaftar dengan email aktif di Firebase Console, periksa Inbox atau folder Spam Anda.`
       });
     } catch (err: any) {
+      const code = err?.code || '';
+      const msg =
+        code === 'auth/user-not-found'
+          ? `Email "${targetEmail}" belum terdaftar di Firebase Authentication.`
+          : code === 'auth/invalid-email'
+          ? 'Format alamat e-mail tidak valid.'
+          : err?.message || 'Gagal mengirim email reset kata sandi.';
       setStatusMsg({
         type: 'error',
-        text: err.message || 'Gagal mengirim email reset kata sandi.'
+        text: msg
       });
     } finally {
       setIsLoading(false);
@@ -275,29 +301,14 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onLoginSuccess }) => {
             <NusantaraLogo size="xl" className="w-full justify-center" />
           </div>
 
-          <div className="space-y-1.5">
+          <div className="space-y-1">
             <h2 className="text-amber-400 text-lg sm:text-xl font-black uppercase tracking-wider font-display">
               Aplikasi Voucher &amp; Keuangan HO
             </h2>
             <p className="text-stone-300 text-xs sm:text-sm font-semibold tracking-tight">
               PT. Nusantara Mineral Sukses Abadi
             </p>
-            <div className="pt-1 flex items-center justify-center gap-1.5">
-              <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold text-amber-300 bg-amber-500/15 px-2.5 py-0.5 rounded-full border border-amber-500/30">
-                <ShieldAlert size={11} className="text-amber-400" />
-                <span>AKSES KHUSUS TERBATAS</span>
-              </span>
-            </div>
           </div>
-        </div>
-
-        {/* Exclusive Access Notice Bar */}
-        <div className="px-6 py-2.5 bg-stone-900/50 border-b border-stone-800/60 flex items-center justify-between text-[11px] font-mono text-stone-400">
-          <span className="flex items-center gap-1.5">
-            <Lock size={12} className="text-amber-400" />
-            <strong className="text-stone-300">Login Terotorisasi</strong>
-          </span>
-          <span className="text-[10px] text-stone-500">Firebase Auth</span>
         </div>
 
         {/* Form area */}
@@ -362,21 +373,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onLoginSuccess }) => {
             </div>
           )}
 
-          {/* Exclusive Private Access Informative Notice */}
-          <div className="p-3.5 bg-stone-900/80 border border-amber-500/30 rounded-2xl text-[11px] text-stone-300 leading-relaxed flex items-start gap-2.5 shadow-inner">
-            <ShieldCheck size={16} className="text-amber-400 shrink-0 mt-0.5" />
-            <div>
-              <strong className="text-amber-300 font-bold block mb-0.5">SISTEM PRIVAT TERTUTUP:</strong>
-              Aplikasi ini dikhususkan hanya untuk Anda dan akun yang telah didaftarkan secara manual oleh Administrator di Firebase Authentication Console. Fitur pendaftaran publik dan login pihak ketiga dinonaktifkan demi keamanan integritas keuangan PT NMSA.
-            </div>
-          </div>
-
           {/* MODE 1: LOGIN FORM */}
           {mode === 'login' && (
             <form onSubmit={handleLoginSubmit} className="space-y-4">
               <div className="space-y-1.5">
                 <label className="block text-[10px] font-mono font-bold text-stone-400 uppercase tracking-widest">
-                  ALAMAT E-MAIL RESMI
+                  ALAMAT E-MAIL
                 </label>
                 <div className="relative">
                   <span className="absolute inset-y-0 left-0 pl-3.5 flex items-center text-stone-500 pointer-events-none">
@@ -389,7 +391,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onLoginSuccess }) => {
                     required
                     value={loginEmail}
                     onChange={(e) => setLoginEmail(e.target.value)}
-                    placeholder=""
+                    placeholder="nama@gmail.com"
                     disabled={isLoading}
                     className="w-full pl-10 pr-4 py-2.5 bg-stone-900/90 border border-stone-800 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/50 focus:border-amber-500 text-stone-100 placeholder:text-stone-600 transition"
                   />
@@ -403,9 +405,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onLoginSuccess }) => {
                   </label>
                   <button
                     type="button"
-                    onClick={handleResetPassword}
+                    onClick={handleOpenResetMode}
                     className="text-[11px] text-amber-400 hover:text-amber-300 font-semibold transition hover:underline cursor-pointer"
-                    title="Kirim email pemulihan sandi ke alamat e-mail yang diisi"
+                    title="Bantuan pemulihan kata sandi akun Firebase"
                   >
                     Lupa Sandi?
                   </button>
@@ -450,24 +452,94 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onLoginSuccess }) => {
                   </>
                 )}
               </button>
+            </form>
+          )}
 
-              {!(window.location.hash === '#/input-bukti-transfer' || window.location.hash === '#input-bukti-transfer' || window.location.pathname === '/input-bukti-transfer') && (
-                <>
-                  <div className="relative flex py-1 items-center">
-                    <div className="flex-grow border-t border-stone-800"></div>
-                    <span className="flex-shrink mx-3 text-[10px] font-mono font-bold text-stone-500 uppercase tracking-widest">Akses Singkat</span>
-                    <div className="flex-grow border-t border-stone-800"></div>
-                  </div>
+          {/* MODE 1B: PASSWORD RECOVERY HELPER */}
+          {mode === 'reset' && (
+            <form onSubmit={handleResetPassword} className="space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('login');
+                    setStatusMsg(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-stone-400 hover:text-amber-300 transition cursor-pointer"
+                >
+                  <ArrowLeft size={14} />
+                  <span>Kembali ke Login</span>
+                </button>
+                <span className="text-[10px] font-mono font-bold text-amber-400 uppercase tracking-wider">
+                  Pemulihan Sandi
+                </span>
+              </div>
 
-                  <a
-                    href="#/input-bukti-transfer"
-                    className="w-full border border-amber-500/30 bg-amber-500/5 hover:bg-amber-500/10 text-amber-300 font-bold py-2.5 px-4 rounded-xl text-xs uppercase tracking-wider font-mono flex items-center justify-center gap-2 transition duration-150 decoration-transparent hover:border-amber-500/50 cursor-pointer text-center"
-                  >
-                    <RefreshCw size={13} className="text-amber-400" />
-                    Input Bukti Pembayaran Keuangan ➔
-                  </a>
-                </>
+              <div className="p-3 bg-stone-900/90 border border-stone-800 rounded-xl text-[11px] text-stone-300 leading-relaxed space-y-1.5">
+                <p>
+                  Email reset dari Firebase hanya masuk ke <strong className="text-amber-300">alamat email asli yang aktif</strong> (seperti Gmail) dan terdaftar di menu <strong>Authentication &rarr; Users</strong>.
+                </p>
+                <p className="text-stone-400">
+                  Jika Anda menggunakan email buatan seperti <code className="text-amber-300 font-mono">@nmsa.com</code> tanpa kotak masuk, email tidak akan terkirim — silakan ubah sandi langsung lewat Firebase Console.
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-[10px] font-mono font-bold text-stone-400 uppercase tracking-widest">
+                  E-MAIL PEMULIHAN AKTIF (GMAIL / RESMI)
+                </label>
+                <div className="relative">
+                  <span className="absolute inset-y-0 left-0 pl-3.5 flex items-center text-stone-500 pointer-events-none">
+                    <Mail size={15} />
+                  </span>
+                  <input
+                    type="email"
+                    required
+                    value={resetEmail}
+                    onChange={(e) => setResetEmail(e.target.value)}
+                    placeholder="Masukkan alamat Gmail aktif Anda..."
+                    disabled={isLoading}
+                    className="w-full pl-10 pr-4 py-2.5 bg-stone-900/90 border border-stone-800 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/50 focus:border-amber-500 text-stone-100 placeholder:text-stone-600 transition"
+                  />
+                </div>
+              </div>
+
+              {isNonDeliverableAuthEmail(resetEmail) && (
+                <div className="p-3 bg-amber-950/50 border border-amber-500/40 rounded-xl text-[11px] text-amber-200 flex items-start gap-2">
+                  <AlertTriangle size={14} className="text-amber-400 shrink-0 mt-0.5" />
+                  <span>
+                    Domain <strong className="font-mono">@nmsa.com</strong> tidak memiliki layanan surat masuk. Ganti dengan alamat Gmail aktif yang terdaftar atau gunakan tombol Firebase Console di bawah.
+                  </span>
+                </div>
               )}
+
+              <button
+                type="submit"
+                disabled={isLoading}
+                className="w-full bg-amber-500 hover:bg-amber-450 text-stone-950 font-black py-2.5 px-4 rounded-xl text-xs uppercase tracking-wider font-mono flex items-center justify-center gap-2 transition disabled:opacity-60 cursor-pointer"
+              >
+                {isLoading ? (
+                  <>
+                    <Loader2 size={14} className="animate-spin" />
+                    <span>Mengirim Tautan Reset...</span>
+                  </>
+                ) : (
+                  <>
+                    <Mail size={14} />
+                    <span>Kirim Link Reset ke Email</span>
+                  </>
+                )}
+              </button>
+
+              <a
+                href={`https://console.firebase.google.com/project/${activeProjectId}/authentication/users`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full py-2.5 px-4 bg-stone-900 hover:bg-stone-850 text-stone-200 border border-stone-700 rounded-xl text-[11px] font-bold flex items-center justify-center gap-2 transition"
+              >
+                <ExternalLink size={13} className="text-amber-400" />
+                <span>Reset Sandi Langsung di Firebase Console</span>
+              </a>
             </form>
           )}
 

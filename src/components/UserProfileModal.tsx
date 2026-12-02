@@ -15,10 +15,14 @@ import {
   Sparkles, 
   Database,
   Cloud,
-  Activity 
+  Activity,
+  KeyRound,
+  Eye,
+  EyeOff,
+  AlertTriangle
 } from 'lucide-react';
 import { DriveAccountsManager } from './DriveAccountsManager';
-import { getConnectedDrives, saveConnectedDrives } from '../firebase';
+import { getConnectedDrives, saveConnectedDrives, changeCurrentUserPassword } from '../firebase';
 import {
   normalizeSignerCompanyId,
   resolveCompanySignerBundle,
@@ -57,6 +61,16 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
   const [drives, setDrives] = useState<any[]>([]);
   const [isSaved, setIsSaved] = useState(false);
   const [isResetDone, setIsResetDone] = useState(false);
+  const [confirmFactoryReset, setConfirmFactoryReset] = useState(false);
+
+  // In-app password change state
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [isChangingPassword, setIsChangingPassword] = useState(false);
+  const [passwordStatus, setPasswordStatus] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const activeCompanyId = normalizeSignerCompanyId(userProfile?.companyId);
 
@@ -79,6 +93,11 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       loadAllSettings();
+      setConfirmFactoryReset(false);
+      setPasswordStatus(null);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
     }
   }, [userProfile, activeCompanyId, isOpen]);
 
@@ -117,23 +136,62 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
     }, 3000);
   };
 
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasswordStatus(null);
+    if (!currentPassword) {
+      setPasswordStatus({ type: 'error', text: 'Masukkan kata sandi saat ini terlebih dahulu.' });
+      return;
+    }
+    if (newPassword.length < 6) {
+      setPasswordStatus({ type: 'error', text: 'Kata sandi baru minimal harus 6 karakter.' });
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setPasswordStatus({ type: 'error', text: 'Konfirmasi kata sandi baru tidak cocok.' });
+      return;
+    }
+    if (newPassword === currentPassword) {
+      setPasswordStatus({ type: 'error', text: 'Kata sandi baru harus berbeda dari kata sandi saat ini.' });
+      return;
+    }
+
+    setIsChangingPassword(true);
+    try {
+      await changeCurrentUserPassword(currentPassword, newPassword);
+      setPasswordStatus({
+        type: 'success',
+        text: 'Kata sandi login berhasil diperbarui di Firebase Authentication. Gunakan kata sandi baru untuk login berikutnya.',
+      });
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+    } catch (err: any) {
+      setPasswordStatus({
+        type: 'error',
+        text: err?.message || 'Gagal memperbarui kata sandi.',
+      });
+    } finally {
+      setIsChangingPassword(false);
+    }
+  };
+
   // Factory reset method scoped to current company signers + Drive token cache
   const handleFactoryReset = () => {
-    if (window.confirm(`Apakah Anda yakin ingin mengembalikan parameter tanda tangan perusahaan ${activeCompanyId.toUpperCase()} & cache sesi Drive ke setingan standar?`)) {
-      resetCompanySignerBundle(activeCompanyId, userProfile);
+    resetCompanySignerBundle(activeCompanyId, userProfile);
 
-      // Clear token & drive storage
-      localStorage.removeItem('NUSANTARA_GOOGLE_DRIVE_TOKEN');
-      localStorage.removeItem('NUSANTARA_CONNECTED_DRIVES');
-      saveConnectedDrives([]);
+    // Clear token & drive storage
+    localStorage.removeItem('NUSANTARA_GOOGLE_DRIVE_TOKEN');
+    localStorage.removeItem('NUSANTARA_CONNECTED_DRIVES');
+    saveConnectedDrives([]);
 
-      // Reload
-      loadAllSettings();
-      setIsResetDone(true);
-      setTimeout(() => {
-        setIsResetDone(false);
-      }, 3500);
-    }
+    // Reload
+    loadAllSettings();
+    setConfirmFactoryReset(false);
+    setIsResetDone(true);
+    setTimeout(() => {
+      setIsResetDone(false);
+    }, 3500);
   };
 
   // Calculations for Unified Storage dashboard
@@ -347,6 +405,108 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
             </div>
           </div>
 
+          {/* Section 1B: In-app Password Change (works for any email incl. @nmsa.com) */}
+          <form onSubmit={handleChangePassword} className="bg-white border border-stone-200 rounded-2xl p-5 space-y-3.5 shadow-3xs">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <h4 className="text-xs font-bold uppercase tracking-wider text-stone-700 flex items-center gap-2">
+                  <KeyRound size={14} className="text-[#917118]" />
+                  Ubah Kata Sandi Login Aplikasi
+                </h4>
+                <p className="text-[10px] text-stone-400 mt-1">
+                  Ganti kata sandi akun Firebase Anda langsung dari dalam aplikasi tanpa perlu verifikasi kotak masuk email.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="space-y-1">
+                <label className="text-stone-600 text-[10px] font-black uppercase tracking-wider block">
+                  Kata Sandi Saat Ini
+                </label>
+                <div className="relative">
+                  <input
+                    type={showCurrentPassword ? 'text' : 'password'}
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    placeholder="Kata sandi lama"
+                    className="w-full bg-stone-50 focus:bg-white text-xs text-stone-800 pl-3 pr-8 py-2 rounded-lg border border-stone-250 focus:border-[#d4af37] outline-hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowCurrentPassword((p) => !p)}
+                    className="absolute right-2.5 top-2 text-stone-400 hover:text-stone-700 cursor-pointer"
+                  >
+                    {showCurrentPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-stone-600 text-[10px] font-black uppercase tracking-wider block">
+                  Kata Sandi Baru
+                </label>
+                <div className="relative">
+                  <input
+                    type={showNewPassword ? 'text' : 'password'}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Minimal 6 karakter"
+                    className="w-full bg-stone-50 focus:bg-white text-xs text-stone-800 pl-3 pr-8 py-2 rounded-lg border border-stone-250 focus:border-[#d4af37] outline-hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPassword((p) => !p)}
+                    className="absolute right-2.5 top-2 text-stone-400 hover:text-stone-700 cursor-pointer"
+                  >
+                    {showNewPassword ? <EyeOff size={14} /> : <Eye size={14} />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-stone-600 text-[10px] font-black uppercase tracking-wider block">
+                  Konfirmasi Sandi Baru
+                </label>
+                <input
+                  type={showNewPassword ? 'text' : 'password'}
+                  value={confirmNewPassword}
+                  onChange={(e) => setConfirmNewPassword(e.target.value)}
+                  placeholder="Ulangi kata sandi baru"
+                  className="w-full bg-stone-50 focus:bg-white text-xs text-stone-800 px-3 py-2 rounded-lg border border-stone-250 focus:border-[#d4af37] outline-hidden"
+                />
+              </div>
+            </div>
+
+            {passwordStatus && (
+              <div
+                className={`p-3 rounded-xl text-xs flex items-center gap-2 font-semibold ${
+                  passwordStatus.type === 'success'
+                    ? 'bg-emerald-50 border border-emerald-250 text-emerald-800'
+                    : 'bg-rose-50 border border-rose-250 text-rose-800'
+                }`}
+              >
+                {passwordStatus.type === 'success' ? (
+                  <CheckCircle size={14} className="text-emerald-600 shrink-0" />
+                ) : (
+                  <AlertTriangle size={14} className="text-rose-600 shrink-0" />
+                )}
+                <span>{passwordStatus.text}</span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end">
+              <button
+                type="submit"
+                disabled={isChangingPassword}
+                className="bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-black px-4 py-2 rounded-xl transition shadow-sm flex items-center gap-1.5 cursor-pointer"
+              >
+                {isChangingPassword ? <RefreshCw size={13} className="animate-spin" /> : <KeyRound size={13} />}
+                <span>{isChangingPassword ? 'Menyimpan...' : 'Perbarui Kata Sandi'}</span>
+              </button>
+            </div>
+          </form>
+
           {/* Section 2: Signature Default Management Form */}
           <form onSubmit={handleSaveAllSettings} className="bg-white border border-stone-200 rounded-2xl p-5 space-y-4 shadow-3xs">
             <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -517,15 +677,37 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
               Jika Anda mengalami kegagalan akses token Google Drive Anda atau data tidak tersinkronisasi, Anda dapat memulihkan portal ke settingan standard dengan tombol di bawah.
             </p>
 
-            <div className="flex items-center justify-between">
-              <button
-                type="button"
-                onClick={handleFactoryReset}
-                className="inline-flex items-center gap-1.5 border border-rose-250 text-rose-700 bg-white hover:bg-rose-50 text-[10px] font-black uppercase px-3 py-2 rounded-xl transition cursor-pointer"
-              >
-                <Trash2 size={11} />
-                Hapus Semua Cache & Putuskan Drive
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {confirmFactoryReset ? (
+                <div className="flex flex-wrap items-center gap-2 bg-white border border-rose-250 px-3 py-2 rounded-xl">
+                  <span className="text-[11px] font-bold text-rose-800">
+                    Reset penandatangan {activeCompanyId.toUpperCase()} &amp; putuskan cache Drive?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleFactoryReset}
+                    className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-black uppercase rounded-lg cursor-pointer"
+                  >
+                    Ya, Reset Sekarang
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmFactoryReset(false)}
+                    className="px-2.5 py-1 bg-stone-100 hover:bg-stone-200 text-stone-700 text-[10px] font-bold uppercase rounded-lg cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmFactoryReset(true)}
+                  className="inline-flex items-center gap-1.5 border border-rose-250 text-rose-700 bg-white hover:bg-rose-50 text-[10px] font-black uppercase px-3 py-2 rounded-xl transition cursor-pointer"
+                >
+                  <Trash2 size={11} />
+                  Hapus Semua Cache &amp; Putuskan Drive
+                </button>
+              )}
 
               <span className="text-[9px] font-mono text-stone-400 font-semibold uppercase">
                 Kode Status: 200 OK

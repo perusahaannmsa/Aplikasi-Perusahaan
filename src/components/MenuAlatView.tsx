@@ -246,6 +246,7 @@ export const MenuAlatView: React.FC<MenuAlatViewProps> = ({
     ],
     [
       pendingMonthlySummary,
+      pendingBupotDjpCount,
       agendaDueCount,
       masterDriveEmail,
       onNavigateView,

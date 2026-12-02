@@ -1,10 +1,12 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { AppTheme } from './ThemeSelectorModal';
 import {
   ArrowLeft,
   ArrowLeftRight,
   Building2,
   Check,
+  ChevronDown,
+  ChevronRight,
   Cloud,
   Database,
   FileSpreadsheet,
@@ -13,16 +15,35 @@ import {
   LogOut,
   Palette,
   RefreshCw,
+  RotateCcw,
   Settings,
   Sparkles,
   Trash2,
+  Type,
+  SlidersHorizontal,
+  LayoutList,
+  Zap,
+  LayoutDashboard,
+  Square,
 } from 'lucide-react';
 import { maskLockedAccountLabel, getStoredGoogleDriveToken, getActiveGoogleDriveAccount } from '../firebase';
+import {
+  DisplaySettings,
+  DEFAULT_DISPLAY_SETTINGS,
+  DisplayTextScale,
+  DisplayDensity,
+  VoucherListViewStyle,
+  VoucherPageSize,
+  CornerBorderStyle,
+} from '../utils/displaySettings';
 
 interface PengaturanViewProps {
   userProfile: any;
   authUser: any;
   theme: AppTheme;
+  displaySettings: DisplaySettings;
+  onUpdateDisplaySettings: (patch: Partial<DisplaySettings>) => void;
+  onResetDisplaySettings: () => void;
   masterDriveEmail: string;
   onSelectTheme: (t: AppTheme) => void;
   onBackToDashboard: () => void;
@@ -64,6 +85,9 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
   userProfile,
   authUser,
   theme,
+  displaySettings,
+  onUpdateDisplaySettings,
+  onResetDisplaySettings,
   masterDriveEmail,
   onSelectTheme,
   onBackToDashboard,
@@ -84,6 +108,65 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
   isCloudSyncing = false,
   submissionCount,
 }) => {
+  const [openDisplayMenu, setOpenDisplayMenu] = useState<
+    'tema' | 'scale' | 'density' | 'layout' | 'motion' | 'widgets' | 'corners' | null
+  >(null);
+  const activeThemeObj = THEMES.find((t) => t.id === theme) || THEMES[0];
+
+  const toggleDisplayMenu = (
+    key: 'tema' | 'scale' | 'density' | 'layout' | 'motion' | 'widgets' | 'corners'
+  ) => {
+    setOpenDisplayMenu((prev) => (prev === key ? null : key));
+  };
+
+  const hasCustomDisplaySettings =
+    displaySettings.textScale !== DEFAULT_DISPLAY_SETTINGS.textScale ||
+    displaySettings.density !== DEFAULT_DISPLAY_SETTINGS.density ||
+    displaySettings.voucherViewStyle !== DEFAULT_DISPLAY_SETTINGS.voucherViewStyle ||
+    displaySettings.voucherPageSize !== DEFAULT_DISPLAY_SETTINGS.voucherPageSize ||
+    displaySettings.reduceMotion !== DEFAULT_DISPLAY_SETTINGS.reduceMotion ||
+    displaySettings.showHeaderClock !== DEFAULT_DISPLAY_SETTINGS.showHeaderClock ||
+    displaySettings.showHomeBanners !== DEFAULT_DISPLAY_SETTINGS.showHomeBanners ||
+    displaySettings.showKpiSummary !== DEFAULT_DISPLAY_SETTINGS.showKpiSummary ||
+    displaySettings.cornerStyle !== DEFAULT_DISPLAY_SETTINGS.cornerStyle;
+
+  const textScaleLabel =
+    displaySettings.textScale === 'small'
+      ? 'Kecil (90%)'
+      : displaySettings.textScale === 'large'
+      ? 'Besar (110%)'
+      : 'Normal (100%)';
+
+  const densityLabel =
+    displaySettings.density === 'compact'
+      ? 'Ringkas (Compact)'
+      : displaySettings.density === 'comfortable'
+      ? 'Lega (Nyaman)'
+      : 'Standar';
+
+  const voucherViewStyleLabel =
+    displaySettings.voucherViewStyle === 'cards'
+      ? 'Selalu Kartu'
+      : displaySettings.voucherViewStyle === 'table'
+      ? 'Selalu Tabel'
+      : 'Otomatis';
+
+  const pageSizeLabel =
+    displaySettings.voucherPageSize > 0 ? `${displaySettings.voucherPageSize} Baris` : 'Semua Data';
+
+  const cornerStyleLabel =
+    displaySettings.cornerStyle === 'sharp'
+      ? 'Klasik Korporat (Tegas)'
+      : displaySettings.cornerStyle === 'rounded'
+      ? 'Modern Halus (Membulat)'
+      : 'Ikuti Tema Aktif';
+
+  const activeWidgetCount = [
+    displaySettings.showHeaderClock,
+    displaySettings.showHomeBanners,
+    displaySettings.showKpiSummary,
+  ].filter(Boolean).length;
+
   const rawFullName = String(userProfile?.fullName || '').trim();
   const fullName = !rawFullName || rawFullName.toLowerCase().includes('yudiakungaming') || rawFullName.includes('@')
     ? 'Nur Wahyudi'
@@ -218,58 +301,577 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
         })()}
       </div>
 
-      {/* Section 1: Theme Selector */}
-      <section className="bg-white rounded-2xl border border-stone-200 p-5 sm:p-6 shadow-3xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm sm:text-base font-black text-stone-900 flex items-center gap-2">
-              <Palette size={17} className="text-amber-600" />
-              <span>Pilihan Tema Tampilan</span>
-            </h3>
-            <p className="text-xs text-stone-500 mt-0.5">
-              Pilih palet warna tampilan aplikasi atau buka Galeri Tema untuk pengaturan huruf &amp; gaya lanjutan.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenThemeGallery}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-xs font-bold transition cursor-pointer self-start sm:self-auto"
-          >
-            <Sparkles size={14} className="text-amber-600" />
-            <span>Buka Galeri &amp; Detail Tema</span>
-          </button>
+      {/* Section 1: Tampilan Aplikasi */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between gap-2 px-1">
+          <h3 className="text-xs font-mono font-bold text-stone-500 uppercase tracking-wider">
+            Tampilan Aplikasi
+          </h3>
+          {hasCustomDisplaySettings && (
+            <button
+              type="button"
+              onClick={onResetDisplaySettings}
+              className="inline-flex items-center gap-1 text-[11px] font-bold text-stone-600 hover:text-stone-900 bg-stone-100 hover:bg-stone-200 px-2.5 py-1 rounded-lg border border-stone-200 transition cursor-pointer"
+              title="Kembalikan seluruh pengaturan tampilan (kecuali tema) ke nilai standar"
+            >
+              <RotateCcw size={12} />
+              <span>Reset Standar</span>
+            </button>
+          )}
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-          {THEMES.map((t) => {
-            const active = theme === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => onSelectTheme(t.id)}
-                className={`p-3 rounded-xl border text-left transition cursor-pointer flex items-center gap-2.5 ${
-                  active
-                    ? 'bg-amber-50 border-amber-500 ring-1 ring-amber-400'
-                    : 'bg-stone-50 hover:bg-stone-100 border-stone-200'
-                }`}
-              >
-                <span
-                  className="w-6 h-6 rounded-full border border-stone-300 shrink-0"
-                  style={{ background: t.grad }}
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-xs font-black text-stone-900 truncate">
-                      {t.label}
-                    </span>
-                    {active && <Check size={13} className="text-amber-700 shrink-0" />}
-                  </div>
-                  <div className="text-[10px] text-stone-500 truncate">{t.desc}</div>
+        <div className="bg-white rounded-2xl border border-stone-200 shadow-3xs overflow-hidden divide-y divide-stone-150">
+          {/* 1. Tema */}
+          <div>
+            <button
+              type="button"
+              onClick={() => toggleDisplayMenu('tema')}
+              className="w-full p-4 hover:bg-stone-50 text-left transition cursor-pointer flex items-center justify-between gap-3.5"
+            >
+              <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                <div className="p-2.5 rounded-xl bg-amber-100 text-amber-800 shrink-0">
+                  <Palette size={18} />
                 </div>
-              </button>
-            );
-          })}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h4 className="text-sm font-black text-stone-900">Tema</h4>
+                    <span className="inline-flex items-center gap-1.5 text-[10px] font-mono font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md">
+                      <span
+                        className="w-3 h-3 rounded-full border border-stone-300 shrink-0"
+                        style={{ background: activeThemeObj.grad }}
+                      />
+                      {activeThemeObj.label}
+                    </span>
+                  </div>
+                  <p className="text-xs text-stone-500 mt-0.5">
+                    Pilih palet warna tampilan aplikasi ({activeThemeObj.label} — {activeThemeObj.desc}).
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 text-xs font-bold text-stone-500 shrink-0">
+                <span className="hidden sm:inline text-[11px] font-mono">
+                  {openDisplayMenu === 'tema' ? 'Tutup' : 'Pilih Tema'}
+                </span>
+                {openDisplayMenu === 'tema' ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+              </div>
+            </button>
+
+            {openDisplayMenu === 'tema' && (
+              <div className="p-4 sm:p-5 border-t border-stone-150 bg-stone-50/40 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <p className="text-xs text-stone-500">
+                    Klik salah satu tema di bawah ini untuk langsung menerapkannya, atau buka Galeri Tema untuk detail lengkap.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={onOpenThemeGallery}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-xs font-bold transition cursor-pointer self-start sm:self-auto shrink-0"
+                  >
+                    <Sparkles size={14} className="text-amber-600" />
+                    <span>Buka Galeri &amp; Detail Tema</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  {THEMES.map((t) => {
+                    const active = theme === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => onSelectTheme(t.id)}
+                        className={`p-3 rounded-xl border text-left transition cursor-pointer flex items-center gap-2.5 ${
+                          active
+                            ? 'bg-amber-50 border-amber-500 ring-1 ring-amber-400'
+                            : 'bg-white hover:bg-stone-50 border-stone-200'
+                        }`}
+                      >
+                        <span
+                          className="w-6 h-6 rounded-full border border-stone-300 shrink-0"
+                          style={{ background: t.grad }}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-xs font-black text-stone-900 truncate">
+                              {t.label}
+                            </span>
+                            {active && <Check size={13} className="text-amber-700 shrink-0" />}
+                          </div>
+                          <div className="text-[10px] text-stone-500 truncate">{t.desc}</div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 2. Ukuran Huruf & Skala Tampilan */}
+          <div>
+            <button
+              type="button"
+              onClick={() => toggleDisplayMenu('scale')}
+              className="w-full p-4 hover:bg-stone-50 text-left transition cursor-pointer flex items-center justify-between gap-3.5"
+            >
+              <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                <div className="p-2.5 rounded-xl bg-sky-100 text-sky-800 shrink-0">
+                  <Type size={18} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h4 className="text-sm font-black text-stone-900">Ukuran Huruf &amp; Skala Tampilan</h4>
+                    <span className="text-[10px] font-mono font-bold text-stone-600">
+                      · {textScaleLabel}
+                    </span>
+                  </div>
+                  <p className="text-xs text-stone-500 mt-0.5">
+                    Sesuaikan besar kecil teks dan proporsi antarmuka di layar (tidak memengaruhi ukuran cetak PDF/A4).
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 text-xs font-bold text-stone-500 shrink-0">
+                <span className="hidden sm:inline text-[11px] font-mono">
+                  {openDisplayMenu === 'scale' ? 'Tutup' : 'Atur'}
+                </span>
+                {openDisplayMenu === 'scale' ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+              </div>
+            </button>
+
+            {openDisplayMenu === 'scale' && (
+              <div className="p-4 sm:p-5 border-t border-stone-150 bg-stone-50/40 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {(
+                    [
+                      { id: 'small', title: 'Kecil (90%)', desc: 'Muat lebih banyak kolom & data di layar laptop kecil.' },
+                      { id: 'normal', title: 'Normal (100%)', desc: 'Ukuran huruf standar bawaan aplikasi.' },
+                      { id: 'large', title: 'Besar (110%)', desc: 'Teks lebih besar & mudah dibaca di monitor lebar.' },
+                    ] as Array<{ id: DisplayTextScale; title: string; desc: string }>
+                  ).map((opt) => {
+                    const active = displaySettings.textScale === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onUpdateDisplaySettings({ textScale: opt.id })}
+                        className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                          active
+                            ? 'bg-amber-50 border-amber-500 ring-1 ring-amber-400'
+                            : 'bg-white hover:bg-stone-50 border-stone-200'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-black text-stone-900">{opt.title}</span>
+                          {active && <Check size={14} className="text-amber-700 shrink-0" />}
+                        </div>
+                        <p className="text-[11px] text-stone-500 mt-1">{opt.desc}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 3. Kepadatan Tampilan */}
+          <div>
+            <button
+              type="button"
+              onClick={() => toggleDisplayMenu('density')}
+              className="w-full p-4 hover:bg-stone-50 text-left transition cursor-pointer flex items-center justify-between gap-3.5"
+            >
+              <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                <div className="p-2.5 rounded-xl bg-emerald-100 text-emerald-800 shrink-0">
+                  <SlidersHorizontal size={18} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h4 className="text-sm font-black text-stone-900">Kepadatan Tampilan</h4>
+                    <span className="text-[10px] font-mono font-bold text-stone-600">
+                      · {densityLabel}
+                    </span>
+                  </div>
+                  <p className="text-xs text-stone-500 mt-0.5">
+                    Atur kerapatan jarak baris tabel Voucher, Buku Besar, dan rekap data agar lebih ringkas atau lebih lega.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 text-xs font-bold text-stone-500 shrink-0">
+                <span className="hidden sm:inline text-[11px] font-mono">
+                  {openDisplayMenu === 'density' ? 'Tutup' : 'Atur'}
+                </span>
+                {openDisplayMenu === 'density' ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+              </div>
+            </button>
+
+            {openDisplayMenu === 'density' && (
+              <div className="p-4 sm:p-5 border-t border-stone-150 bg-stone-50/40 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {(
+                    [
+                      { id: 'compact', title: 'Ringkas (Compact)', desc: 'Baris tabel lebih rapat agar lebih banyak transaksi tampil sekaligus.' },
+                      { id: 'normal', title: 'Standar', desc: 'Keseimbangan jarak baris dan kenyamanan baca bawaan.' },
+                      { id: 'comfortable', title: 'Lega (Nyaman)', desc: 'Ruang antar baris lebih luas untuk pembacaan santai.' },
+                    ] as Array<{ id: DisplayDensity; title: string; desc: string }>
+                  ).map((opt) => {
+                    const active = displaySettings.density === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onUpdateDisplaySettings({ density: opt.id })}
+                        className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                          active
+                            ? 'bg-amber-50 border-amber-500 ring-1 ring-amber-400'
+                            : 'bg-white hover:bg-stone-50 border-stone-200'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-black text-stone-900">{opt.title}</span>
+                          {active && <Check size={14} className="text-amber-700 shrink-0" />}
+                        </div>
+                        <p className="text-[11px] text-stone-500 mt-1">{opt.desc}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 4. Tata Letak Daftar Voucher */}
+          <div>
+            <button
+              type="button"
+              onClick={() => toggleDisplayMenu('layout')}
+              className="w-full p-4 hover:bg-stone-50 text-left transition cursor-pointer flex items-center justify-between gap-3.5"
+            >
+              <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                <div className="p-2.5 rounded-xl bg-indigo-100 text-indigo-800 shrink-0">
+                  <LayoutList size={18} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h4 className="text-sm font-black text-stone-900">Tata Letak Daftar Voucher</h4>
+                    <span className="text-[10px] font-mono font-bold text-stone-600 tabular-nums">
+                      · {voucherViewStyleLabel} · {pageSizeLabel}
+                    </span>
+                  </div>
+                  <p className="text-xs text-stone-500 mt-0.5">
+                    Pilih tampilan daftar Voucher HO (Tabel vs Kartu) serta batas jumlah baris per halaman.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 text-xs font-bold text-stone-500 shrink-0">
+                <span className="hidden sm:inline text-[11px] font-mono">
+                  {openDisplayMenu === 'layout' ? 'Tutup' : 'Atur'}
+                </span>
+                {openDisplayMenu === 'layout' ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+              </div>
+            </button>
+
+            {openDisplayMenu === 'layout' && (
+              <div className="p-4 sm:p-5 border-t border-stone-150 bg-stone-50/40 space-y-4">
+                <div className="space-y-2">
+                  <label className="text-[11px] font-mono font-bold text-stone-600 uppercase tracking-wider block">
+                    Mode Tampilan Daftar Voucher HO
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    {(
+                      [
+                        { id: 'auto', title: 'Otomatis (Responsif)', desc: 'Tabel di Komputer & Kartu di layar HP.' },
+                        { id: 'cards', title: 'Selalu Kartu', desc: 'Tampilan kartu ringkas di semua ukuran layar.' },
+                        { id: 'table', title: 'Selalu Tabel', desc: 'Tampilan tabel penuh termasuk di layar kecil.' },
+                      ] as Array<{ id: VoucherListViewStyle; title: string; desc: string }>
+                    ).map((opt) => {
+                      const active = displaySettings.voucherViewStyle === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => onUpdateDisplaySettings({ voucherViewStyle: opt.id })}
+                          className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                            active
+                              ? 'bg-amber-50 border-amber-500 ring-1 ring-amber-400'
+                              : 'bg-white hover:bg-stone-50 border-stone-200'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-black text-stone-900">{opt.title}</span>
+                            {active && <Check size={14} className="text-amber-700 shrink-0" />}
+                          </div>
+                          <p className="text-[11px] text-stone-500 mt-1">{opt.desc}</p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-2 pt-2 border-t border-stone-200/70">
+                  <label className="text-[11px] font-mono font-bold text-stone-600 uppercase tracking-wider block">
+                    Jumlah Baris per Halaman (Paginasi)
+                  </label>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    {(
+                      [
+                        { id: 0, label: 'Semua Data', desc: 'Tampilkan seluruh hasil filter' },
+                        { id: 20, label: '20 Baris', desc: 'Cepat & ringan' },
+                        { id: 50, label: '50 Baris', desc: 'Seimbang' },
+                        { id: 100, label: '100 Baris', desc: 'Daftar panjang' },
+                      ] as Array<{ id: VoucherPageSize; label: string; desc: string }>
+                    ).map((opt) => {
+                      const active = displaySettings.voucherPageSize === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => onUpdateDisplaySettings({ voucherPageSize: opt.id })}
+                          className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
+                            active
+                              ? 'bg-amber-50 border-amber-500 ring-1 ring-amber-400'
+                              : 'bg-white hover:bg-stone-50 border-stone-200'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-xs font-black text-stone-900 tabular-nums">{opt.label}</span>
+                            {active && <Check size={13} className="text-amber-700 shrink-0" />}
+                          </div>
+                          <p className="text-[10px] text-stone-500 mt-0.5">{opt.desc}</p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 5. Efek Animasi & Performa Ringan */}
+          <div>
+            <button
+              type="button"
+              onClick={() => toggleDisplayMenu('motion')}
+              className="w-full p-4 hover:bg-stone-50 text-left transition cursor-pointer flex items-center justify-between gap-3.5"
+            >
+              <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                <div className="p-2.5 rounded-xl bg-amber-100 text-amber-800 shrink-0">
+                  <Zap size={18} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h4 className="text-sm font-black text-stone-900">Efek Animasi &amp; Performa Ringan</h4>
+                    <span className="text-[10px] font-mono font-bold text-stone-600">
+                      · {displaySettings.reduceMotion ? 'Mode Hemat / Ringan' : 'Animasi Penuh'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-stone-500 mt-0.5">
+                    Kurangi efek animasi kilau, denyut, dan blur kaca agar lebih ringan dan hemat baterai.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 text-xs font-bold text-stone-500 shrink-0">
+                <span className="hidden sm:inline text-[11px] font-mono">
+                  {openDisplayMenu === 'motion' ? 'Tutup' : 'Atur'}
+                </span>
+                {openDisplayMenu === 'motion' ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+              </div>
+            </button>
+
+            {openDisplayMenu === 'motion' && (
+              <div className="p-4 sm:p-5 border-t border-stone-150 bg-stone-50/40">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => onUpdateDisplaySettings({ reduceMotion: false })}
+                    className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                      !displaySettings.reduceMotion
+                        ? 'bg-amber-50 border-amber-500 ring-1 ring-amber-400'
+                        : 'bg-white hover:bg-stone-50 border-stone-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-black text-stone-900">Standar (Animasi Penuh)</span>
+                      {!displaySettings.reduceMotion && <Check size={14} className="text-amber-700 shrink-0" />}
+                    </div>
+                    <p className="text-[11px] text-stone-500 mt-1">
+                      Menampilkan efek transisi halus, kilau tema, dan latar kaca secara penuh.
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onUpdateDisplaySettings({ reduceMotion: true })}
+                    className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                      displaySettings.reduceMotion
+                        ? 'bg-amber-50 border-amber-500 ring-1 ring-amber-400'
+                        : 'bg-white hover:bg-stone-50 border-stone-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-black text-stone-900">Mode Hemat / Ringan</span>
+                      {displaySettings.reduceMotion && <Check size={14} className="text-amber-700 shrink-0" />}
+                    </div>
+                    <p className="text-[11px] text-stone-500 mt-1">
+                      Menonaktifkan animasi dekoratif &amp; efek blur berat agar responsif di perangkat ringan.
+                    </p>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 6. Tampilan Header & Widget Beranda */}
+          <div>
+            <button
+              type="button"
+              onClick={() => toggleDisplayMenu('widgets')}
+              className="w-full p-4 hover:bg-stone-50 text-left transition cursor-pointer flex items-center justify-between gap-3.5"
+            >
+              <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                <div className="p-2.5 rounded-xl bg-rose-100 text-rose-800 shrink-0">
+                  <LayoutDashboard size={18} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h4 className="text-sm font-black text-stone-900">Tampilan Header &amp; Widget Beranda</h4>
+                    <span className="text-[10px] font-mono font-bold text-stone-600 tabular-nums">
+                      · {activeWidgetCount}/3 Widget Aktif
+                    </span>
+                  </div>
+                  <p className="text-xs text-stone-500 mt-0.5">
+                    Tampilkan atau sembunyikan jam realtime, banner pengingat bulanan, dan kartu ringkasan KPI beranda.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 text-xs font-bold text-stone-500 shrink-0">
+                <span className="hidden sm:inline text-[11px] font-mono">
+                  {openDisplayMenu === 'widgets' ? 'Tutup' : 'Atur'}
+                </span>
+                {openDisplayMenu === 'widgets' ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+              </div>
+            </button>
+
+            {openDisplayMenu === 'widgets' && (
+              <div className="p-4 sm:p-5 border-t border-stone-150 bg-stone-50/40 space-y-2.5">
+                {[
+                  {
+                    key: 'showHeaderClock' as const,
+                    title: 'Jam & Tanggal Realtime di Header',
+                    desc: 'Menampilkan penunjuk waktu WIB pada bilah navigasi atas (layar tablet & desktop).',
+                    enabled: displaySettings.showHeaderClock,
+                  },
+                  {
+                    key: 'showHomeBanners' as const,
+                    title: 'Banner Pengingat Bulanan & Agenda Kerja',
+                    desc: 'Menampilkan strip pengingat tagihan rutin, DJP < Tgl 5, dan agenda jatuh tempo di atas beranda.',
+                    enabled: displaySettings.showHomeBanners,
+                  },
+                  {
+                    key: 'showKpiSummary' as const,
+                    title: 'Kartu Statistik Ringkas (KPI) di Beranda',
+                    desc: 'Menampilkan 3 kartu ringkasan total pengajuan, kas keluar, dan status bayar di atas tabel voucher.',
+                    enabled: displaySettings.showKpiSummary,
+                  },
+                ].map((widget) => (
+                  <div
+                    key={widget.key}
+                    className="p-3 rounded-xl bg-white border border-stone-200 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-black text-stone-900">{widget.title}</div>
+                      <p className="text-[11px] text-stone-500 mt-0.5">{widget.desc}</p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={widget.enabled}
+                      onClick={() => onUpdateDisplaySettings({ [widget.key]: !widget.enabled })}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer shrink-0 border ${
+                        widget.enabled
+                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
+                          : 'bg-stone-100 hover:bg-stone-200 text-stone-700 border-stone-300'
+                      }`}
+                    >
+                      {widget.enabled ? 'Tampil' : 'Tersembunyi'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 7. Gaya Sudut & Bingkai Kartu */}
+          <div>
+            <button
+              type="button"
+              onClick={() => toggleDisplayMenu('corners')}
+              className="w-full p-4 hover:bg-stone-50 text-left transition cursor-pointer flex items-center justify-between gap-3.5"
+            >
+              <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                <div className="p-2.5 rounded-xl bg-stone-100 text-stone-800 shrink-0">
+                  <Square size={18} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h4 className="text-sm font-black text-stone-900">Gaya Sudut &amp; Bingkai Kartu</h4>
+                    <span className="text-[10px] font-mono font-bold text-stone-600">
+                      · {cornerStyleLabel}
+                    </span>
+                  </div>
+                  <p className="text-xs text-stone-500 mt-0.5">
+                    Ubah bentuk kelengkungan sudut kartu &amp; panel aplikasi antara bawaan tema, tegas, atau membulat halus.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 text-xs font-bold text-stone-500 shrink-0">
+                <span className="hidden sm:inline text-[11px] font-mono">
+                  {openDisplayMenu === 'corners' ? 'Tutup' : 'Atur'}
+                </span>
+                {openDisplayMenu === 'corners' ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+              </div>
+            </button>
+
+            {openDisplayMenu === 'corners' && (
+              <div className="p-4 sm:p-5 border-t border-stone-150 bg-stone-50/40">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {(
+                    [
+                      { id: 'theme', title: 'Ikuti Tema Aktif', desc: 'Mengikuti gaya sudut & garis bawaan tema yang dipilih.' },
+                      { id: 'sharp', title: 'Klasik Korporat (Tegas)', desc: 'Sudut lebih siku (8px) dengan garis bingkai tipis rapi.' },
+                      { id: 'rounded', title: 'Modern Halus (Membulat)', desc: 'Sudut kartu ekstra membulat (26px) terasa lembut.' },
+                    ] as Array<{ id: CornerBorderStyle; title: string; desc: string }>
+                  ).map((opt) => {
+                    const active = displaySettings.cornerStyle === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onUpdateDisplaySettings({ cornerStyle: opt.id })}
+                        className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                          active
+                            ? 'bg-amber-50 border-amber-500 ring-1 ring-amber-400'
+                            : 'bg-white hover:bg-stone-50 border-stone-200'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-black text-stone-900">{opt.title}</span>
+                          {active && <Check size={14} className="text-amber-700 shrink-0" />}
+                        </div>
+                        <p className="text-[11px] text-stone-500 mt-1">{opt.desc}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </section>
 
@@ -290,10 +892,10 @@ export const PengaturanView: React.FC<PengaturanViewProps> = ({
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-2">
                 <h4 className="text-sm font-black text-stone-900">Buka Penyimpanan Google Drive</h4>
-                <span className="text-[10px] font-mono text-emerald-700 font-bold">3 Folder</span>
+                <span className="text-[10px] font-mono text-emerald-700 font-bold">5 Folder Utama</span>
               </div>
               <p className="text-xs text-stone-500 mt-0.5">
-                Lihat folder Absen, Voucher &amp; Internal Memo dari akun Google Drive terdaftar.
+                Lihat folder Absen, Voucher, Internal Memo, Pinjaman &amp; PPh 23 dari akun Google Drive terdaftar.
               </p>
             </div>
           </button>

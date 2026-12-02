@@ -39,8 +39,8 @@ export const DriveOrphanCleanerModal: React.FC<DriveOrphanCleanerModalProps> = (
 }) => {
   const [activeTab, setActiveTab] = useState<'quick_search' | 'auto_scan'>('quick_search');
   
-  // Quick search state (default search for 1088 if user just asked about it)
-  const [searchKeyword, setSearchKeyword] = useState('1088');
+  // Quick search state
+  const [searchKeyword, setSearchKeyword] = useState('');
   const [isSearching, setIsSearching] = useState(false);
   const [searchResults, setSearchResults] = useState<DriveFolderInfo[]>([]);
   const [searchMessage, setSearchMessage] = useState<string | null>(null);
@@ -59,15 +59,12 @@ export const DriveOrphanCleanerModal: React.FC<DriveOrphanCleanerModalProps> = (
   const [isDeletingAll, setIsDeletingAll] = useState(false);
   const [notification, setNotification] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
 
-  // Reset or run quick search on open
+  // Reset UI states on open
   useEffect(() => {
     if (isOpen) {
       setNotification(null);
       setConfirmDeleteId(null);
       setConfirmDeleteAll(false);
-      if (searchKeyword && searchResults.length === 0) {
-        handleQuickSearch();
-      }
     }
   }, [isOpen]);
 
@@ -297,7 +294,7 @@ export const DriveOrphanCleanerModal: React.FC<DriveOrphanCleanerModalProps> = (
                 Pembersih Folder Google Drive Transaksi Terhapus
               </h3>
               <p className="text-[11px] text-stone-500">
-                Hapus folder di Google Drive yang transaksinya sudah dihapus dari aplikasi (contoh: No. 1088)
+                Hapus folder di Google Drive yang transaksinya sudah dihapus dari aplikasi
               </p>
             </div>
           </div>

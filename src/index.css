@@ -635,6 +635,11 @@ html, body {
 
   /* 2. THEME COLOR OVERRIDE IN PRINT (Ensures dark/custom themes never bleed inverted or pale colors into print) */
   :root,
+  html {
+    font-size: 16px !important;
+  }
+
+  :root,
   html,
   body,
   .theme-classic,
@@ -1094,3 +1099,87 @@ tr.dropdown-active-row {
   position: relative !important;
   z-index: 70 !important;
 }
+
+/* ═══════════════════════════════════════════════════════════════════
+   APP DISPLAY PREFERENCES (Density, Reduce Motion, Corner Style)
+   Scoped strictly to @media screen & non-printable workspace UI
+   ═══════════════════════════════════════════════════════════════════ */
+@media screen {
+  /* 1. Density: Compact */
+  #app-root.density-compact main {
+    padding-top: 0.9rem;
+    padding-bottom: 1.5rem;
+  }
+  #app-root.density-compact main table:not(.voucher-table):not(.signature-sub-table):not([data-preserve-width]) th,
+  #app-root.density-compact main table:not(.voucher-table):not(.signature-sub-table):not([data-preserve-width]) td {
+    padding-top: 0.45rem;
+    padding-bottom: 0.45rem;
+    padding-left: 0.75rem;
+    padding-right: 0.75rem;
+  }
+  #app-root.density-compact .density-adaptive-card {
+    padding: 0.85rem 1rem !important;
+  }
+  #app-root.density-compact .density-adaptive-stack {
+    row-gap: 0.75rem;
+  }
+
+  /* 2. Density: Comfortable */
+  #app-root.density-comfortable main table:not(.voucher-table):not(.signature-sub-table):not([data-preserve-width]) th,
+  #app-root.density-comfortable main table:not(.voucher-table):not(.signature-sub-table):not([data-preserve-width]) td {
+    padding-top: 1.35rem;
+    padding-bottom: 1.35rem;
+    padding-left: 1.5rem;
+    padding-right: 1.5rem;
+  }
+  #app-root.density-comfortable .density-adaptive-card {
+    padding: 1.75rem !important;
+  }
+
+  /* 3. Reduce Motion & Lightweight Performance Mode */
+  #app-root.reduce-motion,
+  #app-root.reduce-motion * {
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  #app-root.reduce-motion .border-header-gradient,
+  #app-root.reduce-motion .animate-fade-in,
+  #app-root.reduce-motion .animate-float-gentle,
+  #app-root.reduce-motion .animate-orb-pulse,
+  #app-root.reduce-motion .animate-pulse,
+  #app-root.reduce-motion .animate-bounce,
+  #app-root.reduce-motion .animate-spin-slow,
+  #app-root.reduce-motion .animate-scale-up {
+    animation: none !important;
+  }
+  #app-root.reduce-motion [class*="backdrop-blur"] {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+
+  /* 4. Corner & Border Style: Sharp (Corporate Crisp) */
+  #app-root.corner-sharp .app-card-theme,
+  #app-root.corner-sharp main .bg-white.rounded-2xl:not(.app-header-dropdown):not(.action-menu-dropdown-popover):not(.internal-memo-page),
+  #app-root.corner-sharp main .rounded-2xl:not(.rounded-full):not(.app-header-dropdown):not(.action-menu-dropdown-popover):not(.internal-memo-page) {
+    border-radius: 0.5rem !important;
+  }
+  #app-root.corner-sharp .app-card-theme,
+  #app-root.corner-sharp main .bg-white.rounded-2xl:not(.app-header-dropdown):not(.action-menu-dropdown-popover):not(.internal-memo-page) {
+    border-width: 1px !important;
+    outline: none !important;
+  }
+  #app-root.corner-sharp main .rounded-xl:not(.rounded-full) {
+    border-radius: 0.375rem;
+  }
+
+  /* 5. Corner & Border Style: Rounded (Modern Soft) */
+  #app-root.corner-rounded .app-card-theme,
+  #app-root.corner-rounded main .bg-white.rounded-2xl:not(.app-header-dropdown):not(.action-menu-dropdown-popover):not(.internal-memo-page),
+  #app-root.corner-rounded main .rounded-2xl:not(.rounded-full):not(.app-header-dropdown):not(.action-menu-dropdown-popover):not(.internal-memo-page) {
+    border-radius: 1.65rem !important;
+  }
+  #app-root.corner-rounded main .rounded-xl:not(.rounded-full) {
+    border-radius: 1rem;
+  }
+}
+

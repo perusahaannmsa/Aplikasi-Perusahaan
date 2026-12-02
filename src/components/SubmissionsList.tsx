@@ -18,6 +18,7 @@ import {
   buildDefaultListSignersForCompany,
   COMPANY_SIGNERS_UPDATED_EVENT,
 } from '../utils/companySigners';
+import type { VoucherListViewStyle, VoucherPageSize } from '../utils/displaySettings';
 
 interface SubmissionsListProps {
   submissions: Submission[];
@@ -47,6 +48,10 @@ interface SubmissionsListProps {
   ) => Promise<void> | void;
   layoutMode?: 'standard' | 'spreadsheet' | 'audit_logs' | 'invoice_recap' | 'unpaid_outstanding' | 'petty_cash_recap';
   onLayoutModeChange?: (mode: 'standard' | 'spreadsheet' | 'audit_logs' | 'invoice_recap' | 'unpaid_outstanding' | 'petty_cash_recap') => void;
+  voucherViewStyle?: VoucherListViewStyle;
+  voucherPageSize?: VoucherPageSize;
+  showKpiSummary?: boolean;
+  onUpdateVoucherPageSize?: (size: VoucherPageSize) => void;
   pettyCashHolders?: string[];
   onOpenConsolidateModal?: () => void;
   onOpenPph23View?: () => void;
@@ -87,6 +92,10 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
   onToggleSpecialAgenda,
   layoutMode: propLayoutMode,
   onLayoutModeChange,
+  voucherViewStyle = 'auto',
+  voucherPageSize = 0,
+  showKpiSummary = true,
+  onUpdateVoucherPageSize,
   pettyCashHolders = [],
   onOpenConsolidateModal,
   onOpenPph23View,
@@ -1347,6 +1356,38 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
     });
   }, [submissions, searchTerm, searchCategory, methodFilter, statusFilter, yearFilter, monthFilter, dateFilter, duplicateFilterMode, duplicateInspection, showOnlyUnsynced, firestoreFilter, diffDateFilter, diffDateDetection, checkedDiffDateSet, unsyncedSubmissionIds, hasCloudInventory, cloudSyncedIds, priorityFilter, pinPriorityTop, isSubPriorityPayNext]);
 
+  // Pagination state synced with DisplaySettings.voucherPageSize
+  const [currentPage, setCurrentPage] = useState(1);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [
+    searchTerm,
+    searchCategory,
+    methodFilter,
+    statusFilter,
+    yearFilter,
+    monthFilter,
+    dateFilter,
+    duplicateFilterMode,
+    diffDateFilter,
+    priorityFilter,
+    firestoreFilter,
+    showOnlyUnsynced,
+    voucherPageSize,
+    submissions.length,
+  ]);
+
+  const totalFilteredCount = filteredSubmissions.length;
+  const totalPages = voucherPageSize > 0 ? Math.max(1, Math.ceil(totalFilteredCount / voucherPageSize)) : 1;
+  const effectivePage = voucherPageSize > 0 ? Math.min(Math.max(1, currentPage), totalPages) : 1;
+
+  const paginatedSubmissions = useMemo(() => {
+    if (voucherPageSize <= 0) return filteredSubmissions;
+    const startIdx = (effectivePage - 1) * voucherPageSize;
+    return filteredSubmissions.slice(startIdx, startIdx + voucherPageSize);
+  }, [filteredSubmissions, voucherPageSize, effectivePage]);
+
   // Ringkasan transaksi yang disorot untuk dibayar selanjutnya (Prioritas Pembayaran)
   const priorityPaySummary = useMemo(() => {
     const list = (submissions || []).filter((s) => isSubPriorityPayNext(s));
@@ -2308,7 +2349,7 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
       })()}
 
       {/* KPI Cards */}
-      {layoutMode === 'standard' && (
+      {layoutMode === 'standard' && showKpiSummary && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6 print:hidden">
           {/* Card 1 - Midnight Gold Accent */}
           <div className="relative overflow-hidden bg-stone-900 text-white p-6 rounded-2xl shadow-xs border border-stone-850 flex items-center justify-between group">
@@ -3209,17 +3250,17 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
 
       {/* Main Content Layout Block: Standard List vs Google Sheets Simulator */}
       {layoutMode === 'standard' ? (
-        /* Standard Table & Mobile Card View */
+        /* Standard Table & Card View (Respects voucherViewStyle & voucherPageSize) */
         <div className="bg-white rounded-2xl border border-stone-200 shadow-xs print:hidden overflow-hidden">
-          {/* Mobile Select-All + Pilihan Menu Check Bar (Muncul otomatis saat ada transaksi dipilih) */}
-          {showCheckColumn && filteredSubmissions.length > 0 && (
-            <div className="flex md:hidden items-center justify-between px-3.5 py-2.5 bg-stone-50 border-b border-stone-200 text-xs gap-2">
+          {/* Card View Select-All + Pilihan Menu Check Bar */}
+          {showCheckColumn && paginatedSubmissions.length > 0 && voucherViewStyle !== 'table' && (
+            <div className={`${voucherViewStyle === 'cards' ? 'flex' : 'flex md:hidden'} items-center justify-between px-3.5 py-2.5 bg-stone-50 border-b border-stone-200 text-xs gap-2`}>
               <div className="flex items-center gap-1.5 check-menu-dropdown-root">
                 <input
                   type="checkbox"
-                  checked={filteredSubmissions.length > 0 && filteredSubmissions.every((s) => selectedCheckedSet.has(s.id))}
+                  checked={paginatedSubmissions.length > 0 && paginatedSubmissions.every((s) => selectedCheckedSet.has(s.id))}
                   onChange={() => {
-                    const visibleIds = filteredSubmissions.map((s) => s.id);
+                    const visibleIds = paginatedSubmissions.map((s) => s.id);
                     const allSelected = visibleIds.every((id) => selectedCheckedSet.has(id));
                     if (allSelected) {
                       const visibleSet = new Set(visibleIds);
@@ -3247,10 +3288,20 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
             </div>
           )}
 
-          {/* Mobile Screen Card View (Layar HP) - Responsif, Bebas Terpotong & Melebihi Layar */}
-          <div className="block md:hidden divide-y divide-stone-150">
-            {filteredSubmissions.length > 0 ? (
-              filteredSubmissions.map((sub) => {
+          {/* Card View (Layar HP / Mode Selalu Kartu) */}
+          <div
+            className={
+              voucherViewStyle === 'table'
+                ? 'hidden'
+                : voucherViewStyle === 'cards'
+                ? paginatedSubmissions.length > 0
+                  ? 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5 p-3.5 sm:p-4 bg-stone-50/40'
+                  : 'block'
+                : 'block md:hidden divide-y divide-stone-150'
+            }
+          >
+            {paginatedSubmissions.length > 0 ? (
+              paginatedSubmissions.map((sub) => {
                 const subTotal = sub.items.reduce((sum, i) => sum + i.total, 0);
                 const isDuplicateActive = activeDuplicateSubmissionIds.has(sub.id);
                 const isRowChecked = selectedCheckedSet.has(sub.id);
@@ -3260,6 +3311,10 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
                   <div
                     key={`mob-${sub.id}`}
                     className={`p-3.5 sm:p-4 transition space-y-2.5 ${
+                      voucherViewStyle === 'cards'
+                        ? 'rounded-2xl border border-stone-200 shadow-3xs'
+                        : ''
+                    } ${
                       isRowChecked
                         ? 'bg-sky-50/75 ring-1 ring-inset ring-sky-300/70'
                         : isPriorityPay
@@ -3618,8 +3673,16 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
             )}
           </div>
 
-          {/* Desktop Table View (Layar Komputer) */}
-          <div className="hidden md:block overflow-x-auto min-h-[220px]">
+          {/* Desktop Table View (Layar Komputer / Mode Selalu Tabel) */}
+          <div
+            className={`${
+              voucherViewStyle === 'cards'
+                ? 'hidden'
+                : voucherViewStyle === 'table'
+                ? 'block'
+                : 'hidden md:block'
+            } overflow-x-auto min-h-[220px]`}
+          >
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-stone-50 border-b border-stone-200 text-stone-500 font-display text-[10px] uppercase tracking-widest font-extrabold">
@@ -3628,9 +3691,9 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
                       <div className="inline-flex items-center justify-center gap-1">
                         <input
                           type="checkbox"
-                          checked={filteredSubmissions.length > 0 && filteredSubmissions.every((s) => selectedCheckedSet.has(s.id))}
+                          checked={paginatedSubmissions.length > 0 && paginatedSubmissions.every((s) => selectedCheckedSet.has(s.id))}
                           onChange={() => {
-                            const visibleIds = filteredSubmissions.map((s) => s.id);
+                            const visibleIds = paginatedSubmissions.map((s) => s.id);
                             const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedCheckedSet.has(id));
                             if (allSelected) {
                               const visibleSet = new Set(visibleIds);
@@ -3672,8 +3735,8 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-stone-100 text-stone-800 text-sm">
-                {filteredSubmissions.length > 0 ? (
-                  filteredSubmissions.map((sub) => {
+                {paginatedSubmissions.length > 0 ? (
+                  paginatedSubmissions.map((sub) => {
                     const subTotal = sub.items.reduce((sum, i) => sum + i.total, 0);
                     const isChecked = selectedCheckedSet.has(sub.id);
                     const isVerifiedLegit = isSubVerifiedLegit(sub);
@@ -4018,6 +4081,56 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
               </tbody>
             </table>
           </div>
+
+          {/* Pagination Footer Bar (when page size limit is active) */}
+          {voucherPageSize > 0 && totalFilteredCount > 0 && (
+            <div className="px-4 py-3 bg-stone-50 border-t border-stone-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+              <div className="flex items-center gap-3 flex-wrap text-stone-600 font-mono">
+                <span className="tabular-nums">
+                  Menampilkan{' '}
+                  <strong className="text-stone-900">
+                    {(effectivePage - 1) * voucherPageSize + 1}–{Math.min(effectivePage * voucherPageSize, totalFilteredCount)}
+                  </strong>{' '}
+                  dari <strong className="text-stone-900">{totalFilteredCount}</strong> transaksi
+                </span>
+                {onUpdateVoucherPageSize && (
+                  <select
+                    value={voucherPageSize}
+                    onChange={(e) => onUpdateVoucherPageSize(Number(e.target.value) as VoucherPageSize)}
+                    className="px-2 py-1 rounded-lg bg-white border border-stone-250 text-[11px] font-bold text-stone-800 cursor-pointer"
+                    aria-label="Jumlah baris per halaman"
+                  >
+                    <option value={20}>20 / hal</option>
+                    <option value={50}>50 / hal</option>
+                    <option value={100}>100 / hal</option>
+                    <option value={0}>Semua Data</option>
+                  </select>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 self-end sm:self-auto">
+                <button
+                  type="button"
+                  disabled={effectivePage <= 1}
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  className="px-3 py-1.5 rounded-lg bg-white hover:bg-stone-100 disabled:opacity-45 disabled:cursor-not-allowed border border-stone-250 text-stone-800 font-bold text-xs transition cursor-pointer"
+                >
+                  Sebelumnya
+                </button>
+                <span className="px-2.5 py-1 font-mono font-bold text-stone-700 tabular-nums">
+                  Hal {effectivePage} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={effectivePage >= totalPages}
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  className="px-3 py-1.5 rounded-lg bg-white hover:bg-stone-100 disabled:opacity-45 disabled:cursor-not-allowed border border-stone-250 text-stone-800 font-bold text-xs transition cursor-pointer"
+                >
+                  Berikutnya
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       ) : layoutMode === 'spreadsheet' ? (
         /* Google Sheets Table Simulator View with tabs & sum status */

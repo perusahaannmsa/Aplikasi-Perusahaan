@@ -33,6 +33,9 @@ import {
   GoogleAuthProvider,
   signInWithPopup,
   sendPasswordResetEmail,
+  EmailAuthProvider,
+  reauthenticateWithCredential,
+  updatePassword,
   setPersistence,
   browserLocalPersistence,
   inMemoryPersistence
@@ -1499,6 +1502,13 @@ export const loginWithGoogle = async (): Promise<User> => {
   throw new Error('Login Akun Google dinonaktifkan. Aplikasi berstatus tertutup khusus akun terdaftar di Firebase Console.');
 };
 
+export const isNonDeliverableAuthEmail = (email: string): boolean => {
+  const lower = (email || '').trim().toLowerCase();
+  if (!lower.includes('@')) return false;
+  const domain = lower.split('@')[1] || '';
+  return domain === 'nmsa.com' || domain === 'example.com' || domain === 'test.com' || domain === 'localhost';
+};
+
 export const resetPasswordViaEmail = async (email: string): Promise<void> => {
   if (!firebaseAuth) {
     throw new Error('Firebase Auth belum dikonfigurasi.');
@@ -1507,7 +1517,34 @@ export const resetPasswordViaEmail = async (email: string): Promise<void> => {
   if (!cleanEmail) {
     throw new Error('Silakan masukkan alamat e-mail terlebih dahulu.');
   }
+  if (isNonDeliverableAuthEmail(cleanEmail)) {
+    throw new Error(
+      `Alamat "${cleanEmail}" adalah email internal tanpa kotak masuk (inbox), sehingga email reset tidak dapat terkirim. Gunakan alamat Gmail aktif yang terdaftar atau reset langsung melalui Firebase Auth Console.`
+    );
+  }
   await sendPasswordResetEmail(firebaseAuth, cleanEmail);
+};
+
+export const changeCurrentUserPassword = async (
+  currentPassword: string,
+  newPassword: string
+): Promise<void> => {
+  if (!firebaseAuth || !firebaseAuth.currentUser) {
+    throw new Error('Tidak ada sesi akun yang sedang aktif. Silakan login ulang terlebih dahulu.');
+  }
+  const user = firebaseAuth.currentUser;
+  if (!user.email) {
+    throw new Error('Akun saat ini tidak memiliki alamat email login.');
+  }
+  if (!currentPassword.trim()) {
+    throw new Error('Kata sandi saat ini wajib diisi.');
+  }
+  if (!newPassword || newPassword.length < 6) {
+    throw new Error('Kata sandi baru minimal 6 karakter.');
+  }
+  const credential = EmailAuthProvider.credential(user.email, currentPassword);
+  await reauthenticateWithCredential(user, credential);
+  await updatePassword(user, newPassword);
 };
 
 export const ensureUserProfile = async (
