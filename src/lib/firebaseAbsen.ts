@@ -27,6 +27,8 @@ import {
   mergeWorkerListsSafely,
   getDeletedWorkerIds,
   saveDeletedWorkerIds,
+  addDeletedWorkerId,
+  removeDeletedWorkerId,
   recordFirestoreWrites,
   recordFirestoreReads,
   getSharedFirestoreDb,
@@ -55,7 +57,9 @@ export {
   subscribeToWorkersMasterFromFirestore,
   mergeWorkerListsSafely,
   getDeletedWorkerIds,
-  saveDeletedWorkerIds
+  saveDeletedWorkerIds,
+  addDeletedWorkerId,
+  removeDeletedWorkerId
 };
 export type { WorkerFirestoreWriteResult };
 
@@ -401,19 +405,22 @@ export const loadAttendanceFromFirestore = async (): Promise<{
       }
     }
 
-    const hasReusedW07 = workersMasterList.some(
-      (w: any) => w?.id === 'W07' && !String(w?.name || '').toLowerCase().includes('faranabila')
+    const isLegacyFaranabila = (w: any) =>
+      String(w?.id || '').trim().toUpperCase() === 'W07' &&
+      String(w?.name || '').toLowerCase().includes('faranabila');
+    const cleanMasterWorkers = workersMasterList.filter((w: any) => !isLegacyFaranabila(w));
+    const activeMasterIds = new Set(cleanMasterWorkers.map((w: any) => String(w?.id || '').trim()).filter(Boolean));
+    deletedIds = saveDeletedWorkerIds(
+      deletedIds.filter((id) => id !== 'W07' && !activeMasterIds.has(String(id).trim()))
     );
-    if (hasReusedW07 && deletedIds.includes('W07')) {
-      deletedIds = saveDeletedWorkerIds(deletedIds.filter((id) => id !== 'W07'));
-    }
 
     // 1. Load from master document if present
     if (masterDoc.exists()) {
       const data = masterDoc.data();
-      wrks = mergeWorkerListsSafely(workersMasterList, data.workers || [], deletedIds);
-    } else if (workersMasterList.length > 0) {
-      wrks = mergeWorkerListsSafely(workersMasterList, [], deletedIds);
+      const cleanCurrentWorkers = (data.workers || []).filter((w: any) => !isLegacyFaranabila(w));
+      wrks = mergeWorkerListsSafely(cleanMasterWorkers, cleanCurrentWorkers, deletedIds);
+    } else if (cleanMasterWorkers.length > 0) {
+      wrks = mergeWorkerListsSafely(cleanMasterWorkers, [], deletedIds);
     }
 
     if (masterDoc.exists()) {

@@ -1826,10 +1826,25 @@ function readState() {
         parsed.workers = defaultWorkers;
         stateChanged = true;
       } else if (!parsed.migratedRemoveW07V1) {
-        parsed.workers = parsed.workers.filter((w: any) => w?.id !== "W07" && !String(w?.name || "").toLowerCase().includes("faranabila"));
-        parsed.deletedWorkerIds = Array.from(new Set([...(Array.isArray(parsed.deletedWorkerIds) ? parsed.deletedWorkerIds : []), "W07"]));
+        parsed.workers = parsed.workers.filter((w: any) => {
+          const isLegacyFaranabila = String(w?.name || "").toLowerCase().includes("faranabila") && String(w?.id || "").trim() === "W07";
+          return !isLegacyFaranabila;
+        });
         parsed.migratedRemoveW07V1 = true;
         stateChanged = true;
+      }
+      if (!parsed.migratedUnblockW07ReuseV1) {
+        const hasLegacyFaranabila = Array.isArray(parsed.workers) && parsed.workers.some(
+          (w: any) => String(w?.id || "").trim() === "W07" && String(w?.name || "").toLowerCase().includes("faranabila")
+        );
+        if (!hasLegacyFaranabila && Array.isArray(parsed.deletedWorkerIds) && parsed.deletedWorkerIds.includes("W07")) {
+          parsed.deletedWorkerIds = parsed.deletedWorkerIds.filter((id: any) => String(id) !== "W07");
+        }
+        parsed.migratedUnblockW07ReuseV1 = true;
+        stateChanged = true;
+      }
+      if (!parsed.deletedWorkerTimestamps || typeof parsed.deletedWorkerTimestamps !== "object") {
+        parsed.deletedWorkerTimestamps = {};
       }
       if (!parsed.attendanceRecords) {
         parsed.attendanceRecords = [];
@@ -1996,6 +2011,8 @@ function readState() {
     accurateMappedReports: [],
     auditLogs: [],
     companySettings: {},
+    deletedWorkerIds: [],
+    deletedWorkerTimestamps: {},
     projects: defaultProjects,
     projectRab: defaultProjectRab,
     projectExpenses: defaultProjectExpenses,
@@ -2119,6 +2136,7 @@ app.get("/api/shared-state", (req, res) => {
       return res.json({
         workers: state.workers || [],
         deletedWorkerIds: state.deletedWorkerIds || [],
+        deletedWorkerTimestamps: state.deletedWorkerTimestamps || {},
         attendanceRecords: state.attendanceRecords || [],
         weeklyReports: state.weeklyReports || [],
         pettyCashReports: state.pettyCashReports || [],
@@ -2219,29 +2237,58 @@ app.post("/api/shared-state", (req, res) => {
     const currentState = readState();
 
     // Merge workers list safely: preserve existing server workers not explicitly deleted,
-    // while keeping newer updatedAt changes from either side.
+    // while keeping newer updatedAt changes and allowing intentional reuse of old IDs (e.g., W07).
     const incomingDeletedIds: string[] = Array.isArray(req.body.deletedWorkerIds)
-      ? req.body.deletedWorkerIds.map(String)
+      ? req.body.deletedWorkerIds.map(String).filter(Boolean)
       : [];
-    const mergedDeletedWorkerIds = Array.from(
-      new Set([...(currentState.deletedWorkerIds || []).map(String), ...incomingDeletedIds])
-    );
+    const incomingUnblockIds: string[] = Array.isArray(req.body.unblockWorkerIds)
+      ? req.body.unblockWorkerIds.map(String).filter(Boolean)
+      : [];
+    const prevDeletedSet = new Set((currentState.deletedWorkerIds || []).map(String).filter(Boolean));
+    const mergedDeletedSet = new Set([...prevDeletedSet, ...incomingDeletedIds]);
+    const deletedTs: Record<string, number> = { ...(currentState.deletedWorkerTimestamps || {}) };
+    const nowTs = Date.now();
+    incomingDeletedIds.forEach((dId) => {
+      if (!prevDeletedSet.has(dId)) {
+        deletedTs[dId] = nowTs;
+      }
+    });
+    incomingUnblockIds.forEach((uId) => {
+      mergedDeletedSet.delete(uId);
+      delete deletedTs[uId];
+    });
 
     let mergedWorkers = currentState.workers || [];
     if (workers !== undefined && Array.isArray(workers)) {
       const workerMap = new Map<string, any>();
-      // First put current server workers (except explicitly deleted IDs)
+      // Collect incoming workers first to detect intentional un-deletion/reuse by timestamp
+      for (const incomingWorker of workers) {
+        if (!incomingWorker || !incomingWorker.id) continue;
+        const wId = String(incomingWorker.id).trim();
+        const isLegacyFaranabilaW07 =
+          wId === "W07" && String(incomingWorker.name || "").toLowerCase().includes("faranabila");
+        if (isLegacyFaranabilaW07) continue;
+        if (mergedDeletedSet.has(wId) && !incomingDeletedIds.includes(wId)) {
+          const incomingTime = Number(incomingWorker.updatedAt || 0);
+          const delTime = Number(deletedTs[wId] || 0);
+          if ((wId === "W07" && !isLegacyFaranabilaW07) || incomingTime > delTime) {
+            mergedDeletedSet.delete(wId);
+            delete deletedTs[wId];
+          }
+        }
+      }
+
+      // Put current server workers (except deleted IDs)
       for (const sw of mergedWorkers) {
-        if (sw && sw.id && !mergedDeletedWorkerIds.includes(String(sw.id))) {
+        if (sw && sw.id && !mergedDeletedSet.has(String(sw.id))) {
           workerMap.set(String(sw.id), sw);
         }
       }
       // Merge incoming workers by updatedAt timestamp
       for (const incomingWorker of workers) {
         if (!incomingWorker || !incomingWorker.id) continue;
-        const wId = String(incomingWorker.id);
-        // If worker is explicitly re-added with newer timestamp, allow un-deleting
-        if (mergedDeletedWorkerIds.includes(wId) && !incomingDeletedIds.includes(wId)) {
+        const wId = String(incomingWorker.id).trim();
+        if (mergedDeletedSet.has(wId)) {
           continue;
         }
         const serverWorker = workerMap.get(wId);
@@ -2259,6 +2306,7 @@ app.post("/api/shared-state", (req, res) => {
         String(a.id || "").localeCompare(String(b.id || ""), undefined, { numeric: true })
       );
     }
+    const mergedDeletedWorkerIds = Array.from(mergedDeletedSet);
 
     // Merge attendance records worker-by-worker authoritatively (honoring deletions/unchecks via dateUpdatedAt & authoritativeDates)
     let mergedAttendance = currentState.attendanceRecords || [];
@@ -2407,6 +2455,7 @@ app.post("/api/shared-state", (req, res) => {
     const updatedState = {
       workers: mergedWorkers,
       deletedWorkerIds: mergedDeletedWorkerIds,
+      deletedWorkerTimestamps: deletedTs,
       attendanceRecords: mergedAttendance,
       weeklyReports: mergedWeeklyReports,
       pettyCashReports: pettyCashReports !== undefined ? pettyCashReports : currentState.pettyCashReports,
@@ -2651,18 +2700,46 @@ app.post("/api/unified-storage", (req, res) => {
     if (incoming.submissions !== undefined) state.submissions = (incoming.submissions || []).map(enforceSubmissionIdFormat);
     if (incoming.pettyCashReports !== undefined) state.pettyCashReports = incoming.pettyCashReports;
     if (incoming.pettyCashHolders !== undefined) state.pettyCashHolders = incoming.pettyCashHolders;
-    if (incoming.deletedWorkerIds !== undefined && Array.isArray(incoming.deletedWorkerIds)) {
-      state.deletedWorkerIds = Array.from(new Set([...(state.deletedWorkerIds || []), ...incoming.deletedWorkerIds.map(String)]));
-    }
+    const incomingDeletedList: string[] = Array.isArray(incoming.deletedWorkerIds)
+      ? incoming.deletedWorkerIds.map(String).filter(Boolean)
+      : [];
+    const incomingUnblockList: string[] = Array.isArray(incoming.unblockWorkerIds)
+      ? incoming.unblockWorkerIds.map(String).filter(Boolean)
+      : [];
+    const prevDelSet = new Set((state.deletedWorkerIds || []).map(String).filter(Boolean));
+    const delSet = new Set([...prevDelSet, ...incomingDeletedList]);
+    const deletedTs: Record<string, number> = { ...(state.deletedWorkerTimestamps || {}) };
+    const nowTs = Date.now();
+    incomingDeletedList.forEach((dId) => {
+      if (!prevDelSet.has(dId)) deletedTs[dId] = nowTs;
+    });
+    incomingUnblockList.forEach((uId) => {
+      delSet.delete(uId);
+      delete deletedTs[uId];
+    });
     if (incoming.workers !== undefined && Array.isArray(incoming.workers)) {
-      const delSet = new Set((state.deletedWorkerIds || []).map(String));
+      incoming.workers.forEach((iw: any) => {
+        if (!iw || !iw.id) return;
+        const id = String(iw.id).trim();
+        const isLegacyFaranabilaW07 =
+          id === "W07" && String(iw.name || "").toLowerCase().includes("faranabila");
+        if (isLegacyFaranabilaW07) return;
+        if (delSet.has(id) && !incomingDeletedList.includes(id)) {
+          const incomingTime = Number(iw.updatedAt || 0);
+          const delTime = Number(deletedTs[id] || 0);
+          if ((id === "W07" && !isLegacyFaranabilaW07) || incomingTime > delTime) {
+            delSet.delete(id);
+            delete deletedTs[id];
+          }
+        }
+      });
       const wMap = new Map<string, any>();
       (state.workers || []).forEach((sw: any) => {
         if (sw && sw.id && !delSet.has(String(sw.id))) wMap.set(String(sw.id), sw);
       });
       incoming.workers.forEach((iw: any) => {
         if (!iw || !iw.id) return;
-        const id = String(iw.id);
+        const id = String(iw.id).trim();
         if (delSet.has(id)) return;
         const prev = wMap.get(id);
         if (!prev || Number(iw.updatedAt || 0) >= Number(prev.updatedAt || 0)) {
@@ -2673,6 +2750,8 @@ app.post("/api/unified-storage", (req, res) => {
         String(a.id || "").localeCompare(String(b.id || ""), undefined, { numeric: true })
       );
     }
+    state.deletedWorkerIds = Array.from(delSet);
+    state.deletedWorkerTimestamps = deletedTs;
     if (incoming.attendanceRecords !== undefined) state.attendanceRecords = incoming.attendanceRecords;
     if (incoming.attendanceLogs !== undefined) state.attendanceLogs = incoming.attendanceLogs;
     if (incoming.attendancePin !== undefined) state.attendancePin = incoming.attendancePin;

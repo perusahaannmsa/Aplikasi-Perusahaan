@@ -5430,41 +5430,41 @@ export const deleteNpwpRecordFromFirestore = async (
 
 const DELETED_WORKERS_KEY = 'nmsa_deleted_worker_ids';
 const RESIGNED_W07_MIGRATION_KEY = 'nmsa_migrated_remove_w07_v1';
+const UNBLOCK_W07_REUSE_KEY = 'nmsa_unblock_w07_v2';
+
+const isLegacyFaranabilaW07 = (w: any): boolean =>
+  String(w?.id || '').trim().toUpperCase() === 'W07' &&
+  String(w?.name || '').toLowerCase().includes('faranabila');
 
 export const ensureResignedW07RemovedMigration = (): void => {
   try {
-    if (localStorage.getItem(RESIGNED_W07_MIGRATION_KEY) === '1') return;
-
-    const rawDeleted = localStorage.getItem(DELETED_WORKERS_KEY);
-    const deletedList: string[] = rawDeleted ? JSON.parse(rawDeleted) : [];
-    const nextDeleted = Array.from(new Set([...(Array.isArray(deletedList) ? deletedList.map(String) : []), 'W07']));
-    localStorage.setItem(DELETED_WORKERS_KEY, JSON.stringify(nextDeleted));
-
-    ['karyawan_uang_makan', 'workers_v1'].forEach((k) => {
-      const raw = localStorage.getItem(k);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          const filtered = parsed.filter(
-            (w: any) => w?.id !== 'W07' && !String(w?.name || '').toLowerCase().includes('faranabila')
-          );
-          localStorage.setItem(k, JSON.stringify(filtered));
+    if (localStorage.getItem(RESIGNED_W07_MIGRATION_KEY) !== '1') {
+      ['karyawan_uang_makan', 'workers_v1'].forEach((k) => {
+        const raw = localStorage.getItem(k);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            const filtered = parsed.filter((w: any) => !isLegacyFaranabilaW07(w));
+            localStorage.setItem(k, JSON.stringify(filtered));
+          }
         }
-      }
-    });
-
-    const attRaw = localStorage.getItem('absensi_uang_makan_records');
-    if (attRaw) {
-      const attParsed = JSON.parse(attRaw);
-      if (Array.isArray(attParsed)) {
-        localStorage.setItem(
-          'absensi_uang_makan_records',
-          JSON.stringify(attParsed.filter((r: any) => r?.workerId !== 'W07'))
-        );
-      }
+      });
+      localStorage.setItem(RESIGNED_W07_MIGRATION_KEY, '1');
     }
 
-    localStorage.setItem(RESIGNED_W07_MIGRATION_KEY, '1');
+    if (localStorage.getItem(UNBLOCK_W07_REUSE_KEY) !== '1') {
+      const rawDeleted = localStorage.getItem(DELETED_WORKERS_KEY);
+      if (rawDeleted) {
+        const deletedList: string[] = JSON.parse(rawDeleted);
+        if (Array.isArray(deletedList) && deletedList.includes('W07')) {
+          localStorage.setItem(
+            DELETED_WORKERS_KEY,
+            JSON.stringify(deletedList.filter((id) => String(id) !== 'W07'))
+          );
+        }
+      }
+      localStorage.setItem(UNBLOCK_W07_REUSE_KEY, '1');
+    }
   } catch (_) {}
 };
 
@@ -5477,7 +5477,7 @@ export const getDeletedWorkerIds = (): string[] => {
       if (Array.isArray(parsed)) return parsed.map(String).filter(Boolean);
     }
   } catch (_) {}
-  return ['W07'];
+  return [];
 };
 
 export const saveDeletedWorkerIds = (ids: string[]): string[] => {
@@ -5586,11 +5586,14 @@ export const saveWorkersListToFirestore = async (
   workersList: Worker[],
   deletedIdsOverride?: string[]
 ): Promise<boolean> => {
-  const deletedIds = deletedIdsOverride !== undefined
-    ? saveDeletedWorkerIds(deletedIdsOverride)
+  const cleanList = (workersList || []).filter((w) => w && w.id && w.name && !isLegacyFaranabilaW07(w));
+  const cleanActiveSet = new Set(cleanList.map((w) => String(w.id).trim()));
+  const deletedIdsRaw = deletedIdsOverride !== undefined
+    ? deletedIdsOverride
     : getDeletedWorkerIds();
-
-  const cleanList = (workersList || []).filter((w) => w && w.id && w.name);
+  const deletedIds = saveDeletedWorkerIds(
+    (deletedIdsRaw || []).filter((id) => id !== 'W07' && !cleanActiveSet.has(String(id).trim()))
+  );
 
   try {
     localStorage.setItem('karyawan_uang_makan', JSON.stringify(cleanList));
@@ -5598,7 +5601,11 @@ export const saveWorkersListToFirestore = async (
     apiFetch('/api/unified-storage', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workers: cleanList, deletedWorkerIds: deletedIds })
+      body: JSON.stringify({
+        workers: cleanList,
+        deletedWorkerIds: deletedIds,
+        unblockWorkerIds: cleanList.map((w) => String(w.id).trim()),
+      })
     }).catch(() => {});
   } catch (_) {}
 
@@ -5715,18 +5722,23 @@ export const loadWorkersFromFirestore = async (): Promise<Worker[]> => {
     }
   }
 
-  // Jika ID W07 sudah dipakai ulang untuk karyawan aktif non-Faranabila, jangan biarkan tombstone lama menghapusnya
-  const hasReusedW07 = [...cloudMasterWorkers, ...cloudDiscreteWorkers].some(
-    (w) => w?.id === 'W07' && !String(w?.name || '').toLowerCase().includes('faranabila')
+  // Bersihkan ID W07 lama (Faranabila) dari daftar blokir, serta ID apa pun yang aktif di workers_master
+  const masterActiveIdSet = new Set(
+    cloudMasterWorkers
+      .filter((w) => w && w.id && !isLegacyFaranabilaW07(w))
+      .map((w) => String(w.id).trim())
   );
-  if (hasReusedW07 && cloudDeletedIds.includes('W07')) {
-    cloudDeletedIds = saveDeletedWorkerIds(cloudDeletedIds.filter((id) => id !== 'W07'));
-  }
+  const cleanDiscreteWorkers = cloudDiscreteWorkers.filter((w) => !isLegacyFaranabilaW07(w));
+  const cleanCurrentWorkers = cloudCurrentWorkers.filter((w) => !isLegacyFaranabilaW07(w));
+  const cleanMasterWorkers = cloudMasterWorkers.filter((w) => !isLegacyFaranabilaW07(w));
+  cloudDeletedIds = saveDeletedWorkerIds(
+    cloudDeletedIds.filter((id) => id !== 'W07' && !masterActiveIdSet.has(String(id).trim()))
+  );
 
   // Gabungkan semua sumber Firestore dengan aman
   const combinedCloud = mergeWorkerListsSafely(
-    cloudMasterWorkers,
-    mergeWorkerListsSafely(cloudDiscreteWorkers, cloudCurrentWorkers, cloudDeletedIds),
+    cleanMasterWorkers,
+    mergeWorkerListsSafely(cleanDiscreteWorkers, cleanCurrentWorkers, cloudDeletedIds),
     cloudDeletedIds
   );
 
@@ -5799,10 +5811,16 @@ export const subscribeToWorkersMasterFromFirestore = (
       (snap) => {
         if (!snap.exists()) return;
         const data = snap.data();
-        const cloudWorkers = Array.isArray(data?.workers) ? (data.workers as Worker[]) : [];
-        const cloudDeleted = Array.isArray(data?.deletedWorkerIds)
-          ? saveDeletedWorkerIds([...getDeletedWorkerIds(), ...data.deletedWorkerIds])
+        const cloudWorkers = (Array.isArray(data?.workers) ? (data.workers as Worker[]) : []).filter(
+          (w) => !isLegacyFaranabilaW07(w)
+        );
+        const activeCloudSet = new Set(cloudWorkers.map((w) => String(w.id || '').trim()).filter(Boolean));
+        const rawMergedDeleted = Array.isArray(data?.deletedWorkerIds)
+          ? [...getDeletedWorkerIds(), ...data.deletedWorkerIds]
           : getDeletedWorkerIds();
+        const cloudDeleted = saveDeletedWorkerIds(
+          rawMergedDeleted.filter((id) => id !== 'W07' && !activeCloudSet.has(String(id).trim()))
+        );
         if (cloudWorkers.length > 0) {
           onUpdate(cloudWorkers, cloudDeleted);
         }
@@ -5861,7 +5879,11 @@ export const saveWorkerToFirestoreWithStatus = async (
     apiFetch('/api/unified-storage', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workers: updatedList, deletedWorkerIds: deletedIds })
+      body: JSON.stringify({
+        workers: updatedList,
+        deletedWorkerIds: deletedIds,
+        unblockWorkerIds: [String(updatedWorker.id).trim()],
+      })
     }).catch(() => {});
   } catch (_) {
     updatedList = [updatedWorker];
@@ -6119,12 +6141,15 @@ export const syncWorkerIdChangesToFirestoreWithStatus = async ({
   attendanceRecords?: any[];
   weeklyReports?: any[];
 }): Promise<WorkerFirestoreWriteResult> => {
-  const activeIdSet = new Set((workersList || []).map((w) => w.id));
-  const currentDeleted = getDeletedWorkerIds().filter((id) => !activeIdSet.has(id));
-  const obsoleteOldIds = (replacedOldIds || []).filter((id) => id && !activeIdSet.has(id));
+  const cleanList = (workersList || []).filter((w) => w && w.id && w.name && !isLegacyFaranabilaW07(w));
+  const activeIdSet = new Set(cleanList.map((w) => String(w.id).trim()));
+  const currentDeleted = getDeletedWorkerIds().filter(
+    (id) => id !== 'W07' && !activeIdSet.has(String(id).trim())
+  );
+  const obsoleteOldIds = (replacedOldIds || [])
+    .map((id) => String(id).trim())
+    .filter((id) => id && !activeIdSet.has(id));
   const deletedIds = saveDeletedWorkerIds([...currentDeleted, ...obsoleteOldIds]);
-
-  const cleanList = (workersList || []).filter((w) => w && w.id && w.name);
 
   try {
     localStorage.setItem('karyawan_uang_makan', JSON.stringify(cleanList));
@@ -6138,6 +6163,7 @@ export const syncWorkerIdChangesToFirestoreWithStatus = async ({
       body: JSON.stringify({
         workers: cleanList,
         deletedWorkerIds: deletedIds,
+        unblockWorkerIds: cleanList.map((w) => String(w.id).trim()),
         ...(attendanceRecords ? { attendanceRecords } : {}),
         ...(weeklyReports ? { weeklyReports } : {}),
       }),

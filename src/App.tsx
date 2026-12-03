@@ -785,7 +785,10 @@ export default function App() {
                 try {
                   const existingRaw = localStorage.getItem('karyawan_uang_makan') || localStorage.getItem('workers_v1');
                   const existingList = existingRaw ? JSON.parse(existingRaw) : [];
-                  const merged = mergeWorkerListsSafely(existingList, fbData.workers, getDeletedWorkerIds());
+                  const incomingValid = fbData.workers.filter((w: any) => !(w?.id === 'W07' && String(w?.name || '').toLowerCase().includes('faranabila')));
+                  const activeSet = new Set(incomingValid.map((w: any) => String(w?.id || '').trim()).filter(Boolean));
+                  const cleanedDel = getDeletedWorkerIds().filter((id) => id !== 'W07' && !activeSet.has(id));
+                  const merged = mergeWorkerListsSafely(existingList, incomingValid, cleanedDel);
                   localStorage.setItem('karyawan_uang_makan', JSON.stringify(merged));
                   localStorage.setItem('workers_v1', JSON.stringify(merged));
                 } catch (_) {}
@@ -927,7 +930,10 @@ export default function App() {
               try {
                 const existingRaw = localStorage.getItem('karyawan_uang_makan') || localStorage.getItem('workers_v1');
                 const existingList = existingRaw ? JSON.parse(existingRaw) : [];
-                const merged = mergeWorkerListsSafely(existingList, raw.workers, getDeletedWorkerIds());
+                const incomingValid = raw.workers.filter((w: any) => !(w?.id === 'W07' && String(w?.name || '').toLowerCase().includes('faranabila')));
+                const activeSet = new Set(incomingValid.map((w: any) => String(w?.id || '').trim()).filter(Boolean));
+                const cleanedDel = getDeletedWorkerIds().filter((id) => id !== 'W07' && !activeSet.has(id));
+                const merged = mergeWorkerListsSafely(existingList, incomingValid, cleanedDel);
                 localStorage.setItem('karyawan_uang_makan', JSON.stringify(merged));
                 localStorage.setItem('workers_v1', JSON.stringify(merged));
               } catch (_) {}
@@ -1711,7 +1717,8 @@ export default function App() {
         loadWorkersFromFirestore().catch(() => [])
       ])
         .then(([res, masterWorkers]) => {
-          const deletedIds = getDeletedWorkerIds();
+          const masterSet = new Set((masterWorkers || []).map((w) => String(w?.id || '').trim()).filter(Boolean));
+          const deletedIds = getDeletedWorkerIds().filter((id) => id !== 'W07' && !masterSet.has(id));
           const mergedWorkers = mergeWorkerListsSafely(
             masterWorkers || [],
             res?.workers || [],

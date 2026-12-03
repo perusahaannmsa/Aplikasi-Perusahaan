@@ -88,7 +88,7 @@ import { INITIAL_WORKERS, INDONESIAN_DAYS, COMMON_CATEGORIES } from "../constant
 import { triggerExcelDownload } from "../lib/excelGenerator";
 import { triggerAttendanceExcelDownload, printWeeklyReportPDF, generateAttendanceExcelBlob, isWorkerIncludedForWeek } from "../lib/attendanceSheetGenerator";
 import { getOrCreateFolder, getOrCreateNestedFolder, uploadFileToDrive, exportAttendanceToGoogleSheet } from "../lib/googleWorkspaceAbsen";
-import { initAuth, googleSignIn, googleSignOut, getFreshGoogleToken, saveGoogleToken, saveAttendanceToFirestore, loadAttendanceFromFirestore, subscribeToAttendanceFromFirestore, clearLegacyAbsenRecordsForDates, loadWorkersFromFirestore, saveWorkerToFirestore, saveWorkerToFirestoreWithStatus, deleteWorkerFromFirestore, deleteWorkerFromFirestoreWithStatus, syncWorkerIdChangesToFirestoreWithStatus, type WorkerFirestoreWriteResult, saveWorkersListToFirestore, subscribeToWorkersMasterFromFirestore, mergeWorkerListsSafely, getDeletedWorkerIds, saveDeletedWorkerIds, hasAbsenAuthUser } from "../lib/firebaseAbsen";
+import { initAuth, googleSignIn, googleSignOut, getFreshGoogleToken, saveGoogleToken, saveAttendanceToFirestore, loadAttendanceFromFirestore, subscribeToAttendanceFromFirestore, clearLegacyAbsenRecordsForDates, loadWorkersFromFirestore, saveWorkerToFirestore, saveWorkerToFirestoreWithStatus, deleteWorkerFromFirestore, deleteWorkerFromFirestoreWithStatus, syncWorkerIdChangesToFirestoreWithStatus, type WorkerFirestoreWriteResult, saveWorkersListToFirestore, subscribeToWorkersMasterFromFirestore, mergeWorkerListsSafely, getDeletedWorkerIds, saveDeletedWorkerIds, addDeletedWorkerId, removeDeletedWorkerId, hasAbsenAuthUser } from "../lib/firebaseAbsen";
 import { saveSubmissionToFirestore, saveAbsenDataToFirestore, ensureValidDriveToken, getActiveGoogleDriveAccount, getConnectedDrives, getStoredGoogleDriveToken, getMasterDriveEmail, executeDriveApiWithAutoRefresh, getOrRenewDriveToken, triggerGoogleDriveAutoRefresh, isFirestoreQuotaExceeded, markFirestoreQuotaExceeded, isFirestorePermissionDenied, markFirestorePermissionDenied, isFirestorePermissionError, getFirestoreQuotaMetrics, FirestoreQuotaMetrics, LOCKED_MASTER_DRIVE_EMAIL } from "../firebase";
 import { googleDriveAutoBackup, BackupSyncLog, DriveAutoBackupSettings } from "../utils/googleDriveAutoBackup";
 import { SignaturePad } from "./SignaturePad";
@@ -2547,10 +2547,14 @@ export function AbsensiHarianNmsa({
     methodVal = waMethod,
     hourVal = autoReminderHour,
     authoritativeDates: string[] = weekDates
-  ) => ({
-    workers: workersList,
-    deletedWorkerIds: getDeletedWorkerIds(),
-    attendanceRecords: recordsList,
+  ) => {
+    const activeWorkerIdList = (workersList || []).map((w) => String(w?.id || "").trim()).filter(Boolean);
+    const activeWorkerIdSet = new Set(activeWorkerIdList);
+    return {
+      workers: workersList,
+      deletedWorkerIds: getDeletedWorkerIds().filter((id) => id !== "W07" && !activeWorkerIdSet.has(id)),
+      unblockWorkerIds: activeWorkerIdList,
+      attendanceRecords: recordsList,
     authoritativeDates,
     weeklyReports: weeklyRepList,
     pettyCashReports: pettyRepList,
@@ -2558,9 +2562,10 @@ export function AbsensiHarianNmsa({
     signatures: signaturesList,
     pettyCashHolders: holdersList,
     attendanceLogs: logsList,
-    waMethod: methodVal,
-    autoReminderHour: hourVal,
-  });
+      waMethod: methodVal,
+      autoReminderHour: hourVal,
+    };
+  };
 
   // Helper to sync state to server
   const syncStateToServer = async (
@@ -2653,12 +2658,39 @@ export function AbsensiHarianNmsa({
           isHydratingSharedStateRef.current = true;
           setTimeout(() => { isHydratingSharedStateRef.current = false; }, 1500);
           let resolvedWorkers: Worker[] = workers;
-          const deletedIds = Array.isArray(data.deletedWorkerIds)
-            ? saveDeletedWorkerIds([...getDeletedWorkerIds(), ...data.deletedWorkerIds])
+          const deletedTsMap: Record<string, number> =
+            data.deletedWorkerTimestamps && typeof data.deletedWorkerTimestamps === "object"
+              ? data.deletedWorkerTimestamps
+              : {};
+          const incomingServerWorkers: Worker[] = Array.isArray(data.workers)
+            ? data.workers.filter(
+                (w: any) =>
+                  !(String(w?.id || "").trim().toUpperCase() === "W07" && String(w?.name || "").toLowerCase().includes("faranabila"))
+              )
+            : [];
+          const activeOverrideIds = new Set<string>(["W07"]);
+          incomingServerWorkers.forEach((sw: any) => {
+            const sId = String(sw?.id || "").trim();
+            if (sId) activeOverrideIds.add(sId);
+          });
+          workers.forEach((lw) => {
+            const lId = String(lw?.id || "").trim();
+            if (!lId) return;
+            const localTime = Number(lw.updatedAt || 0);
+            const serverDelTime = Number(deletedTsMap[lId] || 0);
+            if (localTime > serverDelTime || Date.now() - lastUserInteractionTimeRef.current < 15000) {
+              activeOverrideIds.add(lId);
+            }
+          });
+          const rawDeleted = Array.isArray(data.deletedWorkerIds)
+            ? [...getDeletedWorkerIds(), ...data.deletedWorkerIds]
             : getDeletedWorkerIds();
-          if (data.workers && data.workers.length > 0) {
+          const deletedIds = saveDeletedWorkerIds(
+            rawDeleted.filter((id) => !activeOverrideIds.has(String(id).trim()))
+          );
+          if (incomingServerWorkers.length > 0 && Date.now() - lastUserInteractionTimeRef.current >= 15000) {
             const nonDeletedDefaults = INITIAL_WORKERS.filter(dw => !deletedIds.includes(dw.id));
-            const serverWithDefaults = mergeWorkerListsSafely(data.workers, nonDeletedDefaults, deletedIds);
+            const serverWithDefaults = mergeWorkerListsSafely(incomingServerWorkers, nonDeletedDefaults, deletedIds);
             resolvedWorkers = mergeWorkerListsSafely(workers, serverWithDefaults, deletedIds);
             setWorkers((prevWorkers) => {
               // Merge safely so stale server/Vercel state NEVER erases newly added Firestore/local workers
@@ -2798,7 +2830,15 @@ export function AbsensiHarianNmsa({
           loadWorkersFromFirestore().catch(() => [] as Worker[])
         ]);
 
-        const deletedIds = getDeletedWorkerIds();
+        const activeMasterIds = new Set<string>(["W07"]);
+        (discreteWorkers || []).forEach((w) => {
+          if (w?.id && !(w.id === "W07" && (w.name || "").toLowerCase().includes("faranabila"))) {
+            activeMasterIds.add(String(w.id).trim());
+          }
+        });
+        const deletedIds = saveDeletedWorkerIds(
+          getDeletedWorkerIds().filter((id) => !activeMasterIds.has(String(id).trim()))
+        );
         const combinedCloudWorkers = mergeWorkerListsSafely(
           discreteWorkers || [],
           fbData?.workers || [],
@@ -2917,8 +2957,8 @@ export function AbsensiHarianNmsa({
           return merged;
         });
       }
-      if (cloudData.workers && cloudData.workers.length > 0) {
-        const deletedIds = getDeletedWorkerIds();
+      if (cloudData.workers && cloudData.workers.length > 0 && Date.now() - lastUserInteractionTimeRef.current >= 10000) {
+        const deletedIds = getDeletedWorkerIds().filter((id) => id !== "W07");
         setWorkers((prevW) => {
           const merged = mergeWorkerListsSafely(prevW, cloudData.workers, deletedIds);
           if (JSON.stringify(prevW) === JSON.stringify(merged)) return prevW;
@@ -2990,6 +3030,63 @@ export function AbsensiHarianNmsa({
       clearInterval(interval);
     };
   }, [initialFetchDone]);
+
+  // 1d. One-time safe recovery for W07 ("Andi Respati Syarif") if an earlier W08 -> W07 rename dropped him via legacy W07 tombstone
+  useEffect(() => {
+    if (!initialFetchDone) return;
+    const RECOVERY_KEY = "nmsa_recover_w07_andi_v1";
+    try {
+      if (localStorage.getItem(RECOVERY_KEY) === "1") return;
+    } catch (_) {
+      return;
+    }
+
+    const timer = setTimeout(async () => {
+      try {
+        if (localStorage.getItem(RECOVERY_KEY) === "1") return;
+        const alreadyHasAndi = workers.some(
+          (w) =>
+            w.id === "W07" ||
+            w.id === "W08" ||
+            String(w.name || "").toLowerCase().includes("respati")
+        );
+        if (alreadyHasAndi) {
+          localStorage.setItem(RECOVERY_KEY, "1");
+          return;
+        }
+        const hadReplacedW08 = getDeletedWorkerIds().includes("W08");
+        const hasW07Att = attendanceRecords.some((r) => r.workerId === "W07");
+        if (workers.length > 0 && (hadReplacedW08 || hasW07Att)) {
+          const templateW08 = INITIAL_WORKERS.find(
+            (w) => w.id === "W08" || String(w.name || "").toLowerCase().includes("respati")
+          );
+          if (templateW08) {
+            removeDeletedWorkerId("W07");
+            const restoredWorker: Worker = {
+              ...templateW08,
+              id: "W07",
+              employeeNumber: templateW08.employeeNumber || "NMSA-007",
+              nik: templateW08.employeeNumber || "NMSA-007",
+              updatedAt: Date.now(),
+            };
+            const nextWorkers = [...workers, restoredWorker].sort((a, b) =>
+              (a.id || "").localeCompare(b.id || "", undefined, { numeric: true })
+            );
+            setWorkers(nextWorkers);
+            localStorage.setItem("karyawan_uang_makan", JSON.stringify(nextWorkers));
+            localStorage.setItem("workers_v1", JSON.stringify(nextWorkers));
+            localStorage.setItem(RECOVERY_KEY, "1");
+            await saveWorkerToFirestoreWithStatus(restoredWorker, nextWorkers).catch(() => {});
+            syncStateToServer(nextWorkers, attendanceRecords, weeklyReports).catch(() => {});
+          }
+        } else if (workers.length > 0) {
+          localStorage.setItem(RECOVERY_KEY, "1");
+        }
+      } catch (_) {}
+    }, 2500);
+
+    return () => clearTimeout(timer);
+  }, [initialFetchDone, workers, attendanceRecords]);
 
   // 2. Debounced auto-save to server when states change (only after initial load, skips hydration echoes)
   useEffect(() => {
@@ -4858,6 +4955,7 @@ export function AbsensiHarianNmsa({
       updatedAt: Date.now(),
     };
 
+    removeDeletedWorkerId(cleanId);
     const updatedWorkers = [...workers, newWorker].sort((a, b) =>
       (a.id || "").localeCompare(b.id || "", undefined, { numeric: true })
     );
@@ -5035,6 +5133,10 @@ export function AbsensiHarianNmsa({
       }
     }
 
+    removeDeletedWorkerId(cleanNewId);
+    if (isIdChanged) {
+      addDeletedWorkerId(oldId);
+    }
     setWorkers(updatedWorkers);
     try {
       localStorage.setItem("karyawan_uang_makan", JSON.stringify(updatedWorkers));
@@ -5164,6 +5266,13 @@ export function AbsensiHarianNmsa({
         const mappedKey = oldToNewMap.get(k) || k;
         nextSignatures[mappedKey] = v;
       });
+
+      const activeNextSet = new Set(updatedWorkers.map((w) => String(w.id).trim()));
+      const cleanedDeletedForReseq = saveDeletedWorkerIds([
+        ...getDeletedWorkerIds().filter((id) => id !== "W07" && !activeNextSet.has(id)),
+        ...replacedOldIds.filter((oldId) => oldId && !activeNextSet.has(oldId)),
+      ]);
+      void cleanedDeletedForReseq;
 
       setWorkers(updatedWorkers);
       setAttendanceRecords(updatedRecords);
