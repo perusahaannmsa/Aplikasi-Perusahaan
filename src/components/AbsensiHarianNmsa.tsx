@@ -88,7 +88,7 @@ import { INITIAL_WORKERS, INDONESIAN_DAYS, COMMON_CATEGORIES } from "../constant
 import { triggerExcelDownload } from "../lib/excelGenerator";
 import { triggerAttendanceExcelDownload, printWeeklyReportPDF, generateAttendanceExcelBlob, isWorkerIncludedForWeek } from "../lib/attendanceSheetGenerator";
 import { getOrCreateFolder, getOrCreateNestedFolder, uploadFileToDrive, exportAttendanceToGoogleSheet } from "../lib/googleWorkspaceAbsen";
-import { initAuth, googleSignIn, googleSignOut, getFreshGoogleToken, saveGoogleToken, saveAttendanceToFirestore, loadAttendanceFromFirestore, subscribeToAttendanceFromFirestore, clearLegacyAbsenRecordsForDates, loadWorkersFromFirestore, saveWorkerToFirestore, saveWorkerToFirestoreWithStatus, deleteWorkerFromFirestore, deleteWorkerFromFirestoreWithStatus, type WorkerFirestoreWriteResult, saveWorkersListToFirestore, subscribeToWorkersMasterFromFirestore, mergeWorkerListsSafely, getDeletedWorkerIds, saveDeletedWorkerIds, hasAbsenAuthUser } from "../lib/firebaseAbsen";
+import { initAuth, googleSignIn, googleSignOut, getFreshGoogleToken, saveGoogleToken, saveAttendanceToFirestore, loadAttendanceFromFirestore, subscribeToAttendanceFromFirestore, clearLegacyAbsenRecordsForDates, loadWorkersFromFirestore, saveWorkerToFirestore, saveWorkerToFirestoreWithStatus, deleteWorkerFromFirestore, deleteWorkerFromFirestoreWithStatus, syncWorkerIdChangesToFirestoreWithStatus, type WorkerFirestoreWriteResult, saveWorkersListToFirestore, subscribeToWorkersMasterFromFirestore, mergeWorkerListsSafely, getDeletedWorkerIds, saveDeletedWorkerIds, hasAbsenAuthUser } from "../lib/firebaseAbsen";
 import { saveSubmissionToFirestore, saveAbsenDataToFirestore, ensureValidDriveToken, getActiveGoogleDriveAccount, getConnectedDrives, getStoredGoogleDriveToken, getMasterDriveEmail, executeDriveApiWithAutoRefresh, getOrRenewDriveToken, triggerGoogleDriveAutoRefresh, isFirestoreQuotaExceeded, markFirestoreQuotaExceeded, isFirestorePermissionDenied, markFirestorePermissionDenied, isFirestorePermissionError, getFirestoreQuotaMetrics, FirestoreQuotaMetrics, LOCKED_MASTER_DRIVE_EMAIL } from "../firebase";
 import { googleDriveAutoBackup, BackupSyncLog, DriveAutoBackupSettings } from "../utils/googleDriveAutoBackup";
 import { SignaturePad } from "./SignaturePad";
@@ -756,7 +756,7 @@ const HOLIDAY_TEMPLATES = [
   (name: string, dateStr: string, reason: string) => ({
     title: "Selamat Hari Libur! 🎉",
     statusBadge: "Tidak Perlu Absen Hari Ini",
-    message: `Kepada *${name}*, hari ini (*${reason}*) merupakan hari libur. Tidak diperlukan verifikasi GPS maupun PIN mandor. Sampai jumpa di hari kerja berikutnya dengan semangat baru! 🚀🔥`,
+    message: `Kepada *${name}*, hari ini (*${reason}*) merupakan hari libur. Tidak diperlukan verifikasi lokasi GPS di hari libur. Sampai jumpa di hari kerja berikutnya dengan semangat baru! 🚀🔥`,
     tip: "Kewajiban absen akan kembali berlaku pada hari kerja resmi berikutnya."
   }),
   (name: string, dateStr: string, reason: string) => ({
@@ -1349,9 +1349,8 @@ export function AbsensiHarianNmsa({
   const [cutoffHour, setCutoffHour] = useState<string>(() => {
     return localStorage.getItem("app_cutoff_hour") || "14:00";
   });
-  const [requireDailyPin, setRequireDailyPin] = useState<boolean>(() => {
-    return localStorage.getItem("app_require_daily_pin") !== "false";
-  });
+  // Kebijakan PIN harian ditiadakan: absensi karyawan hanya berdasarkan kehadiran di sekitar kantor Wisma NH
+  const requireDailyPin = false;
   const [workDaysMode, setWorkDaysMode] = useState<string>(() => {
     return localStorage.getItem("app_work_days_mode") || "5_days";
   });
@@ -1371,8 +1370,8 @@ export function AbsensiHarianNmsa({
     localStorage.setItem("app_cutoff_hour", cutoffHour);
   }, [cutoffHour]);
   useEffect(() => {
-    localStorage.setItem("app_require_daily_pin", String(requireDailyPin));
-  }, [requireDailyPin]);
+    try { localStorage.setItem("app_require_daily_pin", "false"); } catch (_) {}
+  }, []);
   useEffect(() => {
     localStorage.setItem("app_work_days_mode", workDaysMode);
   }, [workDaysMode]);
@@ -1824,7 +1823,7 @@ export function AbsensiHarianNmsa({
       .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
   }, [hoWorkers]);
 
-  // Peta nomor urut & kode tampilan berurutan (W01, W02, ...) khusus Karyawan HO aktif tanpa celah nomor
+  // Peta nomor urut & kode tampilan berurutan (W01, W02, ...) khusus Karyawan HO aktif
   const activeHoSequenceMap = useMemo(() => {
     const map = new Map<string, { order: number; displayId: string }>();
     stableActiveWorkers.forEach((w, idx) => {
@@ -1835,6 +1834,36 @@ export function AbsensiHarianNmsa({
       });
     });
     return map;
+  }, [stableActiveWorkers]);
+
+  // Deteksi apakah ID karyawan aktif HO memiliki celah/longkap (mis. W06 -> W08) atau ada Nomor Karyawan yang belum terisi
+  const hoIdSequenceGapInfo = useMemo(() => {
+    const mappings: Array<{ oldId: string; newId: string; name: string; oldEmpNo?: string; newEmpNo: string }> = [];
+    let hasIdGap = false;
+    let hasMissingEmpNo = false;
+    stableActiveWorkers.forEach((w, idx) => {
+      const order = idx + 1;
+      const expectedId = "W" + String(order).padStart(2, "0");
+      const currentEmpNo = (w.employeeNumber || w.nik || "").trim();
+      const suggestedEmpNo = currentEmpNo || `NMSA-${String(order).padStart(3, "0")}`;
+      if (w.id !== expectedId) hasIdGap = true;
+      if (!currentEmpNo) hasMissingEmpNo = true;
+      if (w.id !== expectedId || !currentEmpNo) {
+        mappings.push({
+          oldId: w.id,
+          newId: expectedId,
+          name: w.name,
+          oldEmpNo: currentEmpNo || undefined,
+          newEmpNo: suggestedEmpNo,
+        });
+      }
+    });
+    return {
+      hasGap: hasIdGap || hasMissingEmpNo,
+      hasIdGap,
+      hasMissingEmpNo,
+      mappings,
+    };
   }, [stableActiveWorkers]);
 
   const activeHoWorkerIds = useMemo(() => {
@@ -2145,6 +2174,9 @@ export function AbsensiHarianNmsa({
   const [swapStartIndex, setSwapStartIndex] = useState<number | null>(null);
 
   // Workers management settings state (Karyawan Perusahaan HO)
+  const [newWorkerId, setNewWorkerId] = useState("");
+  const [newWorkerEmployeeNumber, setNewWorkerEmployeeNumber] = useState("");
+  const [addWorkerIdError, setAddWorkerIdError] = useState("");
   const [newWorkerName, setNewWorkerName] = useState("");
   const [newWorkerRole, setNewWorkerRole] = useState("");
   const [newWorkerDivision, setNewWorkerDivision] = useState("");
@@ -2156,6 +2188,9 @@ export function AbsensiHarianNmsa({
   // Editing Worker state
   const [showAddWorkerModal, setShowAddWorkerModal] = useState(false);
   const [editingWorker, setEditingWorker] = useState<Worker | null>(null);
+  const [editWorkerId, setEditWorkerId] = useState("");
+  const [editWorkerEmployeeNumber, setEditWorkerEmployeeNumber] = useState("");
+  const [editWorkerIdError, setEditWorkerIdError] = useState("");
   const [editWorkerName, setEditWorkerName] = useState("");
   const [editWorkerRole, setEditWorkerRole] = useState("");
   const [editWorkerDivision, setEditWorkerDivision] = useState("");
@@ -2171,6 +2206,7 @@ export function AbsensiHarianNmsa({
     action: "deactivate" | "activate" | "delete";
     worker: Worker;
   } | null>(null);
+  const [resequenceConfirmModalOpen, setResequenceConfirmModalOpen] = useState<boolean>(false);
   const [isSavingWorkerToFirebase, setIsSavingWorkerToFirebase] = useState<boolean>(false);
 
   const openWorkerActionDropdown = (workerId: string, triggerEl: HTMLElement) => {
@@ -3307,11 +3343,6 @@ export function AbsensiHarianNmsa({
 
   const handleSelfSubmitAttendance = async () => {
     if (!selfWorker) return;
-    if (requireDailyPin && !selfInputPin.trim()) {
-      setSelfAttendStatus("error");
-      setSelfAttendMessage("PIN presensi harian wajib diisi.");
-      return;
-    }
     if (geoStatus !== "available" || userCoords === null) {
       setSelfAttendStatus("error");
       setSelfAttendMessage("Lokasi GPS Anda belum terverifikasi. Harap aktifkan dan izinkan akses lokasi (GPS) terlebih dahulu.");
@@ -3334,7 +3365,7 @@ export function AbsensiHarianNmsa({
         body: JSON.stringify({ 
           workerId: selfWorker.id, 
           date: todayYMD, 
-          pin: selfInputPin || attendancePin || "1234",
+          pin: "",
           latitude: userCoords.latitude,
           longitude: userCoords.longitude,
           signature: signatureToUse,
@@ -4773,30 +4804,49 @@ export function AbsensiHarianNmsa({
     }, 9000);
   };
 
+  const handleOpenAddWorker = () => {
+    const existingIdsLower = new Set(workers.map((w) => (w.id || "").trim().toLowerCase()));
+    let seqNum = 1;
+    while (existingIdsLower.has(("w" + String(seqNum).padStart(2, "0")).toLowerCase())) {
+      seqNum++;
+    }
+    const suggestedId = "W" + String(seqNum).padStart(2, "0");
+    const suggestedEmpNo = `NMSA-${String(seqNum).padStart(3, "0")}`;
+    setNewWorkerId(suggestedId);
+    setNewWorkerEmployeeNumber(suggestedEmpNo);
+    setAddWorkerIdError("");
+    setNewWorkerName("");
+    setNewWorkerRole("");
+    setNewWorkerDivision("");
+    setNewWorkerBankName("");
+    setNewWorkerBankAccount("");
+    setNewWorkerPhoneNumber("");
+    setNewWorkerNik("");
+    setShowAddWorkerModal(true);
+  };
+
   const handleAddWorker = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newWorkerName || !newWorkerName.trim() || isSavingWorkerToFirebase) return;
+
+    const cleanId = (newWorkerId || "").trim().toUpperCase();
+    if (!cleanId) {
+      setAddWorkerIdError("ID Karyawan wajib diisi (mis. W07 atau W11).");
+      return;
+    }
+    if (workers.some((w) => (w.id || "").trim().toLowerCase() === cleanId.toLowerCase())) {
+      setAddWorkerIdError(`ID "${cleanId}" sudah dipakai karyawan lain. Gunakan ID yang berbeda.`);
+      return;
+    }
+    setAddWorkerIdError("");
     lastUserInteractionTimeRef.current = Date.now();
     setIsSavingWorkerToFirebase(true);
 
-    // Generate safe sequential ID without duplicates or deleted tombstone collisions
-    const knownDeletedIds = getDeletedWorkerIds();
-    const nextNum = Math.max(
-      0,
-      ...workers.map((w) => {
-        const num = parseInt((w.id || "").replace(/\D/g, ""), 10);
-        return isNaN(num) ? 0 : num;
-      }),
-      ...knownDeletedIds.map((id) => {
-        const num = parseInt((id || "").replace(/\D/g, ""), 10);
-        return isNaN(num) ? 0 : num;
-      }),
-      workers.length
-    ) + 1;
-    const nextId = "W" + String(nextNum).padStart(2, "0");
-
+    const cleanEmpNo = (newWorkerEmployeeNumber || "").trim();
     const newWorker: Worker = {
-      id: nextId,
+      id: cleanId,
+      employeeNumber: cleanEmpNo || undefined,
+      nik: cleanEmpNo || undefined,
       name: newWorkerName.trim(),
       role: newWorkerRole.trim() || "Staff HO",
       division: newWorkerDivision.trim() || undefined,
@@ -4808,13 +4858,15 @@ export function AbsensiHarianNmsa({
       updatedAt: Date.now(),
     };
 
-    const updatedWorkers = [...workers, newWorker];
+    const updatedWorkers = [...workers, newWorker].sort((a, b) =>
+      (a.id || "").localeCompare(b.id || "", undefined, { numeric: true })
+    );
     setWorkers(updatedWorkers);
 
     let updatedRecords = [...attendanceRecords];
-    if (!updatedRecords.some((r) => r.workerId === nextId)) {
+    if (!updatedRecords.some((r) => r.workerId === cleanId)) {
       updatedRecords.push({
-        workerId: nextId,
+        workerId: cleanId,
         dailyAllowance: 25000,
         attendance: {},
         customStatus: {},
@@ -4831,6 +4883,8 @@ export function AbsensiHarianNmsa({
       window.dispatchEvent(new CustomEvent("nmsa-workers-updated", { detail: { workers: updatedWorkers } }));
     } catch (_) {}
 
+    setNewWorkerId("");
+    setNewWorkerEmployeeNumber("");
     setNewWorkerName("");
     setNewWorkerRole("");
     setNewWorkerDivision("");
@@ -4851,7 +4905,7 @@ export function AbsensiHarianNmsa({
       if (fbResult.savedToCloud) {
         showWorkerFeedbackNotice({
           type: "success",
-          text: `Karyawan "${newWorker.name}" (${newWorker.id}) berhasil ditambahkan & tersimpan di Firebase Firestore.`,
+          text: `Karyawan "${newWorker.name}" (${newWorker.id}${newWorker.employeeNumber ? ` • No. ${newWorker.employeeNumber}` : ""}) berhasil ditambahkan & tersimpan di Firebase Firestore.`,
           subtext: `Request Firebase: +${fbResult.writesUsed} write dipakai • Total kuota write hari ini: ${metrics.writes.toLocaleString("id-ID")}/${metrics.maxDailyWrites.toLocaleString("id-ID")}.`,
         });
       } else {
@@ -4872,50 +4926,143 @@ export function AbsensiHarianNmsa({
 
   const handleOpenEditWorker = (worker: Worker) => {
     setEditingWorker(worker);
+    setEditWorkerId(worker.id || "");
+    setEditWorkerEmployeeNumber(worker.employeeNumber || worker.nik || "");
+    setEditWorkerIdError("");
     setEditWorkerName(worker.name);
     setEditWorkerRole(worker.role && worker.role !== "Karyawan Lapangan" ? worker.role : "Staff HO");
     setEditWorkerDivision(worker.division || "");
     setEditWorkerBankName(worker.bankName || "");
     setEditWorkerBankAccount(worker.bankAccount || "");
     setEditWorkerPhoneNumber(worker.phoneNumber || "");
-    setEditWorkerNik(worker.nik || "");
+    setEditWorkerNik(worker.nik || worker.employeeNumber || "");
   };
 
   const handleSaveEditWorker = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingWorker || !editWorkerName || isSavingWorkerToFirebase) return;
+
+    const oldId = editingWorker.id;
+    const cleanNewId = (editWorkerId || "").trim().toUpperCase();
+    if (!cleanNewId) {
+      setEditWorkerIdError("ID Karyawan tidak boleh kosong.");
+      return;
+    }
+    const duplicateWorker = workers.find(
+      (w) => w.id !== oldId && (w.id || "").trim().toLowerCase() === cleanNewId.toLowerCase()
+    );
+    if (duplicateWorker) {
+      setEditWorkerIdError(`ID "${cleanNewId}" sudah digunakan oleh ${duplicateWorker.name}.`);
+      return;
+    }
+    setEditWorkerIdError("");
     lastUserInteractionTimeRef.current = Date.now();
     setIsSavingWorkerToFirebase(true);
 
+    const isIdChanged = cleanNewId !== oldId;
+    const cleanEmpNo = (editWorkerEmployeeNumber || "").trim();
+
     let targetUpdated: Worker | null = null;
-    const updatedWorkers = workers.map((w) => {
-      if (w.id === editingWorker.id) {
-        targetUpdated = {
-          ...w,
-          name: editWorkerName.trim(),
-          role: editWorkerRole.trim() || w.role || "Staff HO",
-          division: editWorkerDivision.trim() || undefined,
-          workerCategory: "ho",
-          phoneNumber: editWorkerPhoneNumber ? editWorkerPhoneNumber.trim() : undefined,
-          updatedAt: Date.now(),
-        };
-        return targetUpdated;
+    const updatedWorkers = workers
+      .map((w) => {
+        if (w.id === oldId) {
+          targetUpdated = {
+            ...w,
+            id: cleanNewId,
+            employeeNumber: cleanEmpNo || undefined,
+            nik: cleanEmpNo || undefined,
+            name: editWorkerName.trim(),
+            role: editWorkerRole.trim() || w.role || "Staff HO",
+            division: editWorkerDivision.trim() || undefined,
+            workerCategory: "ho",
+            phoneNumber: editWorkerPhoneNumber ? editWorkerPhoneNumber.trim() : undefined,
+            updatedAt: Date.now(),
+          };
+          return targetUpdated;
+        }
+        return w;
+      })
+      .sort((a, b) => (a.id || "").localeCompare(b.id || "", undefined, { numeric: true }));
+
+    let updatedRecords = attendanceRecords;
+    let updatedWeeklyReports = weeklyReports;
+    let updatedSignatures = signatures;
+
+    if (isIdChanged) {
+      // Migrasi seluruh catatan absensi, riwayat mingguan, dan paraf ke ID baru
+      const mergedRecMap = new Map<string, AttendanceRecord>();
+      attendanceRecords.forEach((r) => {
+        const mappedId = r.workerId === oldId ? cleanNewId : r.workerId;
+        const existingRec = mergedRecMap.get(mappedId);
+        if (!existingRec) {
+          mergedRecMap.set(mappedId, { ...r, workerId: mappedId });
+        } else {
+          mergedRecMap.set(mappedId, {
+            ...existingRec,
+            workerId: mappedId,
+            attendance: { ...(existingRec.attendance || {}), ...(r.attendance || {}) },
+            customStatus: { ...(existingRec.customStatus || {}), ...(r.customStatus || {}) },
+            reasons: { ...(existingRec.reasons || {}), ...(r.reasons || {}) },
+            signatures: { ...(existingRec.signatures || {}), ...(r.signatures || {}) },
+            dateUpdatedAt: { ...(existingRec.dateUpdatedAt || {}), ...(r.dateUpdatedAt || {}) },
+          });
+        }
+      });
+      updatedRecords = Array.from(mergedRecMap.values());
+      setAttendanceRecords(updatedRecords);
+
+      updatedWeeklyReports = weeklyReports.map((rep) => ({
+        ...rep,
+        records: (rep.records || []).map((rec) =>
+          rec.workerId === oldId ? { ...rec, workerId: cleanNewId } : rec
+        ),
+      }));
+      setWeeklyReports(updatedWeeklyReports);
+
+      if (signatures[oldId]) {
+        const nextSigs = { ...signatures, [cleanNewId]: signatures[oldId] };
+        delete nextSigs[oldId];
+        updatedSignatures = nextSigs;
+        setSignatures(nextSigs);
       }
-      return w;
-    });
+
+      if (bulkSentStatus[oldId]) {
+        setBulkSentStatus((prev) => {
+          const next = { ...prev, [cleanNewId]: prev[oldId] };
+          delete next[oldId];
+          return next;
+        });
+      }
+    }
 
     setWorkers(updatedWorkers);
     try {
       localStorage.setItem("karyawan_uang_makan", JSON.stringify(updatedWorkers));
       localStorage.setItem("workers_v1", JSON.stringify(updatedWorkers));
+      if (isIdChanged) {
+        localStorage.setItem("absensi_uang_makan_records", JSON.stringify(updatedRecords));
+        localStorage.setItem("laporan_uang_makan_log", JSON.stringify(updatedWeeklyReports));
+        localStorage.setItem("weekly_reports_nmsa", JSON.stringify(updatedWeeklyReports));
+        localStorage.setItem("weekly_reports", JSON.stringify(updatedWeeklyReports));
+        localStorage.setItem("weekly_signatures_v1", JSON.stringify(updatedSignatures));
+      }
       window.dispatchEvent(new CustomEvent("nmsa-workers-updated", { detail: { workers: updatedWorkers } }));
     } catch (_) {}
 
     try {
-      const fbResult = targetUpdated
+      const fbResult = isIdChanged
+        ? await syncWorkerIdChangesToFirestoreWithStatus({
+            workersList: updatedWorkers,
+            replacedOldIds: [oldId],
+            changedWorkerIds: [cleanNewId],
+            attendanceRecords: updatedRecords,
+            weeklyReports: updatedWeeklyReports,
+          })
+        : targetUpdated
         ? await saveWorkerToFirestoreWithStatus(targetUpdated, updatedWorkers)
         : { savedToCloud: false, writesUsed: 0, deletesUsed: 0, targets: [], quotaExceeded: false, permissionDenied: false };
-      syncStateToServer(updatedWorkers, attendanceRecords, weeklyReports).catch(() => {});
+
+      syncStateToServer(updatedWorkers, updatedRecords, updatedWeeklyReports, pettyCashReports, attendancePin, updatedSignatures).catch(() => {});
 
       const savedName = targetUpdated?.name || editWorkerName.trim();
       setEditingWorker(null);
@@ -4923,8 +5070,10 @@ export function AbsensiHarianNmsa({
       if (fbResult.savedToCloud) {
         showWorkerFeedbackNotice({
           type: "success",
-          text: `Perubahan data "${savedName}" berhasil disimpan ke Firebase Firestore.`,
-          subtext: `Request Firebase: +${fbResult.writesUsed} write dipakai • Kuota write hari ini: ${metrics.writes.toLocaleString("id-ID")}/${metrics.maxDailyWrites.toLocaleString("id-ID")}.`,
+          text: isIdChanged
+            ? `Data & ID "${savedName}" berhasil diubah (${oldId} → ${cleanNewId}) dan disimpan ke Firebase Firestore.`
+            : `Perubahan data "${savedName}" berhasil disimpan ke Firebase Firestore.`,
+          subtext: `Request Firebase: +${fbResult.writesUsed} write${fbResult.deletesUsed ? ` & +${fbResult.deletesUsed} delete` : ""} dipakai • Kuota write hari ini: ${metrics.writes.toLocaleString("id-ID")}/${metrics.maxDailyWrites.toLocaleString("id-ID")}.`,
         });
       } else {
         showWorkerFeedbackNotice({
@@ -4933,6 +5082,135 @@ export function AbsensiHarianNmsa({
           subtext: fbResult.quotaExceeded
             ? `Kuota write harian Firebase penuh (${metrics.writes.toLocaleString("id-ID")}/${metrics.maxDailyWrites.toLocaleString("id-ID")}).`
             : fbResult.error || "Silakan cek koneksi atau status login Firebase Anda.",
+        });
+      }
+    } finally {
+      setIsSavingWorkerToFirebase(false);
+    }
+  };
+
+  const handleExecuteResequenceIds = async () => {
+    if (isSavingWorkerToFirebase || !hoIdSequenceGapInfo.hasGap) return;
+    lastUserInteractionTimeRef.current = Date.now();
+    setIsSavingWorkerToFirebase(true);
+
+    try {
+      const oldToNewMap = new Map<string, string>();
+      const newEmpNoMap = new Map<string, string>();
+      const replacedOldIds: string[] = [];
+      const changedWorkerIds: string[] = [];
+
+      stableActiveWorkers.forEach((w, idx) => {
+        const order = idx + 1;
+        const nextId = "W" + String(order).padStart(2, "0");
+        const existingEmpNo = (w.employeeNumber || w.nik || "").trim();
+        const nextEmpNo = existingEmpNo || `NMSA-${String(order).padStart(3, "0")}`;
+        oldToNewMap.set(w.id, nextId);
+        newEmpNoMap.set(w.id, nextEmpNo);
+        if (w.id !== nextId) {
+          replacedOldIds.push(w.id);
+          changedWorkerIds.push(nextId);
+        } else if (!existingEmpNo) {
+          changedWorkerIds.push(nextId);
+        }
+      });
+
+      const updatedWorkers = workers
+        .map((w) => {
+          if (w.isActive === false || w.workerCategory === "lapangan") return w;
+          const mappedId = oldToNewMap.get(w.id) || w.id;
+          const mappedEmpNo = newEmpNoMap.get(w.id) || w.employeeNumber || w.nik;
+          if (mappedId === w.id && mappedEmpNo === w.employeeNumber && mappedEmpNo === w.nik) return w;
+          return {
+            ...w,
+            id: mappedId,
+            employeeNumber: mappedEmpNo,
+            nik: mappedEmpNo,
+            updatedAt: Date.now(),
+          };
+        })
+        .sort((a, b) => (a.id || "").localeCompare(b.id || "", undefined, { numeric: true }));
+
+      const mergedRecMap = new Map<string, AttendanceRecord>();
+      attendanceRecords.forEach((r) => {
+        const mappedId = oldToNewMap.get(r.workerId) || r.workerId;
+        const existingRec = mergedRecMap.get(mappedId);
+        if (!existingRec) {
+          mergedRecMap.set(mappedId, { ...r, workerId: mappedId });
+        } else {
+          mergedRecMap.set(mappedId, {
+            ...existingRec,
+            workerId: mappedId,
+            attendance: { ...(existingRec.attendance || {}), ...(r.attendance || {}) },
+            customStatus: { ...(existingRec.customStatus || {}), ...(r.customStatus || {}) },
+            reasons: { ...(existingRec.reasons || {}), ...(r.reasons || {}) },
+            signatures: { ...(existingRec.signatures || {}), ...(r.signatures || {}) },
+            dateUpdatedAt: { ...(existingRec.dateUpdatedAt || {}), ...(r.dateUpdatedAt || {}) },
+          });
+        }
+      });
+      const updatedRecords = Array.from(mergedRecMap.values());
+
+      const updatedWeeklyReports = weeklyReports.map((rep) => ({
+        ...rep,
+        records: (rep.records || []).map((rec) => {
+          const mappedId = oldToNewMap.get(rec.workerId);
+          return mappedId ? { ...rec, workerId: mappedId } : rec;
+        }),
+      }));
+
+      const nextSignatures: Record<string, string> = {};
+      Object.entries(signatures || {}).forEach(([k, v]) => {
+        const mappedKey = oldToNewMap.get(k) || k;
+        nextSignatures[mappedKey] = v;
+      });
+
+      setWorkers(updatedWorkers);
+      setAttendanceRecords(updatedRecords);
+      setWeeklyReports(updatedWeeklyReports);
+      setSignatures(nextSignatures);
+      setBulkSentStatus((prev) => {
+        const next: Record<string, boolean> = {};
+        Object.entries(prev).forEach(([k, v]) => {
+          const mappedKey = oldToNewMap.get(k) || k;
+          next[mappedKey] = v;
+        });
+        return next;
+      });
+
+      try {
+        localStorage.setItem("karyawan_uang_makan", JSON.stringify(updatedWorkers));
+        localStorage.setItem("workers_v1", JSON.stringify(updatedWorkers));
+        localStorage.setItem("absensi_uang_makan_records", JSON.stringify(updatedRecords));
+        localStorage.setItem("laporan_uang_makan_log", JSON.stringify(updatedWeeklyReports));
+        localStorage.setItem("weekly_reports_nmsa", JSON.stringify(updatedWeeklyReports));
+        localStorage.setItem("weekly_reports", JSON.stringify(updatedWeeklyReports));
+        localStorage.setItem("weekly_signatures_v1", JSON.stringify(nextSignatures));
+        window.dispatchEvent(new CustomEvent("nmsa-workers-updated", { detail: { workers: updatedWorkers } }));
+      } catch (_) {}
+
+      const fbResult = await syncWorkerIdChangesToFirestoreWithStatus({
+        workersList: updatedWorkers,
+        replacedOldIds,
+        changedWorkerIds,
+        attendanceRecords: updatedRecords,
+        weeklyReports: updatedWeeklyReports,
+      });
+      syncStateToServer(updatedWorkers, updatedRecords, updatedWeeklyReports, pettyCashReports, attendancePin, nextSignatures).catch(() => {});
+
+      setResequenceConfirmModalOpen(false);
+      const metrics = getFirestoreQuotaMetrics();
+      if (fbResult.savedToCloud) {
+        showWorkerFeedbackNotice({
+          type: "success",
+          text: `ID & Nomor Karyawan HO berhasil dirapikan berurutan (W01–W${String(stableActiveWorkers.length).padStart(2, "0")}) dan tersimpan di Firebase.`,
+          subtext: `Request Firebase: +${fbResult.writesUsed} write dipakai • Kuota write hari ini: ${metrics.writes.toLocaleString("id-ID")}/${metrics.maxDailyWrites.toLocaleString("id-ID")}.`,
+        });
+      } else {
+        showWorkerFeedbackNotice({
+          type: "warning",
+          text: "Urutan ID & Nomor Karyawan diperbarui di perangkat ini, namun sinkronisasi ke Firebase Firestore belum selesai.",
+          subtext: fbResult.error || "Periksa koneksi atau status login Firebase Anda.",
         });
       }
     } finally {
@@ -6587,7 +6865,7 @@ export function AbsensiHarianNmsa({
                         Belum Presensi Hari Ini
                       </div>
                       <p className="text-xs text-slate-300 pt-2 leading-relaxed max-w-xs mx-auto">
-                        Silakan verifikasi lokasi Anda terlebih dahulu, masukkan PIN Harian dari Mandor saat briefing pagi, kemudian tekan tombol di bawah.
+                        Silakan verifikasi lokasi Anda berada di sekitar kantor Wisma NH, lalu tekan tombol di bawah untuk melakukan absensi.
                       </p>
                     </div>
 
@@ -6625,7 +6903,7 @@ export function AbsensiHarianNmsa({
                               </div>
                               <p className="text-[11px] text-slate-300 leading-relaxed font-medium">
                                 {isNear 
-                                  ? "Anda berada di area kantor. Silakan masukkan PIN untuk melakukan absensi."
+                                  ? "Anda berada di area kantor Wisma NH. Silakan tekan tombol di bawah untuk melakukan absensi."
                                   : `⚠️ Anda berada di luar radius kantor yang ditentukan (~${Math.round(geoDistance)}m). Silakan berjalan atau berpindah lebih dekat ke titik lokasi kantor (Maks. 150m).`
                                 }
                               </p>
@@ -6672,27 +6950,6 @@ export function AbsensiHarianNmsa({
                         </p>
                       </div>
                     </div>
-
-                    {/* PIN INPUT FIELD (Only shown if enabled by admin policy) */}
-                    {requireDailyPin && (
-                      <div className="max-w-xs mx-auto space-y-1 text-left">
-                        <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider">PIN Presensi Harian</label>
-                        <div className="relative">
-                          <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400">
-                            <Lock className="w-4 h-4" />
-                          </span>
-                          <input
-                            type="password"
-                            inputMode="numeric"
-                            maxLength={6}
-                            placeholder="Masukkan PIN"
-                            value={selfInputPin}
-                            onChange={(e) => setSelfInputPin(e.target.value)}
-                            className="w-full bg-slate-900 border border-slate-700 rounded-xl py-2.5 pl-9 pr-4 text-sm text-center font-bold text-white tracking-widest placeholder:tracking-normal focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                          />
-                        </div>
-                      </div>
-                    )}
 
                     <button
                       onClick={handleSelfSubmitAttendance}
@@ -10898,8 +11155,20 @@ export function AbsensiHarianNmsa({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2.5">
+                  {hoIdSequenceGapInfo.hasGap && (
+                    <button
+                      type="button"
+                      onClick={() => setResequenceConfirmModalOpen(true)}
+                      className="flex items-center gap-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold text-xs px-3.5 py-2 rounded-xl transition cursor-pointer shadow-2xs"
+                      title="Rapikan ID Karyawan yang terlongkap agar berurutan (W01, W02, ...) dan lengkapi Nomor Karyawan"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5 text-amber-600" />
+                      <span>Rapikan Urutan ID &amp; No. Karyawan</span>
+                    </button>
+                  )}
+
                   <button
-                    onClick={() => setShowAddWorkerModal(true)}
+                    onClick={handleOpenAddWorker}
                     className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 active:scale-[0.98] text-white font-bold text-xs px-3.5 py-2 rounded-xl transition cursor-pointer shadow-md shadow-indigo-600/10"
                   >
                     <Plus className="w-4 h-4" />
@@ -11007,7 +11276,7 @@ export function AbsensiHarianNmsa({
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
                   <input
                     type="text"
-                    placeholder="Cari nama, jabatan, ID, atau No. WA..."
+                    placeholder="Cari nama, ID, No. Karyawan, jabatan..."
                     value={workerSearchQuery}
                     onChange={(e) => setWorkerSearchQuery(e.target.value)}
                     className="w-full bg-white border border-slate-200 rounded-lg pl-8 pr-7 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 font-sans"
@@ -11029,7 +11298,7 @@ export function AbsensiHarianNmsa({
                   <thead>
                     <tr className="bg-slate-50 text-slate-500 uppercase tracking-wider font-semibold border-b border-slate-200">
                       <th className="py-3 px-3 text-center w-12">No.</th>
-                      <th className="py-3 px-4">Nama Karyawan</th>
+                      <th className="py-3 px-4">Nama, ID &amp; No. Karyawan</th>
                       <th className="py-3 px-4">Jabatan &amp; Divisi</th>
                       <th className="py-3 px-4">No. Telepon / WA</th>
                       <th className="py-3 px-4 text-center">Status</th>
@@ -11044,15 +11313,15 @@ export function AbsensiHarianNmsa({
                           if (workerFilterTab === "inactive" && worker.isActive !== false) return false;
                           if (workerSearchQuery.trim()) {
                             const q = workerSearchQuery.toLowerCase();
-                            const seqInfo = activeHoSequenceMap.get(worker.id);
                             const matchName = worker.name?.toLowerCase().includes(q);
-                            const matchId =
-                              worker.id?.toLowerCase().includes(q) ||
-                              Boolean(seqInfo?.displayId?.toLowerCase().includes(q));
+                            const matchId = worker.id?.toLowerCase().includes(q);
+                            const matchEmpNo =
+                              worker.employeeNumber?.toLowerCase().includes(q) ||
+                              worker.nik?.toLowerCase().includes(q);
                             const matchRole = worker.role?.toLowerCase().includes(q);
                             const matchDiv = worker.division?.toLowerCase().includes(q);
                             const matchPhone = worker.phoneNumber?.replace(/[^0-9]/g, "").includes(q.replace(/[^0-9]/g, ""));
-                            if (!matchName && !matchId && !matchRole && !matchDiv && !matchPhone) return false;
+                            if (!matchName && !matchId && !matchEmpNo && !matchRole && !matchDiv && !matchPhone) return false;
                           }
                           return true;
                         })
@@ -11084,7 +11353,7 @@ export function AbsensiHarianNmsa({
                       }
 
                       return displayedWorkers.map((worker, rowIdx) => {
-                        const seqInfo = activeHoSequenceMap.get(worker.id);
+                        const empNo = (worker.employeeNumber || worker.nik || "").trim();
                         return (
                       <tr
                         key={worker.id}
@@ -11113,12 +11382,27 @@ export function AbsensiHarianNmsa({
                             )}
                             <div>
                               <div className="font-bold text-slate-900">{worker.name}</div>
-                              <div className="flex flex-col gap-0.5 mt-0.5">
-                                <span className="text-[10px] font-mono text-slate-500 font-medium">
-                                  {worker.isActive !== false && seqInfo
-                                    ? `ID: ${seqInfo.displayId}`
-                                    : `Non-aktif (Arsip: ${worker.id})`}
-                                </span>
+                              <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenEditWorker(worker)}
+                                  className="text-[10px] font-mono bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 border border-slate-200 hover:border-indigo-300 px-1.5 py-0.5 rounded font-semibold transition cursor-pointer"
+                                  title="Klik untuk edit ID Karyawan & Nomor Karyawan"
+                                >
+                                  {worker.isActive !== false ? `ID: ${worker.id}` : `Non-aktif • ID: ${worker.id}`}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenEditWorker(worker)}
+                                  className={`text-[10px] font-mono px-1.5 py-0.5 rounded border transition cursor-pointer font-semibold ${
+                                    empNo
+                                      ? "bg-indigo-50/70 text-indigo-700 border-indigo-200 hover:bg-indigo-100"
+                                      : "bg-amber-50/70 text-amber-700 border-amber-200 hover:bg-amber-100"
+                                  }`}
+                                  title="Klik untuk melengkapi / mengubah Nomor Karyawan"
+                                >
+                                  {empNo ? `No: ${empNo}` : "+ No. Karyawan"}
+                                </button>
                               </div>
                             </div>
                           </div>
@@ -12146,66 +12430,12 @@ export function AbsensiHarianNmsa({
                         </div>
                       </div>
 
-                      {/* KEBIJAKAN PIN HARIAN */}
-                      <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-2">
-                            <Lock className="w-4 h-4 text-indigo-600" />
-                            <h4 className="font-bold text-slate-900 text-xs sm:text-sm">
-                              4. Kebijakan PIN Harian Presensi Mandiri
-                            </h4>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => setRequireDailyPin(!requireDailyPin)}
-                            className={`px-3 py-1 rounded-full text-xs font-bold transition cursor-pointer border ${
-                              requireDailyPin
-                                ? 'bg-indigo-600 text-white border-indigo-700'
-                                : 'bg-slate-200 text-slate-700 border-slate-300'
-                            }`}
-                          >
-                            {requireDailyPin ? 'PIN Wajib' : 'Bebas Tanpa PIN'}
-                          </button>
-                        </div>
-                        <p className="text-xs text-slate-500 leading-relaxed">
-                          {requireDailyPin
-                            ? 'Karyawan diwajibkan memasukkan PIN harian sebelum presensi tercatat di sistem.'
-                            : 'Karyawan dapat langsung menekan tombol absen tanpa perlu mengetikkan PIN harian.'}
-                        </p>
-
-                        {requireDailyPin && (
-                          <div className="flex items-center gap-3 pt-1">
-                            <input
-                              type="text"
-                              maxLength={6}
-                              value={attendancePin}
-                              onChange={(e) => {
-                                const val = e.target.value.replace(/\D/g, "");
-                                setAttendancePin(val);
-                              }}
-                              className="w-28 bg-white border border-slate-300 rounded-xl px-3 py-2 text-center text-sm font-bold text-indigo-700 font-mono focus:ring-2 focus:ring-indigo-500 focus:outline-none shadow-2xs"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const randPin = String(Math.floor(1000 + Math.random() * 9000));
-                                setAttendancePin(randPin);
-                              }}
-                              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-xs transition border border-indigo-200 cursor-pointer"
-                            >
-                              <RefreshCw className="w-3.5 h-3.5" />
-                              <span>Acak PIN Baru</span>
-                            </button>
-                          </div>
-                        )}
-                      </div>
-
                       {/* RADIUS GPS LOKASI */}
                       <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
                         <div className="flex items-center gap-2">
                           <MapPin className="w-4 h-4 text-emerald-600" />
                           <h4 className="font-bold text-slate-900 text-xs sm:text-sm">
-                            5. Toleransi Radius Lokasi Kantor (GPS)
+                            4. Toleransi Radius Lokasi Kantor (GPS)
                           </h4>
                         </div>
                         <p className="text-xs text-slate-500 leading-relaxed">
@@ -12897,8 +13127,44 @@ export function AbsensiHarianNmsa({
 
                 <form 
                   onSubmit={handleAddWorker} 
-                  className="p-6 space-y-4"
+                  className="p-6 space-y-3.5 max-h-[82vh] overflow-y-auto"
                 >
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        ID Karyawan <span className="text-rose-500">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="Mis. W07"
+                        value={newWorkerId}
+                        onChange={(e) => {
+                          setNewWorkerId(e.target.value.toUpperCase());
+                          setAddWorkerIdError("");
+                        }}
+                        className="w-full bg-slate-50 border border-slate-250 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-500 font-mono font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Nomor Karyawan
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Mis. NMSA-007"
+                        value={newWorkerEmployeeNumber}
+                        onChange={(e) => setNewWorkerEmployeeNumber(e.target.value)}
+                        className="w-full bg-slate-50 border border-slate-250 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-500 font-mono font-semibold"
+                      />
+                    </div>
+                  </div>
+                  {addWorkerIdError && (
+                    <div className="text-[11px] font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
+                      {addWorkerIdError}
+                    </div>
+                  )}
+
                   <div>
                     <label className="block text-xs font-semibold text-slate-600 mb-1">Nama Lengkap Karyawan HO <span className="text-rose-500">*</span></label>
                     <input
@@ -13036,9 +13302,7 @@ export function AbsensiHarianNmsa({
                   <div>
                     <h3 className="font-bold text-slate-900 font-display text-base">Edit Data Karyawan HO</h3>
                     <p className="text-xs text-slate-500 mt-0.5 font-mono">
-                      {editingWorker.isActive !== false && activeHoSequenceMap.get(editingWorker.id)
-                        ? `ID: ${activeHoSequenceMap.get(editingWorker.id)!.displayId}`
-                        : `Arsip: ${editingWorker.id}`}
+                      {`ID: ${editingWorker.id}${(editingWorker.employeeNumber || editingWorker.nik) ? ` • No: ${editingWorker.employeeNumber || editingWorker.nik}` : ""}`}
                     </p>
                   </div>
                   <button 
@@ -13049,7 +13313,48 @@ export function AbsensiHarianNmsa({
                   </button>
                 </div>
 
-                <form onSubmit={handleSaveEditWorker} className="p-6 space-y-4">
+                <form onSubmit={handleSaveEditWorker} className="p-6 space-y-3.5 max-h-[82vh] overflow-y-auto">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        ID Karyawan <span className="text-rose-500">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="Mis. W07"
+                        value={editWorkerId}
+                        onChange={(e) => {
+                          setEditWorkerId(e.target.value.toUpperCase());
+                          setEditWorkerIdError("");
+                        }}
+                        className="w-full bg-slate-50 border border-slate-250 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-500 font-mono font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        Nomor Karyawan
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Mis. NMSA-006"
+                        value={editWorkerEmployeeNumber}
+                        onChange={(e) => setEditWorkerEmployeeNumber(e.target.value)}
+                        className="w-full bg-slate-50 border border-slate-250 rounded-lg px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-500 font-mono font-semibold"
+                      />
+                    </div>
+                  </div>
+                  {editWorkerId !== editingWorker.id && (
+                    <div className="text-[11px] text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-lg px-2.5 py-1.5">
+                      ID berubah <strong>{editingWorker.id} → {editWorkerId || "..."}</strong>: seluruh riwayat absensi, laporan mingguan, dan paraf otomatis dipindahkan ke ID baru.
+                    </div>
+                  )}
+                  {editWorkerIdError && (
+                    <div className="text-[11px] font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
+                      {editWorkerIdError}
+                    </div>
+                  )}
+
                   <div>
                     <label className="block text-xs font-semibold text-slate-600 mb-1">Nama Lengkap <span className="text-rose-500">*</span></label>
                     <input
@@ -13174,9 +13479,7 @@ export function AbsensiHarianNmsa({
                 <div className="px-3.5 py-2 border-b border-slate-100 bg-slate-50/70">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono text-[10px] text-slate-500">
-                      {isActive && activeHoSequenceMap.get(targetWorker.id)
-                        ? `ID: ${activeHoSequenceMap.get(targetWorker.id)!.displayId}`
-                        : `Arsip: ${targetWorker.id}`}
+                      {`ID: ${targetWorker.id}${(targetWorker.employeeNumber || targetWorker.nik) ? ` • ${targetWorker.employeeNumber || targetWorker.nik}` : ""}`}
                     </span>
                     <span
                       className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
@@ -13241,6 +13544,114 @@ export function AbsensiHarianNmsa({
             );
           })()}
 
+        {/* MODAL KONFIRMASI RAPIKAN URUTAN ID & NOMOR KARYAWAN */}
+        {resequenceConfirmModalOpen &&
+          (() => {
+            const qMetrics = getFirestoreQuotaMetrics();
+            const quotaFull = isFirestoreQuotaExceeded() || qMetrics.isQuotaExceeded;
+            return createPortal(
+              <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-[9999]">
+                <div className="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden">
+                  <div className="px-5 py-4 border-b bg-amber-50 border-amber-100 flex items-center justify-between">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center">
+                        <RefreshCw className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <h3 className="font-bold text-slate-900 text-sm">Rapikan Urutan ID &amp; Nomor Karyawan</h3>
+                        <p className="text-[11px] text-slate-500">
+                          Menyamakan urutan ID aktif (W01–W{String(stableActiveWorkers.length).padStart(2, "0")}) &amp; melengkapi Nomor Karyawan
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => !isSavingWorkerToFirebase && setResequenceConfirmModalOpen(false)}
+                      className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="p-5 space-y-3.5 text-xs text-slate-700">
+                    <div className="max-h-56 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100">
+                      {hoIdSequenceGapInfo.mappings.map((m) => (
+                        <div key={`${m.oldId}-${m.name}`} className="px-3.5 py-2 flex items-center justify-between gap-2 bg-white">
+                          <div className="font-semibold text-slate-900 truncate">{m.name}</div>
+                          <div className="flex items-center gap-2 font-mono text-[11px] shrink-0">
+                            {m.oldId !== m.newId ? (
+                              <span className="bg-indigo-50 text-indigo-800 border border-indigo-200 px-1.5 py-0.5 rounded font-bold">
+                                {m.oldId} &rarr; {m.newId}
+                              </span>
+                            ) : (
+                              <span className="bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-semibold">
+                                ID: {m.newId}
+                              </span>
+                            )}
+                            <span className="bg-emerald-50 text-emerald-800 border border-emerald-200 px-1.5 py-0.5 rounded font-semibold">
+                              No: {m.newEmpNo}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-blue-950 text-[11px] leading-relaxed">
+                      Seluruh riwayat absensi, laporan mingguan, dan paraf akan otomatis ikut berpindah ke ID baru tanpa ada data yang hilang.
+                    </div>
+
+                    <div
+                      className={`p-3 rounded-xl border text-[11px] leading-relaxed ${
+                        quotaFull
+                          ? "bg-rose-50 border-rose-300 text-rose-950"
+                          : "bg-amber-50 border-amber-200 text-amber-950"
+                      }`}
+                    >
+                      <div className="font-bold flex items-center gap-1.5 mb-0.5">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span>Peringatan Pemakaian Kuota Firebase Firestore</span>
+                      </div>
+                      <p>
+                        Aksi ini mengirim request sinkronisasi ke Firebase Firestore (`workers_master` &amp; `current_records`). Kuota write hari ini:{" "}
+                        <strong>{qMetrics.writes.toLocaleString("id-ID")} / {qMetrics.maxDailyWrites.toLocaleString("id-ID")}</strong>.
+                      </p>
+                    </div>
+
+                    <div className="flex gap-2.5 pt-1">
+                      <button
+                        type="button"
+                        disabled={isSavingWorkerToFirebase}
+                        onClick={() => setResequenceConfirmModalOpen(false)}
+                        className="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 py-2 rounded-xl font-bold text-xs transition cursor-pointer"
+                      >
+                        Batal
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSavingWorkerToFirebase}
+                        onClick={handleExecuteResequenceIds}
+                        className="flex-1 bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-400 text-white py-2 rounded-xl font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 shadow-sm"
+                      >
+                        {isSavingWorkerToFirebase ? (
+                          <>
+                            <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                            <span>Menyimpan ke Firebase...</span>
+                          </>
+                        ) : (
+                          <>
+                            <CheckCircle className="w-3.5 h-3.5" />
+                            <span>Ya, Rapikan &amp; Simpan</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>,
+              document.body
+            );
+          })()}
+
         {/* KONFIRMASI & PERINGATAN KUOTA FIREBASE (NON-AKTIFKAN / AKTIFKAN / HAPUS KARYAWAN) */}
         {workerConfirmModal &&
           (() => {
@@ -13289,9 +13700,7 @@ export function AbsensiHarianNmsa({
                             : "Aktifkan Kembali Karyawan HO"}
                         </h3>
                         <p className="text-[11px] font-mono text-slate-500">
-                          {worker.isActive !== false && activeHoSequenceMap.get(worker.id)
-                            ? `ID: ${activeHoSequenceMap.get(worker.id)!.displayId}`
-                            : `Arsip: ${worker.id}`}
+                          {`ID: ${worker.id}${(worker.employeeNumber || worker.nik) ? ` • No: ${worker.employeeNumber || worker.nik}` : ""}`}
                         </p>
                       </div>
                     </div>

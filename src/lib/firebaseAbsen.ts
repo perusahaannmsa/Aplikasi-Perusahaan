@@ -20,6 +20,7 @@ import {
   saveWorkerToFirestoreWithStatus,
   deleteWorkerFromFirestore,
   deleteWorkerFromFirestoreWithStatus,
+  syncWorkerIdChangesToFirestoreWithStatus,
   WorkerFirestoreWriteResult,
   saveWorkersListToFirestore,
   subscribeToWorkersMasterFromFirestore,
@@ -49,6 +50,7 @@ export {
   saveWorkerToFirestoreWithStatus,
   deleteWorkerFromFirestore,
   deleteWorkerFromFirestoreWithStatus,
+  syncWorkerIdChangesToFirestoreWithStatus,
   saveWorkersListToFirestore,
   subscribeToWorkersMasterFromFirestore,
   mergeWorkerListsSafely,
@@ -397,6 +399,13 @@ export const loadAttendanceFromFirestore = async (): Promise<{
       if (Array.isArray(wmData?.workers)) {
         workersMasterList.push(...wmData.workers);
       }
+    }
+
+    const hasReusedW07 = workersMasterList.some(
+      (w: any) => w?.id === 'W07' && !String(w?.name || '').toLowerCase().includes('faranabila')
+    );
+    if (hasReusedW07 && deletedIds.includes('W07')) {
+      deletedIds = saveDeletedWorkerIds(deletedIds.filter((id) => id !== 'W07'));
     }
 
     // 1. Load from master document if present

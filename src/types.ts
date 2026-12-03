@@ -209,6 +209,7 @@ export enum TransactionType {
 
 export interface Worker {
   id: string;
+  employeeNumber?: string; // Nomor Karyawan yang mudah diingat & diedit (mis. NMSA-001)
   name: string;
   role: string;
   isActive: boolean;

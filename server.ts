@@ -3218,12 +3218,7 @@ app.post("/api/self-attend", async (req, res) => {
       });
     }
 
-    const serverPin = state.attendancePin || "1234";
-    if (pin && pin !== serverPin) {
-      addLog("DITOLAK_PIN");
-      writeState(state);
-      return res.status(403).json({ error: "PIN presensi salah. Tanyakan PIN harian yang benar pada Mandor lapangan." });
-    }
+    // Kebijakan PIN harian ditiadakan: absensi karyawan hanya membutuhkan kehadiran di sekitar kantor Wisma NH
 
     const records = state.attendanceRecords || [];
 
