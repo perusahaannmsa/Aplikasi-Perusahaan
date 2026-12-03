@@ -45,7 +45,7 @@ service cloud.firestore {
 
     // 4. Data Absensi Harian Terpusat & Dokumen Master Sinkronisasi
     // (current_records, workers_master, internal_memos_master,
-    //  employee_loans_master, monthly_transactions_master, & rep_*)
+    //  employee_loans_master, monthly_transactions_master, kop_surat_links_master, & rep_*)
     match /attendance/{attendanceId} {
       allow list: if isSignedIn();
       allow get, delete: if isSignedIn() && isValidId(attendanceId);

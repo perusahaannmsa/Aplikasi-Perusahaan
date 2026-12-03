@@ -40,10 +40,17 @@ import {
   browserLocalPersistence,
   inMemoryPersistence
 } from 'firebase/auth';
-import { Submission, SubmissionItem, ActivityLog, NpwpRecord, CompanyProfile, InternalMemo, Worker, MonthlyRecurringTransaction, EmployeeLoan, EmployeeLeaveLetter, BupotExemptCompany, Pph23CompanyRule, Pph23CacheMeta } from './types';
+import { Submission, SubmissionItem, ActivityLog, NpwpRecord, CompanyProfile, InternalMemo, Worker, MonthlyRecurringTransaction, EmployeeLoan, EmployeeLeaveLetter, BupotExemptCompany, Pph23CompanyRule, Pph23CacheMeta, SavedKopSuratLink } from './types';
 import { INITIAL_WORKERS } from './constantsAbsen';
 import { isPettyCashSubmission, getPettyCashCustodian, isInvoiceSubmission } from './utils';
 import { hydrateCompanySignersFromServerSettings } from './utils/companySigners';
+import {
+  DEFAULT_SAVED_KOP_SURAT_LINKS,
+  getDeletedKopSuratIds,
+  getSavedKopSuratLinks,
+  saveDeletedKopSuratIds,
+  saveKopSuratLinks,
+} from './utils/memoUtils';
 import { apiFetch } from './utils/backendApi';
 
 export enum OperationType {
@@ -7786,6 +7793,352 @@ export const subscribeToBupotExemptCompaniesFromFirestore = (
 ): (() => void) => {
   // Dinonaktifkan untuk menghemat kuota baca harian Firebase; sinkronisasi menggunakan mode Cache-First.
   return () => {};
+};
+
+// --- Daftar Link Kop Surat Internal Memo (Firestore + Cache + Unified Storage Sync) ---
+const KOP_SURAT_MASTER_DOC_ID = 'kop_surat_links_master';
+const KOP_SURAT_SYNC_META_KEY = 'NMSA_KOP_SURAT_SYNC_META_V1';
+
+interface KopSuratSyncMeta {
+  hydratedFromFirebase: boolean;
+  lastSyncedAt: string | null;
+  lastLocalMutationAt: string | null;
+  pendingSync: boolean;
+}
+
+let hasHydratedKopSuratThisSession = false;
+let inFlightKopSuratLoad: Promise<{
+  links: SavedKopSuratLink[];
+  deletedIds: string[];
+  syncedFromFirestore: boolean;
+}> | null = null;
+
+const readKopSuratSyncMeta = (): KopSuratSyncMeta => {
+  try {
+    const raw = localStorage.getItem(KOP_SURAT_SYNC_META_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        return {
+          hydratedFromFirebase: Boolean(parsed.hydratedFromFirebase),
+          lastSyncedAt: typeof parsed.lastSyncedAt === 'string' ? parsed.lastSyncedAt : null,
+          lastLocalMutationAt: typeof parsed.lastLocalMutationAt === 'string' ? parsed.lastLocalMutationAt : null,
+          pendingSync: Boolean(parsed.pendingSync),
+        };
+      }
+    }
+  } catch (_) {}
+  return {
+    hydratedFromFirebase: false,
+    lastSyncedAt: null,
+    lastLocalMutationAt: null,
+    pendingSync: false,
+  };
+};
+
+const writeKopSuratSyncMeta = (patch: Partial<KopSuratSyncMeta>): KopSuratSyncMeta => {
+  const prev = readKopSuratSyncMeta();
+  const next: KopSuratSyncMeta = {
+    ...prev,
+    ...patch,
+  };
+  try {
+    localStorage.setItem(KOP_SURAT_SYNC_META_KEY, JSON.stringify(next));
+  } catch (_) {}
+  return next;
+};
+
+const mergeKopSuratLists = (
+  primary: SavedKopSuratLink[],
+  secondary: SavedKopSuratLink[],
+  deletedIds: string[]
+): SavedKopSuratLink[] => {
+  const delSet = new Set((deletedIds || []).map(String));
+  const map = new Map<string, SavedKopSuratLink>();
+
+  [primary, secondary].forEach((arr) => {
+    (arr || []).forEach((item) => {
+      if (!item || !item.id || delSet.has(String(item.id))) return;
+      const key = String(item.id);
+      const existing = map.get(key);
+      if (!existing) {
+        map.set(key, item);
+      } else {
+        const tEx = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
+        const tIn = new Date(item.updatedAt || item.createdAt || 0).getTime();
+        map.set(key, tIn > tEx ? { ...existing, ...item } : { ...item, ...existing });
+      }
+    });
+  });
+
+  return Array.from(map.values());
+};
+
+/**
+ * Memuat daftar Link Kop Surat dari Cloud Firestore (attendance/kop_surat_links_master)
+ * dengan perlindungan kuota (maksimal 1 read per sesi browser kecuali dipaksa refresh atau ada pending sync).
+ */
+export const loadKopSuratLinksFromFirestore = async (
+  forceRefresh: boolean = false
+): Promise<{
+  links: SavedKopSuratLink[];
+  deletedIds: string[];
+  syncedFromFirestore: boolean;
+}> => {
+  const localMeta = readKopSuratSyncMeta();
+  const localLinks = getSavedKopSuratLinks();
+  const localDeletedIds = getDeletedKopSuratIds();
+
+  if (!forceRefresh && hasHydratedKopSuratThisSession && !localMeta.pendingSync && localMeta.hydratedFromFirebase) {
+    return {
+      links: localLinks,
+      deletedIds: localDeletedIds,
+      syncedFromFirestore: false,
+    };
+  }
+
+  if (inFlightKopSuratLoad && !forceRefresh) {
+    return inFlightKopSuratLoad;
+  }
+
+  const runner = (async () => {
+    let cloudExists = false;
+    let cloudLinks: SavedKopSuratLink[] = [];
+    let cloudDeletedIds: string[] = [];
+    let cloudUpdatedAt: string | null = null;
+    let readSucceeded = false;
+
+    if (
+      isFirebaseConfigured() &&
+      firestoreDb &&
+      hasAuthenticatedFirebaseUser() &&
+      !isFirestoreQuotaExceeded() &&
+      !isFirestorePermissionDenied() &&
+      !isFirestoreInternalDegraded()
+    ) {
+      try {
+        const masterRef = doc(firestoreDb, 'attendance', KOP_SURAT_MASTER_DOC_ID);
+        const snap = await withTimeout(getDoc(masterRef), 10000, 'Memuat daftar Link Kop Surat');
+        recordFirestoreReads(1);
+        readSucceeded = true;
+        if (snap.exists()) {
+          cloudExists = true;
+          const data = snap.data() || {};
+          cloudLinks = Array.isArray(data.links) ? data.links : [];
+          cloudDeletedIds = Array.isArray(data.deletedIds) ? data.deletedIds.map(String) : [];
+          cloudUpdatedAt = typeof data.updatedAt === 'string' ? data.updatedAt : null;
+        }
+      } catch (err: any) {
+        if (err?.code === 'resource-exhausted' || err?.message?.includes('Quota exceeded')) {
+          markFirestoreQuotaExceeded(err);
+        } else if (isFirestorePermissionError(err)) {
+          markFirestorePermissionDenied(err);
+        } else {
+          markFirestoreInternalAssertion(err);
+          console.warn(`⚠️ Gagal membaca attendance/${KOP_SURAT_MASTER_DOC_ID} dari Firestore:`, err?.message || err);
+        }
+      }
+    }
+
+    // Cadangan server unified-storage (0 read Firebase)
+    let serverLinks: SavedKopSuratLink[] = [];
+    let serverDeletedIds: string[] = [];
+    try {
+      const srvRes = await apiFetch('/api/unified-storage?scope=kop_surat');
+      if (srvRes.ok) {
+        const srv = await srvRes.json();
+        serverLinks = Array.isArray(srv?.kopSuratLinks) ? srv.kopSuratLinks : [];
+        serverDeletedIds = Array.isArray(srv?.deletedKopSuratIds) ? srv.deletedKopSuratIds.map(String) : [];
+      }
+    } catch (_) {}
+
+    const defaultIdSet = new Set(DEFAULT_SAVED_KOP_SURAT_LINKS.map((d) => d.id));
+    let finalLinks: SavedKopSuratLink[] = localLinks;
+    let finalDeletedIds: string[] = localDeletedIds;
+    let shouldPushBackToCloud = false;
+
+    if (readSucceeded && cloudExists) {
+      const cloudTime = cloudUpdatedAt ? new Date(cloudUpdatedAt).getTime() : 0;
+      const localMutationTime = localMeta.lastLocalMutationAt
+        ? new Date(localMeta.lastLocalMutationAt).getTime()
+        : 0;
+
+      if (localMeta.pendingSync && localMutationTime >= cloudTime) {
+        // Perubahan lokal offline lebih baru daripada Firestore: pertahankan perubahan lokal (tetap hormati deletedIds cloud jika baru)
+        finalDeletedIds = Array.from(new Set([...localDeletedIds, ...cloudDeletedIds])).slice(-200);
+        const delSet = new Set(finalDeletedIds);
+        finalLinks = localLinks.filter((l) => l && l.id && !delSet.has(String(l.id)));
+        shouldPushBackToCloud = true;
+      } else {
+        // Firestore menjadi sumber kebenaran utama (mendukung edit, hapus, ubah default, dan pulihkan default lintas perangkat)
+        finalDeletedIds = cloudDeletedIds;
+        const cloudDelSet = new Set(finalDeletedIds);
+        finalLinks = cloudLinks.filter((l) => l && l.id && !cloudDelSet.has(String(l.id)));
+
+        // Migrasi satu kali: jika browser ini memiliki link custom lokal sebelum fitur sync Firestore aktif
+        // dan link custom tersebut belum pernah dihapus di Firestore, gabungkan lalu dorong ke Firestore
+        if (!localMeta.hydratedFromFirebase) {
+          const unsyncedCustomLocal = localLinks.filter(
+            (item) =>
+              item &&
+              item.id &&
+              !defaultIdSet.has(item.id) &&
+              !cloudDelSet.has(String(item.id)) &&
+              !finalLinks.some((c) => c.id === item.id || c.url.trim() === item.url.trim())
+          );
+          if (unsyncedCustomLocal.length > 0) {
+            finalLinks = mergeKopSuratLists(finalLinks, unsyncedCustomLocal, finalDeletedIds);
+            shouldPushBackToCloud = true;
+          }
+        }
+      }
+    } else if (readSucceeded && !cloudExists) {
+      // Dokumen master belum ada di Firestore: gabungkan lokal + server lalu seed ke Firestore
+      finalDeletedIds = Array.from(new Set([...localDeletedIds, ...serverDeletedIds])).slice(-200);
+      finalLinks = mergeKopSuratLists(localLinks, serverLinks, finalDeletedIds);
+      shouldPushBackToCloud = finalLinks.length > 0 || finalDeletedIds.length > 0;
+    } else {
+      // Firestore sedang tidak tersedia: gabungkan lokal + cadangan server tanpa menghidupkan yang sudah dihapus
+      finalDeletedIds = Array.from(new Set([...localDeletedIds, ...serverDeletedIds])).slice(-200);
+      finalLinks = mergeKopSuratLists(localLinks, serverLinks, finalDeletedIds);
+    }
+
+    saveDeletedKopSuratIds(finalDeletedIds);
+    saveKopSuratLinks(finalLinks);
+
+    const nowIso = new Date().toISOString();
+    if (readSucceeded) {
+      hasHydratedKopSuratThisSession = true;
+      writeKopSuratSyncMeta({
+        hydratedFromFirebase: true,
+        lastSyncedAt: nowIso,
+        pendingSync: shouldPushBackToCloud,
+      });
+    }
+
+    if (shouldPushBackToCloud) {
+      await saveKopSuratLinksToFirestore(finalLinks, finalDeletedIds);
+    }
+
+    return {
+      links: finalLinks,
+      deletedIds: finalDeletedIds,
+      syncedFromFirestore: readSucceeded,
+    };
+  })().finally(() => {
+    inFlightKopSuratLoad = null;
+  });
+
+  if (!forceRefresh) {
+    inFlightKopSuratLoad = runner;
+  }
+  return runner;
+};
+
+/**
+ * Menyimpan seluruh perubahan Link Kop Surat (tambah, edit, hapus, ubah default, pulihkan default)
+ * ke localStorage, server unified-storage, dan Cloud Firestore (attendance/kop_surat_links_master).
+ */
+export const saveKopSuratLinksToFirestore = async (
+  links: SavedKopSuratLink[],
+  explicitDeletedIds?: string[]
+): Promise<{ savedToFirestore: boolean; error?: string }> => {
+  const nowIso = new Date().toISOString();
+  const baseDeleted = explicitDeletedIds !== undefined ? explicitDeletedIds : getDeletedKopSuratIds();
+  const activeIdSet = new Set((links || []).filter((l) => l && l.id).map((l) => String(l.id)));
+  const cleanDeletedIds = Array.from(
+    new Set(baseDeleted.map(String).filter((id) => id && !activeIdSet.has(id)))
+  ).slice(-200);
+  const delSet = new Set(cleanDeletedIds);
+
+  const cleanLinks = cleanUndefined(
+    (links || [])
+      .filter((item) => item && item.id && !delSet.has(String(item.id)))
+      .map((item) => ({
+        ...item,
+        id: String(item.id),
+        name: String(item.name || '').trim(),
+        url: String(item.url || '').trim(),
+        isDefault: Boolean(item.isDefault),
+        createdAt: item.createdAt || nowIso,
+        updatedAt: item.updatedAt || nowIso,
+      }))
+  ) as SavedKopSuratLink[];
+
+  saveDeletedKopSuratIds(cleanDeletedIds);
+  saveKopSuratLinks(cleanLinks);
+  writeKopSuratSyncMeta({
+    hydratedFromFirebase: true,
+    lastLocalMutationAt: nowIso,
+    pendingSync: true,
+  });
+
+  try {
+    apiFetch('/api/unified-storage', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kopSuratLinks: cleanLinks,
+        deletedKopSuratIds: cleanDeletedIds,
+      }),
+    }).catch(() => {});
+  } catch (_) {}
+
+  if (!isFirebaseConfigured() || !firestoreDb) {
+    return { savedToFirestore: false, error: 'Konfigurasi Firebase belum aktif.' };
+  }
+  if (!hasAuthenticatedFirebaseUser()) {
+    return { savedToFirestore: false, error: 'Sesi login Firebase belum aktif; tersimpan lokal sementara.' };
+  }
+  if (isFirestoreQuotaExceeded()) {
+    return { savedToFirestore: false, error: 'Kuota harian Firestore sedang dalam cooldown; tersimpan lokal sementara.' };
+  }
+  if (isFirestorePermissionDenied()) {
+    return { savedToFirestore: false, error: 'Akses Firestore ditolak (periksa izin akun).' };
+  }
+  if (isFirestoreInternalDegraded()) {
+    return { savedToFirestore: false, error: 'Koneksi Firestore sedang memulihkan diri; tersimpan lokal sementara.' };
+  }
+
+  try {
+    const docRef = doc(firestoreDb, 'attendance', KOP_SURAT_MASTER_DOC_ID);
+    await withTimeout(
+      setDoc(
+        docRef,
+        cleanUndefined({
+          links: cleanLinks,
+          deletedIds: cleanDeletedIds,
+          totalLinks: cleanLinks.length,
+          updatedAt: nowIso,
+        }),
+        { merge: true }
+      ),
+      10000,
+      'Menyimpan daftar Link Kop Surat ke Firestore'
+    );
+    recordFirestoreWrites(1);
+    hasHydratedKopSuratThisSession = true;
+    writeKopSuratSyncMeta({
+      hydratedFromFirebase: true,
+      lastSyncedAt: nowIso,
+      lastLocalMutationAt: nowIso,
+      pendingSync: false,
+    });
+    return { savedToFirestore: true };
+  } catch (err: any) {
+    if (err?.code === 'resource-exhausted' || err?.message?.includes('Quota exceeded')) {
+      markFirestoreQuotaExceeded(err);
+    } else if (isFirestorePermissionError(err)) {
+      markFirestorePermissionDenied(err);
+    } else {
+      markFirestoreInternalAssertion(err);
+      console.warn(`⚠️ Gagal menyimpan attendance/${KOP_SURAT_MASTER_DOC_ID} ke Firestore:`, err?.message || err);
+    }
+    return {
+      savedToFirestore: false,
+      error: err?.message || 'Gagal menyinkronkan ke Firestore.',
+    };
+  }
 };
 
 // Load initial config checking

@@ -647,6 +647,7 @@ export interface SavedKopSuratLink {
   url: string;         // Direct link URL (misal: "a" atau "/kop-surat-nmsa-full.png")
   isDefault?: boolean;
   createdAt?: string;
+  updatedAt?: string;
 }
 
 /* ============================================================================

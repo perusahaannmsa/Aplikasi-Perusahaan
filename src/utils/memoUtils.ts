@@ -554,41 +554,59 @@ export const DEFAULT_SAVED_KOP_SURAT_LINKS: SavedKopSuratLink[] = [
   },
 ];
 
-const KOP_LINKS_STORAGE_KEY = 'NMSA_SAVED_KOP_SURAT_LINKS';
-const KOP_LINKS_DELETED_KEY = 'NMSA_DELETED_KOP_SURAT_IDS';
+export const KOP_LINKS_STORAGE_KEY = 'NMSA_SAVED_KOP_SURAT_LINKS';
+export const KOP_LINKS_DELETED_KEY = 'NMSA_DELETED_KOP_SURAT_IDS';
 const KOP_LINKS_V2_MIGRATED_KEY = 'NMSA_KOP_SURAT_LINKS_V2_MIGRATED';
 
 export function getDeletedKopSuratIds(): string[] {
   try {
     const raw = localStorage.getItem(KOP_LINKS_DELETED_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed.map(String) : [];
+    return Array.isArray(parsed) ? Array.from(new Set(parsed.map(String).filter(Boolean))) : [];
   } catch {
     return [];
   }
 }
 
-export function markKopSuratIdDeleted(id: string): void {
+export function saveDeletedKopSuratIds(ids: string[]): string[] {
+  const unique = Array.from(new Set((ids || []).map(String).filter(Boolean))).slice(-200);
   try {
-    const current = new Set(getDeletedKopSuratIds());
-    current.add(id);
-    localStorage.setItem(KOP_LINKS_DELETED_KEY, JSON.stringify(Array.from(current)));
+    localStorage.setItem(KOP_LINKS_DELETED_KEY, JSON.stringify(unique));
   } catch {
     // ignore
   }
+  return unique;
+}
+
+export function markKopSuratIdDeleted(id: string): string[] {
+  if (!id) return getDeletedKopSuratIds();
+  const current = getDeletedKopSuratIds();
+  if (!current.includes(String(id))) {
+    current.push(String(id));
+  }
+  return saveDeletedKopSuratIds(current);
+}
+
+export function unmarkKopSuratIdDeleted(id: string): string[] {
+  if (!id) return getDeletedKopSuratIds();
+  return saveDeletedKopSuratIds(getDeletedKopSuratIds().filter((x) => x !== String(id)));
 }
 
 export function restoreDefaultKopSuratLinks(): SavedKopSuratLink[] {
   try {
-    localStorage.removeItem(KOP_LINKS_DELETED_KEY);
+    const defaultIds = new Set(DEFAULT_SAVED_KOP_SURAT_LINKS.map((d) => d.id));
+    const remainingDeleted = getDeletedKopSuratIds().filter((id) => !defaultIds.has(id));
+    saveDeletedKopSuratIds(remainingDeleted);
+
     const existing = getSavedKopSuratLinks();
     const merged = [...existing];
+    const nowIso = new Date().toISOString();
     DEFAULT_SAVED_KOP_SURAT_LINKS.forEach((def) => {
       const hasSameUrlOrId = merged.some(
         (item) => item.id === def.id || item.url.trim() === def.url.trim()
       );
       if (!hasSameUrlOrId) {
-        merged.push(def);
+        merged.push({ ...def, updatedAt: nowIso });
       }
     });
     saveKopSuratLinks(merged);
@@ -613,7 +631,7 @@ export function getSavedKopSuratLinks(): SavedKopSuratLink[] {
           const seenUrls = new Set<string>();
 
           parsed.forEach((item: SavedKopSuratLink) => {
-            if (!item || !item.id) return;
+            if (!item || !item.id || deletedIds.has(String(item.id))) return;
             const upperName = (item.name || '').toUpperCase();
             // Drop legacy duplicate 'Agro Nusantara Halid' using placeholder NMSA image
             if (item.url === '/kop-surat-nmsa-full.png' && (upperName.includes('AGRO') || upperName.includes('ANH') || upperName.includes('PADI'))) {
@@ -648,7 +666,7 @@ export function getSavedKopSuratLinks(): SavedKopSuratLink[] {
           localStorage.setItem(KOP_LINKS_STORAGE_KEY, JSON.stringify(upgraded));
           return upgraded;
         }
-        return parsed;
+        return parsed.filter((item: SavedKopSuratLink) => item && item.id && !deletedIds.has(String(item.id)));
       }
     }
 
@@ -664,7 +682,11 @@ export function getSavedKopSuratLinks(): SavedKopSuratLink[] {
 
 export function saveKopSuratLinks(links: SavedKopSuratLink[]): void {
   try {
-    localStorage.setItem(KOP_LINKS_STORAGE_KEY, JSON.stringify(links));
+    const cleanList = Array.isArray(links) ? links : [];
+    const activeIds = new Set(cleanList.map((l) => String(l.id)));
+    const remainingDeleted = getDeletedKopSuratIds().filter((id) => !activeIds.has(id));
+    saveDeletedKopSuratIds(remainingDeleted);
+    localStorage.setItem(KOP_LINKS_STORAGE_KEY, JSON.stringify(cleanList));
     localStorage.setItem(KOP_LINKS_V2_MIGRATED_KEY, 'true');
   } catch (e) {
     console.error('Failed to save kop surat links:', e);

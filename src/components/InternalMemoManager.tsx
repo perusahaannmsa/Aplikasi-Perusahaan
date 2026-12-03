@@ -18,6 +18,8 @@ import {
   isMemoWithoutKopSurat,
   getSavedKopSuratLinks,
   saveKopSuratLinks,
+  getDeletedKopSuratIds,
+  unmarkKopSuratIdDeleted,
   findKopSuratNameByUrl,
   compareMemosByNumber,
   sortInternalMemos,
@@ -38,6 +40,8 @@ import {
   getInternalMemosFromFirestore,
   subscribeToInternalMemosFromFirestore,
   deleteInternalMemoFromFirestore,
+  loadKopSuratLinksFromFirestore,
+  saveKopSuratLinksToFirestore,
 } from '../firebase';
 import { InternalMemoDocument } from './InternalMemoDocument';
 import { ManageBankAccountsModal } from './ManageBankAccountsModal';
@@ -211,7 +215,19 @@ export const InternalMemoManager: React.FC<InternalMemoManagerProps> = ({
       }
     };
 
+    const syncKopSuratFromCloud = async () => {
+      try {
+        const res = await loadKopSuratLinksFromFirestore();
+        if (isMounted && Array.isArray(res?.links)) {
+          setSavedKopLinks(res.links);
+        }
+      } catch (err) {
+        console.warn('Error syncing Kop Surat links on mount:', err);
+      }
+    };
+
     syncMemosFromCloud();
+    syncKopSuratFromCloud();
 
     const unsubscribe = subscribeToInternalMemosFromFirestore((cloudMemos) => {
       if (!isMounted) return;
@@ -225,6 +241,21 @@ export const InternalMemoManager: React.FC<InternalMemoManagerProps> = ({
       unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    if (!isKopModalOpen) return;
+    let active = true;
+    loadKopSuratLinksFromFirestore(false)
+      .then((res) => {
+        if (active && Array.isArray(res?.links)) {
+          setSavedKopLinks(res.links);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isKopModalOpen]);
 
   // When memos list updates, if user is on a fresh new draft, keep nomorMemo aligned with latest per-company sequence
   useEffect(() => {
@@ -670,9 +701,13 @@ export const InternalMemoManager: React.FC<InternalMemoManagerProps> = ({
     setTimeout(() => setSaveSuccessMsg(''), 3500);
   };
 
-  const handleSaveKopLinks = (updated: SavedKopSuratLink[]) => {
+  const handleSaveKopLinks = async (
+    updated: SavedKopSuratLink[],
+    options?: { deletedIds?: string[] }
+  ): Promise<{ savedToFirestore: boolean; error?: string }> => {
     setSavedKopLinks(updated);
     saveKopSuratLinks(updated);
+    return await saveKopSuratLinksToFirestore(updated, options?.deletedIds);
   };
 
   const handleSelectKopLink = (link: SavedKopSuratLink) => {
@@ -1068,14 +1103,16 @@ export const InternalMemoManager: React.FC<InternalMemoManagerProps> = ({
       }
     });
 
-    // Always ensure presets PT NMSA, PT IPN, PT NH are available in the tabs
+    // Always ensure non-deleted presets PT NMSA, PT IPN, PT NH are available in the tabs
+    const deletedKopIds = new Set(getDeletedKopSuratIds());
     const defaultCompanies = [
-      { id: 'kop-resmi-nmsa', name: 'PT. Nusantara Mineral Sukses Abadi', shortName: 'PT NMSA', icon: '🏢', prefix: 'IM-NMSA', url: OFFICIAL_KOP_SURAT_IMAGE_URL, isDefault: true },
-      { id: 'kop-ipn', name: 'PT. Industri Padi Nusantara', shortName: 'PT IPN', icon: '🌾', prefix: 'IM-IPN', url: DEFAULT_IPN_KOP_SURAT_URL },
-      { id: 'kop-nh', name: 'PT. Nusantara Halid', shortName: 'PT NH', icon: '🌴', prefix: 'IM-NH', url: DEFAULT_NH_KOP_SURAT_URL },
+      { id: 'kop-resmi-nmsa', kopId: 'kop-nmsa-resmi', name: 'PT. Nusantara Mineral Sukses Abadi', shortName: 'PT NMSA', icon: '🏢', prefix: 'IM-NMSA', url: OFFICIAL_KOP_SURAT_IMAGE_URL, isDefault: true },
+      { id: 'kop-ipn', kopId: 'kop-ipn', name: 'PT. Industri Padi Nusantara', shortName: 'PT IPN', icon: '🌾', prefix: 'IM-IPN', url: DEFAULT_IPN_KOP_SURAT_URL },
+      { id: 'kop-nh', kopId: 'kop-nh', name: 'PT. Nusantara Halid', shortName: 'PT NH', icon: '🌴', prefix: 'IM-NH', url: DEFAULT_NH_KOP_SURAT_URL },
     ];
 
     defaultCompanies.forEach((def) => {
+      if (deletedKopIds.has(def.kopId)) return;
       if (!tabsMap.has(def.id)) {
         tabsMap.set(def.id, {
           id: def.id,
@@ -3463,9 +3500,15 @@ export const InternalMemoManager: React.FC<InternalMemoManagerProps> = ({
         dynamicTabs={dynamicKopTabs}
         onConfirmMove={handleConfirmMoveMemo}
         onAddNewKopLink={(newLink) => {
-          const updated = [...savedKopLinks, newLink];
-          setSavedKopLinks(updated);
-          saveKopSuratLinks(updated);
+          const nowIso = new Date().toISOString();
+          const enrichedLink: SavedKopSuratLink = {
+            ...newLink,
+            createdAt: newLink.createdAt || nowIso,
+            updatedAt: newLink.updatedAt || nowIso,
+          };
+          const updated = [...savedKopLinks, enrichedLink];
+          const nextDeletedIds = unmarkKopSuratIdDeleted(enrichedLink.id);
+          void handleSaveKopLinks(updated, { deletedIds: nextDeletedIds });
         }}
       />
     </div>

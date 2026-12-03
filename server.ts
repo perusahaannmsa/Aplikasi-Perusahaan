@@ -2643,6 +2643,10 @@ app.get("/api/unified-storage", (req, res) => {
         scopedPayload.bupotExemptCompanies = state.bupotExemptCompanies || [];
         scopedPayload.deletedBupotExemptIds = state.deletedBupotExemptIds || [];
       }
+      if (requestedScopes.has("kop_surat")) {
+        scopedPayload.kopSuratLinks = state.kopSuratLinks || [];
+        scopedPayload.deletedKopSuratIds = state.deletedKopSuratIds || [];
+      }
       if (requestedScopes.has("app-meta")) {
         scopedPayload.companySettings = state.companySettings || {};
         scopedPayload.googleDrives = filteredDrives;
@@ -2660,6 +2664,8 @@ app.get("/api/unified-storage", (req, res) => {
           projectExpenses: state.projectExpenses || [],
           internalMemos: state.internalMemos || [],
           deletedMemoIds: state.deletedMemoIds || [],
+          kopSuratLinks: state.kopSuratLinks || [],
+          deletedKopSuratIds: state.deletedKopSuratIds || [],
           employeeLoans: state.employeeLoans || [],
           deletedLoanIds: state.deletedLoanIds || [],
           leaveLetters: state.leaveLetters || [],
@@ -2780,6 +2786,13 @@ app.post("/api/unified-storage", (req, res) => {
       state.pph23ObligatedCompanies = incoming.pph23ObligatedCompanies.filter((c: any) => c && c.id && !delObligated.has(String(c.id)));
     }
     if (incoming.internalMemos !== undefined) state.internalMemos = incoming.internalMemos;
+    if (incoming.deletedKopSuratIds !== undefined && Array.isArray(incoming.deletedKopSuratIds)) {
+      state.deletedKopSuratIds = Array.from(new Set(incoming.deletedKopSuratIds.map(String).filter(Boolean))).slice(-200);
+    }
+    if (incoming.kopSuratLinks !== undefined && Array.isArray(incoming.kopSuratLinks)) {
+      const delKop = new Set((state.deletedKopSuratIds || []).map(String));
+      state.kopSuratLinks = incoming.kopSuratLinks.filter((k: any) => k && k.id && !delKop.has(String(k.id)));
+    }
     if (incoming.projects !== undefined) state.projects = incoming.projects;
     if (incoming.projectRab !== undefined) state.projectRab = incoming.projectRab;
     if (incoming.projectExpenses !== undefined) state.projectExpenses = incoming.projectExpenses;

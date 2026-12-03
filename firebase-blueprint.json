@@ -169,6 +169,20 @@
         "updatedAt": { "type": "string" }
       },
       "required": ["id", "companyName"]
+    },
+    "kopSuratLink": {
+      "title": "SavedKopSuratLink",
+      "description": "Saved company letterhead (Kop Surat) image links and aliases for Internal Memo documents.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "url": { "type": "string" },
+        "isDefault": { "type": "boolean" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "name", "url"]
     }
   },
   "firestore": {
@@ -186,7 +200,7 @@
     },
     "attendance": {
       "schema": "attendanceRecord",
-      "description": "Daily employee attendance, weekly meal allowance reports, workers_master, internal_memos_master, employee_loans_master, monthly_transactions_master, bupot_exempt_companies_master, pph23_companies_master, and rep_*."
+      "description": "Daily employee attendance, weekly meal allowance reports, workers_master, internal_memos_master, employee_loans_master, monthly_transactions_master, bupot_exempt_companies_master, pph23_companies_master, kop_surat_links_master, and rep_*."
     },
     "internal_memos": {
       "schema": "internalMemo",

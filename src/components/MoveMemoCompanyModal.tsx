@@ -155,12 +155,14 @@ export const MoveMemoCompanyModal: React.FC<MoveMemoCompanyModalProps> = ({
     e.preventDefault();
     if (!newKopName.trim() || !newKopUrl.trim()) return;
 
+    const nowIso = new Date().toISOString();
     const newLink: SavedKopSuratLink = {
       id: `kop-${Date.now()}`,
       name: newKopName.trim(),
       url: newKopUrl.trim(),
       isDefault: false,
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
+      updatedAt: nowIso,
     };
 
     if (onAddNewKopLink) {

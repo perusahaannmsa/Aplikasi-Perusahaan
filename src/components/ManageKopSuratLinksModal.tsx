@@ -16,16 +16,21 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_NMSA_KOP_SURAT_URL,
+  getDeletedKopSuratIds,
   markKopSuratIdDeleted,
   OFFICIAL_KOP_SURAT_IMAGE_URL,
   restoreDefaultKopSuratLinks,
+  unmarkKopSuratIdDeleted,
 } from '../utils/memoUtils';
 
 interface ManageKopSuratLinksModalProps {
   isOpen: boolean;
   onClose: () => void;
   links: SavedKopSuratLink[];
-  onSaveLinks: (updated: SavedKopSuratLink[]) => void;
+  onSaveLinks: (
+    updated: SavedKopSuratLink[],
+    options?: { deletedIds?: string[] }
+  ) => Promise<{ savedToFirestore: boolean; error?: string } | void> | void;
   activeUrl?: string;
   onSelectLink?: (link: SavedKopSuratLink) => void;
 }
@@ -45,6 +50,7 @@ export const ManageKopSuratLinksModal: React.FC<ManageKopSuratLinksModalProps> =
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [imageLoadError, setImageLoadError] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(false);
 
   useEffect(() => {
     setImageLoadError(false);
@@ -70,8 +76,9 @@ export const ManageKopSuratLinksModal: React.FC<ManageKopSuratLinksModalProps> =
     setImageLoadError(false);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSyncing) return;
     if (!name.trim()) {
       setErrorMsg('Nama / label kop surat wajib diisi (misal: "Kop Surat ANH" atau "Kop Surat Resmi").');
       return;
@@ -81,8 +88,12 @@ export const ManageKopSuratLinksModal: React.FC<ManageKopSuratLinksModalProps> =
       return;
     }
 
+    const nowIso = new Date().toISOString();
     let updated: SavedKopSuratLink[];
+    let nextDeletedIds = getDeletedKopSuratIds();
+
     if (editingId) {
+      nextDeletedIds = unmarkKopSuratIdDeleted(editingId);
       updated = links.map((item) => {
         if (item.id === editingId) {
           return {
@@ -90,46 +101,94 @@ export const ManageKopSuratLinksModal: React.FC<ManageKopSuratLinksModalProps> =
             name: name.trim(),
             url: url.trim(),
             isDefault,
+            updatedAt: nowIso,
           };
         }
-        return isDefault ? { ...item, isDefault: false } : item;
+        return isDefault ? { ...item, isDefault: false, updatedAt: nowIso } : item;
       });
-      setSuccessMsg('Kop surat berhasil diperbarui!');
     } else {
       const newLink: SavedKopSuratLink = {
         id: `kop-${Date.now()}`,
         name: name.trim(),
         url: url.trim(),
         isDefault,
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
+        updatedAt: nowIso,
       };
+      nextDeletedIds = unmarkKopSuratIdDeleted(newLink.id);
       updated = isDefault
-        ? [...links.map((item) => ({ ...item, isDefault: false })), newLink]
+        ? [...links.map((item) => ({ ...item, isDefault: false, updatedAt: nowIso })), newLink]
         : [...links, newLink];
-      setSuccessMsg(`Kop surat "${name.trim()}" berhasil disimpan!`);
     }
 
-    onSaveLinks(updated);
+    const wasEditing = Boolean(editingId);
+    const savedName = name.trim();
     handleCancelEdit();
-    setTimeout(() => setSuccessMsg(''), 3000);
-  };
-
-  const handleDelete = (id: string) => {
-    if (confirm('Apakah Anda yakin ingin menghapus pilihan kop surat ini?')) {
-      markKopSuratIdDeleted(id);
-      const updated = links.filter((item) => item.id !== id);
-      onSaveLinks(updated);
-      if (editingId === id) handleCancelEdit();
-      setSuccessMsg('Kop surat berhasil dihapus.');
-      setTimeout(() => setSuccessMsg(''), 2500);
+    setIsSyncing(true);
+    setErrorMsg('');
+    try {
+      const result = await onSaveLinks(updated, { deletedIds: nextDeletedIds });
+      if (result && result.savedToFirestore === false) {
+        setSuccessMsg(
+          wasEditing
+            ? 'Kop surat diperbarui secara lokal.'
+            : `Kop surat "${savedName}" disimpan secara lokal.`
+        );
+        setErrorMsg(result.error || 'Belum tersinkron ke Firestore.');
+      } else {
+        setSuccessMsg(
+          wasEditing
+            ? 'Kop surat berhasil diperbarui di sistem & Firestore!'
+            : `Kop surat "${savedName}" berhasil disimpan ke sistem & Firestore!`
+        );
+      }
+      setTimeout(() => setSuccessMsg(''), 3500);
+    } finally {
+      setIsSyncing(false);
     }
   };
 
-  const handleRestoreDefaults = () => {
+  const handleDelete = async (id: string) => {
+    if (isSyncing) return;
+    if (confirm('Apakah Anda yakin ingin menghapus pilihan kop surat ini?')) {
+      const nextDeletedIds = markKopSuratIdDeleted(id);
+      const updated = links.filter((item) => item.id !== id);
+      if (editingId === id) handleCancelEdit();
+      setIsSyncing(true);
+      setErrorMsg('');
+      try {
+        const result = await onSaveLinks(updated, { deletedIds: nextDeletedIds });
+        if (result && result.savedToFirestore === false) {
+          setSuccessMsg('Kop surat dihapus secara lokal.');
+          setErrorMsg(result.error || 'Penghapusan belum tersinkron ke Firestore.');
+        } else {
+          setSuccessMsg('Kop surat berhasil dihapus dari daftar & Firestore.');
+        }
+        setTimeout(() => setSuccessMsg(''), 3000);
+      } finally {
+        setIsSyncing(false);
+      }
+    }
+  };
+
+  const handleRestoreDefaults = async () => {
+    if (isSyncing) return;
     const restored = restoreDefaultKopSuratLinks();
-    onSaveLinks(restored);
-    setSuccessMsg('3 Kop Surat default (IPN, NH, NMSA) dipulihkan.');
-    setTimeout(() => setSuccessMsg(''), 2500);
+    const nextDeletedIds = getDeletedKopSuratIds();
+    setIsSyncing(true);
+    setErrorMsg('');
+    try {
+      const result = await onSaveLinks(restored, { deletedIds: nextDeletedIds });
+      if (result && result.savedToFirestore === false) {
+        setSuccessMsg('3 Kop Surat default (IPN, NH, NMSA) dipulihkan secara lokal.');
+        setErrorMsg(result.error || 'Pemulihan belum tersinkron ke Firestore.');
+      } else {
+        setSuccessMsg('3 Kop Surat default (IPN, NH, NMSA) dipulihkan & disimpan ke Firestore.');
+      }
+      setTimeout(() => setSuccessMsg(''), 3000);
+    } finally {
+      setIsSyncing(false);
+    }
   };
 
   return (
@@ -282,10 +341,11 @@ export const ManageKopSuratLinksModal: React.FC<ManageKopSuratLinksModalProps> =
 
               <button
                 type="submit"
-                className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl transition flex items-center gap-1.5 shadow-xs cursor-pointer"
+                disabled={isSyncing}
+                className="px-4 py-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-bold rounded-xl transition flex items-center gap-1.5 shadow-xs cursor-pointer"
               >
                 {editingId ? <Check size={14} /> : <Plus size={14} />}
-                <span>{editingId ? 'Simpan Perubahan' : 'Simpan Kop Surat'}</span>
+                <span>{isSyncing ? 'Menyimpan...' : editingId ? 'Simpan Perubahan' : 'Simpan Kop Surat'}</span>
               </button>
             </div>
           </form>
@@ -419,7 +479,7 @@ export const ManageKopSuratLinksModal: React.FC<ManageKopSuratLinksModalProps> =
         {/* Footer */}
         <div className="px-5 py-3 bg-stone-50 border-t border-stone-200 flex items-center justify-between text-xs">
           <span className="text-stone-500 text-[11px]">
-            Tersimpan di sistem &amp; browser Anda.
+            Tersimpan di sistem, browser &amp; Firestore.
           </span>
           <button
             type="button"
