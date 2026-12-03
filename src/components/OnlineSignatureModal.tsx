@@ -42,7 +42,7 @@ export function OnlineSignatureModal({
   weekStart,
   weekEnd
 }: OnlineSignatureModalProps) {
-  const activeWorkers = workers.filter(w => w.isActive);
+  const activeWorkers = workers.filter(w => w.workerCategory !== "lapangan");
   const [activeTab, setActiveTab] = useState<"karyawan" | "keuangan" | "share">("karyawan");
   const [selectedWorkerId, setSelectedWorkerId] = useState<string>(activeWorkers[0]?.id || "");
   const [currentSignatureDraft, setCurrentSignatureDraft] = useState<string | null>(null);

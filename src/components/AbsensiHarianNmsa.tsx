@@ -86,7 +86,7 @@ import {
 import { Worker, AttendanceRecord, WeeklyReport, PettyCashReport, PettyCashTransaction, TransactionType, BankStatementReport, Submission } from "../types";
 import { INITIAL_WORKERS, INDONESIAN_DAYS, COMMON_CATEGORIES } from "../constantsAbsen";
 import { triggerExcelDownload } from "../lib/excelGenerator";
-import { triggerAttendanceExcelDownload, printWeeklyReportPDF, generateAttendanceExcelBlob } from "../lib/attendanceSheetGenerator";
+import { triggerAttendanceExcelDownload, printWeeklyReportPDF, generateAttendanceExcelBlob, isWorkerIncludedForWeek } from "../lib/attendanceSheetGenerator";
 import { getOrCreateFolder, getOrCreateNestedFolder, uploadFileToDrive, exportAttendanceToGoogleSheet } from "../lib/googleWorkspaceAbsen";
 import { initAuth, googleSignIn, googleSignOut, getFreshGoogleToken, saveGoogleToken, saveAttendanceToFirestore, loadAttendanceFromFirestore, subscribeToAttendanceFromFirestore, clearLegacyAbsenRecordsForDates, loadWorkersFromFirestore, saveWorkerToFirestore, saveWorkerToFirestoreWithStatus, deleteWorkerFromFirestore, deleteWorkerFromFirestoreWithStatus, type WorkerFirestoreWriteResult, saveWorkersListToFirestore, subscribeToWorkersMasterFromFirestore, mergeWorkerListsSafely, getDeletedWorkerIds, saveDeletedWorkerIds, hasAbsenAuthUser } from "../lib/firebaseAbsen";
 import { saveSubmissionToFirestore, saveAbsenDataToFirestore, ensureValidDriveToken, getActiveGoogleDriveAccount, getConnectedDrives, getStoredGoogleDriveToken, getMasterDriveEmail, executeDriveApiWithAutoRefresh, getOrRenewDriveToken, triggerGoogleDriveAutoRefresh, isFirestoreQuotaExceeded, markFirestoreQuotaExceeded, isFirestorePermissionDenied, markFirestorePermissionDenied, isFirestorePermissionError, getFirestoreQuotaMetrics, FirestoreQuotaMetrics, LOCKED_MASTER_DRIVE_EMAIL } from "../firebase";
@@ -316,12 +316,18 @@ function syncWeeklyReportsWithAttendance(
           if (latest.customStatus?.[d]) nextCust[d] = latest.customStatus[d];
           if (latest.reasons?.[d]) nextReasons[d] = latest.reasons[d];
         });
-        nextRepRecords.push({
-          ...latest,
-          attendance: nextAtt,
-          customStatus: nextCust,
-          reasons: nextReasons,
-        });
+        const hasWeekData =
+          Object.keys(nextAtt).length > 0 ||
+          Object.keys(nextCust).length > 0 ||
+          Object.keys(nextReasons).length > 0;
+        if (hasWeekData) {
+          nextRepRecords.push({
+            ...latest,
+            attendance: nextAtt,
+            customStatus: nextCust,
+            reasons: nextReasons,
+          });
+        }
       }
     });
 
@@ -1054,7 +1060,7 @@ export function AbsensiHarianNmsa({
     }
   }, [weeklyReports]);
 
-  const [reportDisplayMode, setReportDisplayMode] = useState<'last3' | 'all'>('all');
+  const [reportDisplayMode, setReportDisplayMode] = useState<'last3' | 'all'>('last3');
 
   // --- Copy / Restore Attendance from Google Drive & Historical Archive States ---
   const [isCopyAttendanceModalOpen, setIsCopyAttendanceModalOpen] = useState<boolean>(false);
@@ -1818,9 +1824,22 @@ export function AbsensiHarianNmsa({
       .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
   }, [hoWorkers]);
 
+  // Peta nomor urut & kode tampilan berurutan (W01, W02, ...) khusus Karyawan HO aktif tanpa celah nomor
+  const activeHoSequenceMap = useMemo(() => {
+    const map = new Map<string, { order: number; displayId: string }>();
+    stableActiveWorkers.forEach((w, idx) => {
+      const order = idx + 1;
+      map.set(w.id, {
+        order,
+        displayId: "W" + String(order).padStart(2, "0"),
+      });
+    });
+    return map;
+  }, [stableActiveWorkers]);
+
   const activeHoWorkerIds = useMemo(() => {
-    return new Set(hoWorkers.filter((w) => w.isActive !== false).map((w) => w.id));
-  }, [hoWorkers]);
+    return new Set(stableActiveWorkers.map((w) => w.id));
+  }, [stableActiveWorkers]);
 
   useEffect(() => { attendanceRecordsRef.current = attendanceRecords; }, [attendanceRecords]);
   useEffect(() => { workersRef.current = workers; }, [workers]);
@@ -2015,6 +2034,25 @@ export function AbsensiHarianNmsa({
     return dates;
   };
   const weekDates = getDatesOfWeek();
+
+  // Karyawan HO yang tampil pada minggu terpilih:
+  // - Karyawan aktif selalu tampil
+  // - Karyawan yang dinonaktifkan di tengah minggu TETAP tampil di minggu penonaktifannya dan otomatis hilang minggu depan
+  const stableWeekWorkers = useMemo(() => {
+    const existingRep = (weeklyReports || []).find((rep) => rep.weekStartDate === weekStart);
+    const combinedRecords = [
+      ...(attendanceRecords || []),
+      ...(existingRep?.records || []),
+    ];
+    return hoWorkers
+      .filter((w) => isWorkerIncludedForWeek(w, weekStart, weekDates, combinedRecords))
+      .slice()
+      .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
+  }, [hoWorkers, weekStart, weekDates, attendanceRecords, weeklyReports]);
+
+  const weekIncludedHoWorkerIds = useMemo(() => {
+    return new Set(stableWeekWorkers.map((w) => w.id));
+  }, [stableWeekWorkers]);
 
   // --- PDF Petty Cash OCR States ---
   const [fileToUpload, setFileToUpload] = useState<File | null>(null);
@@ -3637,7 +3675,7 @@ export function AbsensiHarianNmsa({
   );
 
   const handleSubmitFridayReport = () => {
-    const activeHoWorkers = hoWorkers.filter((w) => w.isActive !== false);
+    const activeHoWorkers = stableWeekWorkers;
     if (activeHoWorkers.length === 0) {
       setCopyStatusMessage({
         type: "error",
@@ -3672,8 +3710,8 @@ export function AbsensiHarianNmsa({
     setIsSendingFridayDrive(true);
 
     try {
-      // Generate filtered records for this week (hanya 5 hari periode ini & Karyawan HO aktif)
-      const activeHoWorkers = hoWorkers.filter((w) => w.isActive !== false);
+      // Generate filtered records for this week (5 hari periode ini; karyawan non-aktif tengah minggu tetap masuk sampai akhir minggu ini)
+      const activeHoWorkers = stableWeekWorkers;
       const activeWorkerIds = new Set(activeHoWorkers.map((w) => w.id));
       const thisWeeksRecords = attendanceRecords
         .filter((r) => activeWorkerIds.has(r.workerId))
@@ -3866,7 +3904,16 @@ export function AbsensiHarianNmsa({
 
     const weekStart = report.weekStartDate;
     const weekEnd = report.weekEndDate;
-    const activeHoWorkers = hoWorkers.filter((w) => w.isActive !== false);
+    const reportDates = getDatesForWeekStart(weekStart);
+    const activeHoWorkers = hoWorkers
+      .filter((w) =>
+        isWorkerIncludedForWeek(w, weekStart, reportDates, [
+          ...attendanceRecords,
+          ...(report.records || []),
+        ])
+      )
+      .slice()
+      .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
     const activeHoIds = new Set(activeHoWorkers.map((w) => w.id));
     const currentWeekRecords = attendanceRecords.filter((r) => activeHoIds.has(r.workerId));
 
@@ -3886,7 +3933,7 @@ export function AbsensiHarianNmsa({
           const rows = currentWeekRecords.map((rec, index) => {
             const w = workerMap.get(rec.workerId);
             let totalHadir = 0;
-            const dayStates = weekDates.map((date) => {
+            const dayStates = reportDates.map((date) => {
               const hasAtt = rec.attendance[date] || false;
               if (hasAtt) totalHadir++;
               return hasAtt ? "Hadir" : "Absen";
@@ -4925,10 +4972,26 @@ export function AbsensiHarianNmsa({
     try {
       if (action === "deactivate" || action === "activate") {
         const willBeActive = action === "activate";
+        const todayYmd = formatLocalYYYYMMDD(new Date());
+        const currentWeekMonday = getWeekRange(new Date()).monday;
         let targetToggled: Worker | null = null;
         const updatedWorkers = workers.map((w) => {
           if (w.id === worker.id) {
-            targetToggled = { ...w, isActive: willBeActive, updatedAt: Date.now() };
+            targetToggled = willBeActive
+              ? {
+                  ...w,
+                  isActive: true,
+                  deactivatedDate: undefined,
+                  deactivatedWeekStart: undefined,
+                  updatedAt: Date.now(),
+                }
+              : {
+                  ...w,
+                  isActive: false,
+                  deactivatedDate: todayYmd,
+                  deactivatedWeekStart: currentWeekMonday,
+                  updatedAt: Date.now(),
+                };
             return targetToggled;
           }
           return w;
@@ -4953,7 +5016,7 @@ export function AbsensiHarianNmsa({
             type: willBeActive ? "success" : "info",
             text: willBeActive
               ? `"${worker.name}" diaktifkan kembali & tersimpan di Firebase (masuk daftar Aktif & Uang Makan).`
-              : `"${worker.name}" telah dinonaktifkan & tetap tersimpan di Firebase (tab Non-aktif, keluar dari Uang Makan).`,
+              : `"${worker.name}" telah dinonaktifkan & tersimpan di Firebase (absensi minggu ini tetap ada di laporan minggu ini dan otomatis hilang mulai minggu depan).`,
             subtext: `Request Firebase: +${fbResult.writesUsed} write dipakai • Kuota write hari ini: ${metrics.writes.toLocaleString("id-ID")}/${metrics.maxDailyWrites.toLocaleString("id-ID")}.`,
           });
         } else {
@@ -5401,10 +5464,10 @@ export function AbsensiHarianNmsa({
     }
   };
 
-  // --- Cumulative Stats for Current Week (hanya menghitung Karyawan HO aktif) ---
+  // --- Cumulative Stats for Current Week (mengikuti karyawan yang termasuk di periode minggu terpilih) ---
   const calculateTotalWeeklyUangMakan = () => {
     return attendanceRecords.reduce((sum, r) => {
-      if (!activeHoWorkerIds.has(r.workerId)) return sum;
+      if (!weekIncludedHoWorkerIds.has(r.workerId)) return sum;
       const presentDays = weekDates.filter(k => r.attendance?.[k] && (!r.customStatus || (r.customStatus[k] !== "Meeting" && r.customStatus[k] !== "Izin" && r.customStatus[k] !== "Sakit"))).length;
       return sum + (presentDays * (r.dailyAllowance || globalAllowance || 25000));
     }, 0);
@@ -5412,7 +5475,7 @@ export function AbsensiHarianNmsa({
 
   const calculateTotalAttendanceCount = () => {
     return attendanceRecords.reduce((sum, r) => {
-      if (!activeHoWorkerIds.has(r.workerId)) return sum;
+      if (!weekIncludedHoWorkerIds.has(r.workerId)) return sum;
       const presentDays = weekDates.filter(k => r.attendance?.[k] && (!r.customStatus || (r.customStatus[k] !== "Meeting" && r.customStatus[k] !== "Izin" && r.customStatus[k] !== "Sakit"))).length;
       return sum + presentDays;
     }, 0);
@@ -7976,12 +8039,21 @@ export function AbsensiHarianNmsa({
                         const periodDates = getDatesForWeekStart(mon);
                         const fri = periodDates[4] || mon;
                         const existingReport = weeklyReports.find(r => r.weekStartDate === mon);
+                        const periodWorkers = hoWorkers
+                          .filter((w) =>
+                            isWorkerIncludedForWeek(w, mon, periodDates, [
+                              ...attendanceRecords,
+                              ...(existingReport?.records || []),
+                            ])
+                          )
+                          .slice()
+                          .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
 
                         // Periksa apakah ada MINIMAL 1 data absensi (hadir, alpa, izin, sakit, cuti, meeting, alasan dll.)
                         let hasAnyAttendanceData = false;
 
                         // 1) Cek pada live attendanceRecords
-                        for (const w of activeWorkers) {
+                        for (const w of periodWorkers) {
                           const liveRec = attendanceRecords.find(r => r.workerId === w.id);
                           if (liveRec) {
                             for (const d of periodDates) {
@@ -8031,7 +8103,7 @@ export function AbsensiHarianNmsa({
                         }
 
                         // Susun records absensi yang valid untuk periode ini
-                        const periodRecords: AttendanceRecord[] = activeWorkers.map(w => {
+                        const periodRecords: AttendanceRecord[] = periodWorkers.map(w => {
                           const liveRec = attendanceRecords.find(r => r.workerId === w.id);
                           const histRec = existingReport?.records?.find(r => r.workerId === w.id);
                           const attCopy: Record<string, boolean> = {};
@@ -8503,8 +8575,7 @@ export function AbsensiHarianNmsa({
                           type="button"
                           onClick={() => {
                             setIsAttendanceActionsOpen(false);
-                            const activeWorkerIds = new Set(hoWorkers.filter(w => w.isActive !== false).map(w => w.id));
-                            const liveRecords = attendanceRecords.filter((r) => activeWorkerIds.has(r.workerId));
+                            const liveRecords = attendanceRecords.filter((r) => weekIncludedHoWorkerIds.has(r.workerId));
                             const liveReport: WeeklyReport = {
                               id: "LIVE",
                               weekStartDate: weekStart,
@@ -8513,7 +8584,7 @@ export function AbsensiHarianNmsa({
                               isSubmitted: false,
                               submittedAt: new Date().toISOString(),
                             };
-                            printWeeklyReportPDF(liveReport, hoWorkers, signatures);
+                            printWeeklyReportPDF(liveReport, stableWeekWorkers, signatures);
                           }}
                           className="w-full flex items-start gap-3 p-2.5 rounded-xl hover:bg-slate-50 transition text-left cursor-pointer group"
                         >
@@ -8548,7 +8619,7 @@ export function AbsensiHarianNmsa({
                                 Tanda Tangan Online
                               </span>
                               <span className="text-[10px] bg-blue-100 text-blue-800 font-mono font-bold px-1.5 py-0.5 rounded-md">
-                                {hoWorkers.filter(w => w.isActive !== false && !!signatures[w.id]).length}/{hoWorkers.filter(w => w.isActive !== false).length}
+                                {stableWeekWorkers.filter(w => !!signatures[w.id]).length}/{stableWeekWorkers.length}
                               </span>
                             </div>
                             <div className="text-[11px] text-slate-500 leading-tight mt-0.5">
@@ -8635,14 +8706,14 @@ export function AbsensiHarianNmsa({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-sm">
-                    {stableActiveWorkers.length === 0 ? (
+                    {stableWeekWorkers.length === 0 ? (
                       <tr>
                         <td colSpan={10} className="py-12 text-center text-slate-500 text-xs">
                           Belum ada karyawan aktif terdaftar. Silakan tambahkan karyawan baru di tab "Kelola Karyawan".
                         </td>
                       </tr>
                     ) : (
-                      stableActiveWorkers.map((worker, i) => {
+                      stableWeekWorkers.map((worker, i) => {
                         const rec = attendanceRecords.find((r) => r.workerId === worker.id);
 
                         // If record doesn't show yet
@@ -8652,10 +8723,20 @@ export function AbsensiHarianNmsa({
                         });
 
                         return (
-                          <tr key={worker.id} className="hover:bg-slate-50/50 transition">
+                          <tr key={worker.id} className={`transition ${worker.isActive === false ? "bg-amber-50/40 hover:bg-amber-50/70" : "hover:bg-slate-50/50"}`}>
                             <td className="py-4 px-4 text-center text-xs font-mono text-slate-500">{i + 1}</td>
                             <td className="py-4 px-4">
-                              <div className="font-semibold text-slate-900">{worker.name}</div>
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-semibold text-slate-900">{worker.name}</span>
+                                {worker.isActive === false && (
+                                  <span
+                                    className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200"
+                                    title="Dinonaktifkan di tengah minggu ini; tetap masuk rekap Uang Makan minggu ini dan otomatis hilang mulai minggu depan."
+                                  >
+                                    Non-aktif (s/d minggu ini)
+                                  </span>
+                                )}
+                              </div>
                               <div className="text-xs text-slate-500">{worker.role}</div>
                             </td>
                             
@@ -9331,7 +9412,7 @@ export function AbsensiHarianNmsa({
             <OnlineSignatureModal
               isOpen={showSignatureModal}
               onClose={() => setShowSignatureModal(false)}
-              workers={workers}
+              workers={stableWeekWorkers}
               signatures={signatures}
               onSaveSignature={handleSaveSignature}
               onBatchAutoSignAll={handleBatchAutoSignAll}
@@ -10947,6 +11028,7 @@ export function AbsensiHarianNmsa({
                 <table className="w-full text-left text-xs border-collapse">
                   <thead>
                     <tr className="bg-slate-50 text-slate-500 uppercase tracking-wider font-semibold border-b border-slate-200">
+                      <th className="py-3 px-3 text-center w-12">No.</th>
                       <th className="py-3 px-4">Nama Karyawan</th>
                       <th className="py-3 px-4">Jabatan &amp; Divisi</th>
                       <th className="py-3 px-4">No. Telepon / WA</th>
@@ -10956,25 +11038,36 @@ export function AbsensiHarianNmsa({
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-sm">
                     {(() => {
-                      const displayedWorkers = hoWorkers.filter((worker) => {
-                        if (workerFilterTab === "active" && worker.isActive === false) return false;
-                        if (workerFilterTab === "inactive" && worker.isActive !== false) return false;
-                        if (workerSearchQuery.trim()) {
-                          const q = workerSearchQuery.toLowerCase();
-                          const matchName = worker.name?.toLowerCase().includes(q);
-                          const matchId = worker.id?.toLowerCase().includes(q);
-                          const matchRole = worker.role?.toLowerCase().includes(q);
-                          const matchDiv = worker.division?.toLowerCase().includes(q);
-                          const matchPhone = worker.phoneNumber?.replace(/[^0-9]/g, "").includes(q.replace(/[^0-9]/g, ""));
-                          if (!matchName && !matchId && !matchRole && !matchDiv && !matchPhone) return false;
-                        }
-                        return true;
-                      });
+                      const displayedWorkers = hoWorkers
+                        .filter((worker) => {
+                          if (workerFilterTab === "active" && worker.isActive === false) return false;
+                          if (workerFilterTab === "inactive" && worker.isActive !== false) return false;
+                          if (workerSearchQuery.trim()) {
+                            const q = workerSearchQuery.toLowerCase();
+                            const seqInfo = activeHoSequenceMap.get(worker.id);
+                            const matchName = worker.name?.toLowerCase().includes(q);
+                            const matchId =
+                              worker.id?.toLowerCase().includes(q) ||
+                              Boolean(seqInfo?.displayId?.toLowerCase().includes(q));
+                            const matchRole = worker.role?.toLowerCase().includes(q);
+                            const matchDiv = worker.division?.toLowerCase().includes(q);
+                            const matchPhone = worker.phoneNumber?.replace(/[^0-9]/g, "").includes(q.replace(/[^0-9]/g, ""));
+                            if (!matchName && !matchId && !matchRole && !matchDiv && !matchPhone) return false;
+                          }
+                          return true;
+                        })
+                        .slice()
+                        .sort((a, b) => {
+                          const aActive = a.isActive !== false ? 0 : 1;
+                          const bActive = b.isActive !== false ? 0 : 1;
+                          if (aActive !== bActive) return aActive - bActive;
+                          return a.id.localeCompare(b.id, undefined, { numeric: true });
+                        });
 
                       if (displayedWorkers.length === 0) {
                         return (
                           <tr>
-                            <td colSpan={5} className="py-12 text-center text-slate-400 text-xs">
+                            <td colSpan={6} className="py-12 text-center text-slate-400 text-xs">
                               <p className="font-semibold text-slate-600">Tidak ada data Karyawan HO yang sesuai kriteria pencarian atau filter.</p>
                               {workerSearchQuery && (
                                 <button
@@ -10990,7 +11083,9 @@ export function AbsensiHarianNmsa({
                         );
                       }
 
-                      return displayedWorkers.map((worker) => (
+                      return displayedWorkers.map((worker, rowIdx) => {
+                        const seqInfo = activeHoSequenceMap.get(worker.id);
+                        return (
                       <tr
                         key={worker.id}
                         className={
@@ -10999,6 +11094,9 @@ export function AbsensiHarianNmsa({
                             : "hover:bg-slate-50/50 transition-colors"
                         }
                       >
+                        <td className="py-3.5 px-3 text-center text-xs font-mono font-bold text-slate-500">
+                          {rowIdx + 1}
+                        </td>
                         <td className="py-3.5 px-4">
                           <div className="flex items-center gap-3">
                             {worker.photoUrl ? (
@@ -11016,7 +11114,11 @@ export function AbsensiHarianNmsa({
                             <div>
                               <div className="font-bold text-slate-900">{worker.name}</div>
                               <div className="flex flex-col gap-0.5 mt-0.5">
-                                <span className="text-[10px] font-mono text-slate-500 font-medium">ID: {worker.id}</span>
+                                <span className="text-[10px] font-mono text-slate-500 font-medium">
+                                  {worker.isActive !== false && seqInfo
+                                    ? `ID: ${seqInfo.displayId}`
+                                    : `Non-aktif (Arsip: ${worker.id})`}
+                                </span>
                               </div>
                             </div>
                           </div>
@@ -11152,7 +11254,9 @@ export function AbsensiHarianNmsa({
                           </div>
                         </td>
                       </tr>
-                    ))})()}
+                        );
+                      });
+                    })()}
                   </tbody>
                 </table>
               </div>
@@ -11268,7 +11372,7 @@ export function AbsensiHarianNmsa({
                     </div>
                   ) : (
                     <div className="divide-y divide-slate-100">
-                      {custodiansConfig.lapangan.map((personName) => {
+                      {custodiansConfig.lapangan.map((personName, lapIdx) => {
                         const roleLabel = getLapanganWorkerRole(personName, custodiansConfig);
                         const isLapActive = isLapanganWorkerActive(personName, custodiansConfig);
                         const isEditing = editingLapanganTarget?.originalName === personName;
@@ -11353,6 +11457,9 @@ export function AbsensiHarianNmsa({
                             ) : (
                               <>
                                 <div className="flex items-center gap-2.5 flex-wrap min-w-0">
+                                  <span className="text-[11px] font-mono font-bold text-slate-400 w-5 text-center shrink-0">
+                                    {lapIdx + 1}.
+                                  </span>
                                   <span
                                     className={`w-2 h-2 rounded-full shrink-0 ${
                                       isLapActive ? "bg-emerald-500" : "bg-slate-400"
@@ -12928,7 +13035,11 @@ export function AbsensiHarianNmsa({
                 <div className="bg-slate-50 px-6 py-4 border-b border-slate-150 flex items-center justify-between">
                   <div>
                     <h3 className="font-bold text-slate-900 font-display text-base">Edit Data Karyawan HO</h3>
-                    <p className="text-xs text-slate-500 mt-0.5 font-mono">ID: {editingWorker.id}</p>
+                    <p className="text-xs text-slate-500 mt-0.5 font-mono">
+                      {editingWorker.isActive !== false && activeHoSequenceMap.get(editingWorker.id)
+                        ? `ID: ${activeHoSequenceMap.get(editingWorker.id)!.displayId}`
+                        : `Arsip: ${editingWorker.id}`}
+                    </p>
                   </div>
                   <button 
                     onClick={() => setEditingWorker(null)}
@@ -13062,7 +13173,11 @@ export function AbsensiHarianNmsa({
               >
                 <div className="px-3.5 py-2 border-b border-slate-100 bg-slate-50/70">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-[10px] text-slate-500">ID: {targetWorker.id}</span>
+                    <span className="font-mono text-[10px] text-slate-500">
+                      {isActive && activeHoSequenceMap.get(targetWorker.id)
+                        ? `ID: ${activeHoSequenceMap.get(targetWorker.id)!.displayId}`
+                        : `Arsip: ${targetWorker.id}`}
+                    </span>
                     <span
                       className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
                         isActive
@@ -13173,7 +13288,11 @@ export function AbsensiHarianNmsa({
                             ? "Non-aktifkan Karyawan HO"
                             : "Aktifkan Kembali Karyawan HO"}
                         </h3>
-                        <p className="text-[11px] font-mono text-slate-500">ID: {worker.id}</p>
+                        <p className="text-[11px] font-mono text-slate-500">
+                          {worker.isActive !== false && activeHoSequenceMap.get(worker.id)
+                            ? `ID: ${activeHoSequenceMap.get(worker.id)!.displayId}`
+                            : `Arsip: ${worker.id}`}
+                        </p>
                       </div>
                     </div>
                     <button
@@ -13203,9 +13322,10 @@ export function AbsensiHarianNmsa({
                     {isDeactivate && (
                       <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-blue-950 text-[11px] leading-relaxed">
                         <strong>Status Non-aktif Tersimpan di Firebase:</strong> Data karyawan ini{" "}
-                        <strong>tidak dihapus</strong> dan tetap tersimpan di Firebase Firestore (dapat dilihat di tab{" "}
-                        <strong>Non-aktif</strong>), namun otomatis dikeluarkan dari daftar{" "}
-                        <strong>Karyawan Aktif</strong> dan perhitungan <strong>Uang Makan</strong>.
+                        <strong>tidak dihapus</strong> dan dapat{" "}
+                        <strong>diaktifkan kembali kapan saja</strong> melalui tab <strong>Non-aktif</strong>. Absensi &amp; Uang Makan yang sudah tercatat pada{" "}
+                        <strong>minggu ini tetap tampil di laporan minggu ini</strong>, lalu otomatis tidak muncul lagi mulai{" "}
+                        <strong>minggu depan</strong>.
                       </div>
                     )}
 

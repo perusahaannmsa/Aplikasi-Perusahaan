@@ -25,6 +25,41 @@ function getSafeDates(startDateStr: string): string[] {
   return dates;
 }
 
+export function isWorkerIncludedForWeek(
+  worker: Worker,
+  weekStartDate: string,
+  weekDates: string[],
+  records?: AttendanceRecord[]
+): boolean {
+  if (!worker || worker.workerCategory === "lapangan") return false;
+  if (worker.isActive !== false) return true;
+
+  const hasActivityInWeek = (records || []).some((r) => {
+    if (r.workerId !== worker.id) return false;
+    return weekDates.some((d) => {
+      if (r.attendance?.[d] === true) return true;
+      const custom = r.customStatus?.[d];
+      if (typeof custom === "string" && custom.trim() !== "") return true;
+      const reason = r.reasons?.[d];
+      if (typeof reason === "string" && reason.trim() !== "") return true;
+      return false;
+    });
+  });
+
+  if (worker.deactivatedWeekStart) {
+    // Jika dinonaktifkan minggu ini -> tetap tampil di laporan minggu ini
+    if (weekStartDate === worker.deactivatedWeekStart) return true;
+    // Jika minggu depan atau sesudah minggu penonaktifan -> otomatis hilang
+    if (weekStartDate > worker.deactivatedWeekStart) return false;
+    // Jika minggu sebelum penonaktifan -> tampil jika ada riwayat di minggu tersebut
+    return hasActivityInWeek;
+  }
+
+  // Fallback untuk karyawan non-aktif lama tanpa deactivatedWeekStart:
+  // tampil di minggu tersebut hanya jika sudah ada data absen di minggu tersebut
+  return hasActivityInWeek;
+}
+
 export function generateWeeklyReportHTML(
   report: WeeklyReport, 
   workers: Worker[], 
@@ -33,7 +68,9 @@ export function generateWeeklyReportHTML(
 ): string {
   const dates = getSafeDates(report.weekStartDate);
   const dayNames = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat"];
-  const activeHoWorkers = workers.filter((w) => w.isActive !== false && w.workerCategory !== "lapangan");
+  const activeHoWorkers = workers.filter((w) =>
+    isWorkerIncludedForWeek(w, report.weekStartDate, dates, report.records)
+  );
   const workerMap = new Map(activeHoWorkers.map((w) => [w.id, w]));
 
   // Fix duplicated validRecords by grabbing the first one for each workerId
@@ -452,7 +489,9 @@ export async function generateWeeklyReportPDFBlob(
   signatures?: { [workerId: string]: string }
 ): Promise<Blob> {
   const dates = getSafeDates(report.weekStartDate);
-  const activeHoWorkers = (workers || []).filter((w) => w.isActive !== false && w.workerCategory !== "lapangan");
+  const activeHoWorkers = (workers || []).filter((w) =>
+    isWorkerIncludedForWeek(w, report.weekStartDate, dates, report.records)
+  );
   const workerMap = new Map(activeHoWorkers.map((w) => [w.id, w]));
 
   const uniqueRecordsMap = new Map<string, any>();
@@ -758,8 +797,10 @@ export function generateAttendanceExcelBlob(
   const dates = getSafeDates(weekStartDate);
   const dayNames = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat"];
 
-  // Helper mapping (hanya Karyawan HO aktif yang terhitung dalam Uang Makan)
-  const activeHoWorkers = workers.filter((w) => w.isActive !== false && w.workerCategory !== "lapangan");
+  // Helper mapping (Karyawan HO aktif atau yang tercatat pada periode minggu tersebut)
+  const activeHoWorkers = workers.filter((w) =>
+    isWorkerIncludedForWeek(w, weekStartDate, dates, records)
+  );
   const workerMap = new Map(activeHoWorkers.map((w) => [w.id, w]));
 
   const validRecords = records.filter((r) => workerMap.has(r.workerId));

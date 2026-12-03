@@ -65,6 +65,8 @@
         "name": { "type": "string" },
         "role": { "type": "string" },
         "isActive": { "type": "boolean" },
+        "deactivatedDate": { "type": "string" },
+        "deactivatedWeekStart": { "type": "string" },
         "phoneNumber": { "type": "string" },
         "bankName": { "type": "string" },
         "bankAccount": { "type": "string" },

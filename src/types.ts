@@ -212,6 +212,8 @@ export interface Worker {
   name: string;
   role: string;
   isActive: boolean;
+  deactivatedDate?: string; // YYYY-MM-DD saat karyawan dinonaktifkan
+  deactivatedWeekStart?: string; // Senin (YYYY-MM-DD) dari minggu terakhir saat karyawan dinonaktifkan
   division?: string;
   workerCategory?: 'ho' | 'lapangan';
   bankName?: string;

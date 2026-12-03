@@ -5522,17 +5522,21 @@ export const mergeWorkerListsSafely = (
     if (!idStr || deletedSet.has(idStr)) return;
     const existing = map.get(idStr);
     if (!existing) {
+      const resolvedActive = w.isActive ?? true;
       map.set(idStr, {
         ...w,
         id: idStr,
         role: pickBestRole(w.role),
         workerCategory: w.workerCategory || 'ho',
-        isActive: w.isActive ?? true,
+        isActive: resolvedActive,
+        deactivatedDate: resolvedActive ? undefined : (w.deactivatedDate || undefined),
+        deactivatedWeekStart: resolvedActive ? undefined : (w.deactivatedWeekStart || undefined),
       });
     } else {
       const existingTs = Number(existing.updatedAt || 0);
       const incomingTs = Number(w.updatedAt || 0);
       if (incomingTs >= existingTs) {
+        const resolvedActive = w.isActive ?? existing.isActive ?? true;
         map.set(idStr, {
           ...existing,
           ...w,
@@ -5540,12 +5544,15 @@ export const mergeWorkerListsSafely = (
           role: pickBestRole(w.role, existing.role),
           division: w.division || existing.division,
           workerCategory: w.workerCategory || existing.workerCategory || 'ho',
-          isActive: w.isActive ?? existing.isActive ?? true,
+          isActive: resolvedActive,
+          deactivatedDate: resolvedActive ? undefined : (w.deactivatedDate || existing.deactivatedDate || undefined),
+          deactivatedWeekStart: resolvedActive ? undefined : (w.deactivatedWeekStart || existing.deactivatedWeekStart || undefined),
           phoneNumber: w.phoneNumber || existing.phoneNumber,
           bankName: w.bankName || existing.bankName,
           bankAccount: w.bankAccount || existing.bankAccount,
         });
       } else {
+        const resolvedActive = existing.isActive ?? w.isActive ?? true;
         map.set(idStr, {
           ...w,
           ...existing,
@@ -5553,7 +5560,9 @@ export const mergeWorkerListsSafely = (
           role: pickBestRole(existing.role, w.role),
           division: existing.division || w.division,
           workerCategory: existing.workerCategory || w.workerCategory || 'ho',
-          isActive: existing.isActive ?? w.isActive ?? true,
+          isActive: resolvedActive,
+          deactivatedDate: resolvedActive ? undefined : (existing.deactivatedDate || w.deactivatedDate || undefined),
+          deactivatedWeekStart: resolvedActive ? undefined : (existing.deactivatedWeekStart || w.deactivatedWeekStart || undefined),
           phoneNumber: existing.phoneNumber || w.phoneNumber,
           bankName: existing.bankName || w.bankName,
           bankAccount: existing.bankAccount || w.bankAccount,
@@ -5655,11 +5664,15 @@ export const loadWorkersFromFirestore = async (): Promise<Worker[]> => {
           snap.forEach(d => {
             const data = d.data() as Worker;
             if (data && (data.id || d.id) && data.name) {
+              const resolvedActive = data.isActive ?? true;
               cloudDiscreteWorkers.push({
                 id: data.id || d.id,
                 name: data.name,
                 role: data.role || 'Karyawan',
-                isActive: data.isActive ?? true,
+                isActive: resolvedActive,
+                deactivatedDate: resolvedActive ? undefined : (data.deactivatedDate || undefined),
+                deactivatedWeekStart: resolvedActive ? undefined : (data.deactivatedWeekStart || undefined),
+                workerCategory: data.workerCategory || 'ho',
                 division: data.division,
                 bankName: data.bankName,
                 bankAccount: data.bankAccount,
