@@ -154,10 +154,12 @@ import {
   mergeSubmissionsSafely,
   mergeNpwpListsSafely,
   getDeletedNpwpIds,
+  loadKopSuratLinksFromFirestore,
   getActiveFirebaseProjectId,
   withTimeout,
   maskLockedAccountLabel
 } from './firebase';
+import { getSavedKopSuratLinks, saveKopSuratLinks, getDeletedKopSuratIds, saveDeletedKopSuratIds, mergeKopSuratLinksSafely } from './utils/memoUtils';
 import { loadAttendanceFromFirestore, loadWorkersFromFirestore, mergeWorkerListsSafely, getDeletedWorkerIds } from './lib/firebaseAbsen';
 
 import { CleanFirestoreModal } from './components/CleanFirestoreModal';
@@ -1007,6 +1009,16 @@ export default function App() {
                 return merged;
               });
             }
+            if (raw.kopSuratLinks && Array.isArray(raw.kopSuratLinks) && raw.kopSuratLinks.length > 0) {
+              try {
+                const delKop = saveDeletedKopSuratIds([
+                  ...getDeletedKopSuratIds(),
+                  ...((raw.deletedKopSuratIds || []) as string[]).map(String),
+                ]);
+                const mergedKop = mergeKopSuratLinksSafely([raw.kopSuratLinks, getSavedKopSuratLinks()], delKop);
+                saveKopSuratLinks(mergedKop);
+              } catch (_) {}
+            }
             if (raw.projects && Array.isArray(raw.projects) && raw.projects.length > 0) {
               setProjects(raw.projects);
               localStorage.setItem('nmsa_projects_v1', JSON.stringify(raw.projects));
@@ -1668,6 +1680,11 @@ export default function App() {
       return newView;
     });
   };
+
+  useEffect(() => {
+    if (!authUser?.uid) return;
+    loadKopSuratLinksFromFirestore(false).catch(() => {});
+  }, [authUser?.uid]);
 
   // ⚡ Otomatis membaca database penyimpanan di Firebase & menyegarkan token + kuota Google Drive ketika menu dibuka
   useEffect(() => {
