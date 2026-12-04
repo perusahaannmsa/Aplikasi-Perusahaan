@@ -159,7 +159,7 @@ import {
   withTimeout,
   maskLockedAccountLabel
 } from './firebase';
-import { getSavedKopSuratLinks, saveKopSuratLinks, getDeletedKopSuratIds, saveDeletedKopSuratIds, mergeKopSuratLinksSafely } from './utils/memoUtils';
+import { getSavedKopSuratLinks, saveKopSuratLinks, getDeletedKopSuratIds, saveDeletedKopSuratIds } from './utils/memoUtils';
 import { loadAttendanceFromFirestore, loadWorkersFromFirestore, mergeWorkerListsSafely, getDeletedWorkerIds } from './lib/firebaseAbsen';
 
 import { CleanFirestoreModal } from './components/CleanFirestoreModal';
@@ -1011,12 +1011,35 @@ export default function App() {
             }
             if (raw.kopSuratLinks && Array.isArray(raw.kopSuratLinks) && raw.kopSuratLinks.length > 0) {
               try {
+                let pendingKopSync = false;
+                try {
+                  const metaRaw = localStorage.getItem('NMSA_KOP_SURAT_SYNC_META_V1');
+                  if (metaRaw) pendingKopSync = Boolean(JSON.parse(metaRaw)?.pendingSync);
+                } catch (_) {}
+
                 const delKop = saveDeletedKopSuratIds([
                   ...getDeletedKopSuratIds(),
                   ...((raw.deletedKopSuratIds || []) as string[]).map(String),
                 ]);
-                const mergedKop = mergeKopSuratLinksSafely([raw.kopSuratLinks, getSavedKopSuratLinks()], delKop);
-                saveKopSuratLinks(mergedKop);
+                if (!pendingKopSync) {
+                  const delSet = new Set(delKop);
+                  const map = new Map<string, any>();
+                  [raw.kopSuratLinks, getSavedKopSuratLinks()].forEach((arr) => {
+                    (arr || []).forEach((item: any) => {
+                      if (!item || !item.id || delSet.has(String(item.id))) return;
+                      const key = String(item.id);
+                      const existing = map.get(key);
+                      if (!existing) {
+                        map.set(key, item);
+                      } else {
+                        const tEx = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
+                        const tIn = new Date(item.updatedAt || item.createdAt || 0).getTime();
+                        map.set(key, tIn > tEx ? { ...existing, ...item } : { ...item, ...existing });
+                      }
+                    });
+                  });
+                  saveKopSuratLinks(Array.from(map.values()));
+                }
               } catch (_) {}
             }
             if (raw.projects && Array.isArray(raw.projects) && raw.projects.length > 0) {
