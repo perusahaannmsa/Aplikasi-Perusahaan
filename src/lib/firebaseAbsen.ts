@@ -470,13 +470,9 @@ export const loadAttendanceFromFirestore = async (): Promise<{
           const repKey = rep.id || `${rep.weekStartDate}_${rep.weekEndDate}`;
           repMap.set(repKey, rep);
 
-          // Only backfill archived weeks if master attendanceRecords is empty OR the report is strictly older than earliestMasterDate
           const isArchivedOlderWeek = Boolean(
             rep.weekEndDate && earliestMasterDate && rep.weekEndDate < earliestMasterDate
           );
-          if (hasMasterAttendance && !isArchivedOlderWeek) {
-            return;
-          }
 
           if (Array.isArray(rep.records)) {
             rep.records.forEach((rec: any) => {
@@ -490,6 +486,25 @@ export const loadAttendanceFromFirestore = async (): Promise<{
                 signatures: {},
                 dateUpdatedAt: {}
               };
+
+              // Check if this worker already has ANY data or explicit edit timestamps inside this report's week
+              const hasWorkerActivityInWeek = Boolean(
+                rep.weekStartDate &&
+                  rep.weekEndDate &&
+                  (Object.keys(existing.dateUpdatedAt || {}).some(
+                    (d) => d >= rep.weekStartDate && d <= rep.weekEndDate
+                  ) ||
+                    Object.keys(existing.attendance || {}).some(
+                      (d) => existing.attendance[d] === true && d >= rep.weekStartDate && d <= rep.weekEndDate
+                    ) ||
+                    Object.keys(existing.customStatus || {}).some(
+                      (d) => Boolean(existing.customStatus[d]) && d >= rep.weekStartDate && d <= rep.weekEndDate
+                    ))
+              );
+
+              if (hasMasterAttendance && !isArchivedOlderWeek && hasWorkerActivityInWeek) {
+                return;
+              }
 
               if (rec.attendance) {
                 Object.entries(rec.attendance).forEach(([d, val]) => {
@@ -545,11 +560,14 @@ export const loadAttendanceFromFirestore = async (): Promise<{
             }
             if (ab.status === "Hadir" || ab.status === true) {
               existing.attendance[ab.date] = true;
+              existing.dateUpdatedAt[ab.date] = !isNaN(abTs) && abTs > 0 ? abTs : Date.now();
             } else if (ab.status === "Absen") {
               delete existing.attendance[ab.date];
+              existing.dateUpdatedAt[ab.date] = !isNaN(abTs) && abTs > 0 ? abTs : Date.now();
             } else if (ab.status && ab.status !== "Absen") {
               existing.customStatus[ab.date] = ab.status;
               if (ab.reason) existing.reasons[ab.date] = ab.reason;
+              existing.dateUpdatedAt[ab.date] = !isNaN(abTs) && abTs > 0 ? abTs : Date.now();
             }
             if (ab.signature) {
               existing.signatures[ab.date] = ab.signature;

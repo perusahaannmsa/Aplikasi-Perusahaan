@@ -218,16 +218,9 @@ function mergeAttendanceRecordsAuthoritatively(
         mergedDateUpdatedAt[d] = incomingDateTs;
       } else if (localDateTs > incomingDateTs) {
         // Keep newer local cell state (including recent local unchecks)
-      } else if (options?.authoritativeCloud) {
-        if (incomingPresent) mergedAtt[d] = true;
-        else delete mergedAtt[d];
-
-        if (incomingCust) mergedCust[d] = incomingCust;
-        else delete mergedCust[d];
-
-        if (incomingReason) mergedReasons[d] = incomingReason;
-        else delete mergedReasons[d];
       } else {
+        // Both localDateTs and incomingDateTs are 0 (un-timestamped / legacy / self-attend):
+        // NEVER delete existing attendance; preserve union of both sources
         if (incomingPresent) mergedAtt[d] = true;
         if (incomingCust && !mergedCust[d]) mergedCust[d] = incomingCust;
         if (incomingReason && !mergedReasons[d]) mergedReasons[d] = incomingReason;
@@ -2546,7 +2539,7 @@ export function AbsensiHarianNmsa({
     logsList = attendanceLogs,
     methodVal = waMethod,
     hourVal = autoReminderHour,
-    authoritativeDates: string[] = weekDates
+    authoritativeDates: string[] = []
   ) => {
     const activeWorkerIdList = (workersList || []).map((w) => String(w?.id || "").trim()).filter(Boolean);
     const activeWorkerIdSet = new Set(activeWorkerIdList);
@@ -2579,7 +2572,7 @@ export function AbsensiHarianNmsa({
     logsList = attendanceLogs,
     methodVal = waMethod,
     hourVal = autoReminderHour,
-    authoritativeDates: string[] = weekDates
+    authoritativeDates: string[] = []
   ) => {
     try {
       const payload = buildSharedStatePayload(
@@ -2671,7 +2664,12 @@ export function AbsensiHarianNmsa({
           const activeOverrideIds = new Set<string>(["W07"]);
           incomingServerWorkers.forEach((sw: any) => {
             const sId = String(sw?.id || "").trim();
-            if (sId) activeOverrideIds.add(sId);
+            if (!sId) return;
+            const swTime = Number(sw?.updatedAt || 0);
+            const srvDelTime = Number(deletedTsMap[sId] || 0);
+            if (!getDeletedWorkerIds().includes(sId) || swTime > srvDelTime) {
+              activeOverrideIds.add(sId);
+            }
           });
           workers.forEach((lw) => {
             const lId = String(lw?.id || "").trim();
@@ -2719,7 +2717,7 @@ export function AbsensiHarianNmsa({
                 {
                   localMods: localRecordModificationsRef.current,
                   localImmunityMs: 60000,
-                  authoritativeCloud: true,
+                  authoritativeCloud: false,
                   allowedWorkerIds: allWorkerIds,
                   deletedWorkerIds: deletedIds,
                 }
@@ -2844,7 +2842,9 @@ export function AbsensiHarianNmsa({
           fbData?.workers || [],
           deletedIds
         );
+        let syncedWorkersForServer = workers;
         if (combinedCloudWorkers.length > 0) {
+          syncedWorkersForServer = mergeWorkerListsSafely(combinedCloudWorkers, workers, deletedIds);
           setWorkers((prevW) => {
             const merged = mergeWorkerListsSafely(combinedCloudWorkers, prevW, deletedIds);
             try {
@@ -2856,11 +2856,32 @@ export function AbsensiHarianNmsa({
         }
 
         if (fbData && fbData.attendanceRecords && fbData.attendanceRecords.length > 0) {
-          let finalMergedRecords: AttendanceRecord[] = [];
+          let storedLocalRecords: AttendanceRecord[] = attendanceRecords;
+          try {
+            const lsRaw = localStorage.getItem("absensi_uang_makan_records");
+            if (lsRaw) {
+              const parsed = JSON.parse(lsRaw);
+              if (Array.isArray(parsed) && parsed.length > 0) {
+                storedLocalRecords = parsed;
+              }
+            }
+          } catch (_) {}
+
+          const finalMergedRecords = mergeAttendanceRecordsAuthoritatively(
+            storedLocalRecords || [],
+            fbData.attendanceRecords,
+            {
+              localMods: localRecordModificationsRef.current,
+              localImmunityMs: 15000,
+              authoritativeCloud: true,
+              deletedWorkerIds: deletedIds,
+            }
+          );
+
           setAttendanceRecords((prevLocal) => {
-            const mergedList = mergeAttendanceRecordsAuthoritatively(
+            const mergedWithState = mergeAttendanceRecordsAuthoritatively(
               prevLocal || [],
-              fbData.attendanceRecords,
+              finalMergedRecords,
               {
                 localMods: localRecordModificationsRef.current,
                 localImmunityMs: 15000,
@@ -2868,14 +2889,15 @@ export function AbsensiHarianNmsa({
                 deletedWorkerIds: deletedIds,
               }
             );
-            finalMergedRecords = mergedList;
             try {
-              localStorage.setItem("absensi_uang_makan_records", JSON.stringify(mergedList));
+              localStorage.setItem("absensi_uang_makan_records", JSON.stringify(mergedWithState));
             } catch (_) {}
-            return mergedList;
+            return mergedWithState;
           });
 
+          let mergedReportsForServer = weeklyReports;
           if (fbData.weeklyReports && fbData.weeklyReports.length > 0) {
+            mergedReportsForServer = deduplicateWeeklyReports([...(weeklyReports || []), ...fbData.weeklyReports]);
             setWeeklyReports((prev) => {
               const deduped = deduplicateWeeklyReports([...(prev || []), ...fbData.weeklyReports]);
               try {
@@ -2885,6 +2907,30 @@ export function AbsensiHarianNmsa({
               } catch (_) {}
               return deduped;
             });
+          }
+
+          // Repopulate Render server memory/data-store.json with latest Firestore state after any GitHub redeploy
+          syncStateToServer(
+            syncedWorkersForServer,
+            finalMergedRecords,
+            mergedReportsForServer,
+            pettyCashReports,
+            attendancePin,
+            signatures,
+            pettyCashHolders,
+            attendanceLogs,
+            waMethod,
+            autoReminderHour,
+            []
+          ).catch(() => {});
+
+          // If local/server had newer self-attendance dates missing in Firestore, push back to Firestore automatically
+          if (hasAbsenAuthUser()) {
+            const countTrueDates = (recs: AttendanceRecord[]) =>
+              (recs || []).reduce((acc, r) => acc + Object.values(r?.attendance || {}).filter((v) => v === true).length, 0);
+            if (countTrueDates(finalMergedRecords) > countTrueDates(fbData.attendanceRecords)) {
+              saveAttendanceToFirestore(finalMergedRecords, syncedWorkersForServer, mergedReportsForServer).catch(() => {});
+            }
           }
 
           // Otomatis arahkan tampilan tanggal ke minggu yang memiliki data absensi aktif jika minggu saat ini kosong
@@ -3299,7 +3345,20 @@ export function AbsensiHarianNmsa({
 
       // Synchronize locally & to Firestore in real-time
       const nowQuick = Date.now();
-      const updatedRecords = attendanceRecords.map((r) => {
+      const quickBaseRecords = attendanceRecords.some((r) => r.workerId === selfWorkerId)
+        ? attendanceRecords
+        : [
+            ...attendanceRecords,
+            {
+              workerId: selfWorkerId,
+              attendance: {},
+              customStatus: {},
+              reasons: {},
+              dateUpdatedAt: {},
+              dailyAllowance: globalAllowance || 25000,
+            },
+          ];
+      const updatedRecords = quickBaseRecords.map((r) => {
         if (r.workerId === selfWorkerId) {
           const newAtt = { ...(r.attendance || {}) };
           if (status === "Hadir") newAtt[todayYMD] = true;
@@ -3495,7 +3554,20 @@ export function AbsensiHarianNmsa({
           date: todayYMD,
           isPresent: true,
         });
-        const updatedRecords = attendanceRecords.map((r) => {
+        const selfBaseRecords = attendanceRecords.some((r) => r.workerId === selfWorker.id)
+          ? attendanceRecords
+          : [
+              ...attendanceRecords,
+              {
+                workerId: selfWorker.id,
+                attendance: {},
+                customStatus: {},
+                reasons: {},
+                dateUpdatedAt: {},
+                dailyAllowance: globalAllowance || 25000,
+              },
+            ];
+        const updatedRecords = selfBaseRecords.map((r) => {
           if (r.workerId === selfWorker.id) {
             return {
               ...r,
@@ -3525,18 +3597,13 @@ export function AbsensiHarianNmsa({
     }
   };
 
-  // Ensure record structure exists for each active worker, and prune deleted workers
+  // Ensure record structure exists for each active worker WITHOUT ever pruning historical/unmatched records
   useEffect(() => {
-    const activeWorkers = workers.filter((w) => w.isActive);
-    const workerIds = new Set(workers.map((w) => w.id));
+    const activeWorkers = workers.filter((w) => w.isActive !== false);
 
     setAttendanceRecords((prev) => {
       let updated = false;
-      // Filter out records of workers that no longer exist in workers list
-      const newRecords = prev.filter((r) => workerIds.has(r.workerId));
-      if (newRecords.length !== prev.length) {
-        updated = true;
-      }
+      const newRecords = [...prev];
 
       activeWorkers.forEach((worker) => {
         const matchIdx = newRecords.findIndex((r) => r.workerId === worker.id);

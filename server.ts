@@ -2377,6 +2377,10 @@ app.post("/api/shared-state", (req, res) => {
                 }
 
                 const isPresent = r.attendance?.[d] === true;
+                // Guard: never delete existing server attendance unless incoming explicitly carries a newer timestamp (incomingTs > 0)
+                if (!isPresent && incomingTs === 0 && existing.attendance?.[d] === true && !(r.customStatus && r.customStatus[d])) {
+                  return;
+                }
                 if (isPresent) {
                   existing.attendance[d] = true;
                   // When marked Hadir (present), definitively CLEAR any custom status & reason
@@ -3318,7 +3322,7 @@ app.post("/api/self-attend", async (req, res) => {
     const attendTs = Date.now();
     let recordUpdated = false;
     for (const r of records) {
-      if (r.workerId === workerId && r.attendance && r.attendance[date] !== undefined) {
+      if (r.workerId === resolvedWorkerId && r.attendance && r.attendance[date] !== undefined) {
         r.attendance[date] = true;
         if (!r.dateUpdatedAt) r.dateUpdatedAt = {};
         r.dateUpdatedAt[date] = attendTs;
@@ -3331,7 +3335,7 @@ app.post("/api/self-attend", async (req, res) => {
 
     // If no existing record covers the date, create/append one
     if (!recordUpdated) {
-      const workerRecord = records.find((r: any) => r.workerId === workerId);
+      const workerRecord = records.find((r: any) => r.workerId === resolvedWorkerId);
       if (workerRecord) {
         if (!workerRecord.attendance) {
           workerRecord.attendance = {};
@@ -3343,7 +3347,7 @@ app.post("/api/self-attend", async (req, res) => {
         if (workerRecord.reasons) delete workerRecord.reasons[date];
       } else {
         records.push({
-          workerId,
+          workerId: resolvedWorkerId,
           attendance: { [date]: true },
           dateUpdatedAt: { [date]: attendTs },
           dailyAllowance: 25000 // default allowance
@@ -3353,7 +3357,7 @@ app.post("/api/self-attend", async (req, res) => {
 
     const signatures = state.signatures || {};
     if (signature) {
-      signatures[workerId] = signature;
+      signatures[resolvedWorkerId] = signature;
     }
 
     // Friday Digital Signature Verification to Server
@@ -3362,10 +3366,10 @@ app.post("/api/self-attend", async (req, res) => {
     let verificationInfo: any = null;
     if (signature || isFridayDate) {
       const serverTimestamp = new Date().toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }) + " WIB";
-      const token = `VERIF-NMSA-JUMAT-${workerId.slice(0, 6).toUpperCase()}-${Date.now().toString(36).toUpperCase()}`;
+      const token = `VERIF-NMSA-JUMAT-${resolvedWorkerId.slice(0, 6).toUpperCase()}-${Date.now().toString(36).toUpperCase()}`;
       verificationInfo = {
         token,
-        workerId,
+        workerId: resolvedWorkerId,
         workerName: worker.name,
         date,
         verified: true,
@@ -3377,7 +3381,7 @@ app.post("/api/self-attend", async (req, res) => {
         device: String(req.headers["user-agent"] || "Mobile Browser").slice(0, 100)
       };
       if (!state.fridayVerifications) state.fridayVerifications = {};
-      state.fridayVerifications[`${workerId}_${date}`] = verificationInfo;
+      state.fridayVerifications[`${resolvedWorkerId}_${date}`] = verificationInfo;
     }
 
     addLog("BERHASIL");

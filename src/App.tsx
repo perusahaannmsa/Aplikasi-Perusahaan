@@ -788,8 +788,8 @@ export default function App() {
                   const existingRaw = localStorage.getItem('karyawan_uang_makan') || localStorage.getItem('workers_v1');
                   const existingList = existingRaw ? JSON.parse(existingRaw) : [];
                   const incomingValid = fbData.workers.filter((w: any) => !(w?.id === 'W07' && String(w?.name || '').toLowerCase().includes('faranabila')));
-                  const activeSet = new Set(incomingValid.map((w: any) => String(w?.id || '').trim()).filter(Boolean));
-                  const cleanedDel = getDeletedWorkerIds().filter((id) => id !== 'W07' && !activeSet.has(id));
+                  const existingIds = new Set((Array.isArray(existingList) ? existingList : []).map((w: any) => String(w?.id || '').trim()).filter(Boolean));
+                  const cleanedDel = getDeletedWorkerIds().filter((id) => id !== 'W07' && !existingIds.has(id));
                   const merged = mergeWorkerListsSafely(existingList, incomingValid, cleanedDel);
                   localStorage.setItem('karyawan_uang_makan', JSON.stringify(merged));
                   localStorage.setItem('workers_v1', JSON.stringify(merged));
@@ -933,8 +933,8 @@ export default function App() {
                 const existingRaw = localStorage.getItem('karyawan_uang_makan') || localStorage.getItem('workers_v1');
                 const existingList = existingRaw ? JSON.parse(existingRaw) : [];
                 const incomingValid = raw.workers.filter((w: any) => !(w?.id === 'W07' && String(w?.name || '').toLowerCase().includes('faranabila')));
-                const activeSet = new Set(incomingValid.map((w: any) => String(w?.id || '').trim()).filter(Boolean));
-                const cleanedDel = getDeletedWorkerIds().filter((id) => id !== 'W07' && !activeSet.has(id));
+                const existingIds = new Set((Array.isArray(existingList) ? existingList : []).map((w: any) => String(w?.id || '').trim()).filter(Boolean));
+                const cleanedDel = getDeletedWorkerIds().filter((id) => id !== 'W07' && !existingIds.has(id));
                 const merged = mergeWorkerListsSafely(existingList, incomingValid, cleanedDel);
                 localStorage.setItem('karyawan_uang_makan', JSON.stringify(merged));
                 localStorage.setItem('workers_v1', JSON.stringify(merged));
@@ -1771,7 +1771,61 @@ export default function App() {
           }
           if (res) {
             if (res.attendanceRecords && res.attendanceRecords.length > 0) {
-              localStorage.setItem('absensi_uang_makan_records', JSON.stringify(res.attendanceRecords));
+              try {
+                const localAttRaw = localStorage.getItem('absensi_uang_makan_records');
+                const localAttList: any[] = localAttRaw ? JSON.parse(localAttRaw) : [];
+                const mergedMap = new Map<string, any>();
+                (Array.isArray(localAttList) ? localAttList : []).forEach((r: any) => {
+                  if (r?.workerId) {
+                    mergedMap.set(r.workerId, {
+                      ...r,
+                      attendance: { ...(r.attendance || {}) },
+                      customStatus: { ...(r.customStatus || {}) },
+                      reasons: { ...(r.reasons || {}) },
+                      signatures: { ...(r.signatures || {}) },
+                      dateUpdatedAt: { ...(r.dateUpdatedAt || {}) },
+                    });
+                  }
+                });
+                res.attendanceRecords.forEach((inc: any) => {
+                  if (!inc?.workerId) return;
+                  const ex = mergedMap.get(inc.workerId);
+                  if (!ex) {
+                    mergedMap.set(inc.workerId, inc);
+                    return;
+                  }
+                  const allDates = new Set([
+                    ...Object.keys(ex.attendance || {}),
+                    ...Object.keys(ex.dateUpdatedAt || {}),
+                    ...Object.keys(ex.customStatus || {}),
+                    ...Object.keys(inc.attendance || {}),
+                    ...Object.keys(inc.dateUpdatedAt || {}),
+                    ...Object.keys(inc.customStatus || {}),
+                  ]);
+                  allDates.forEach((d) => {
+                    const incTs = Number(inc.dateUpdatedAt?.[d] || 0);
+                    const exTs = Number(ex.dateUpdatedAt?.[d] || 0);
+                    if (incTs > exTs) {
+                      if (inc.attendance?.[d] === true) ex.attendance[d] = true;
+                      else delete ex.attendance[d];
+                      if (inc.customStatus?.[d]) ex.customStatus[d] = inc.customStatus[d];
+                      else delete ex.customStatus[d];
+                      if (inc.reasons?.[d]) ex.reasons[d] = inc.reasons[d];
+                      else delete ex.reasons[d];
+                      ex.dateUpdatedAt[d] = incTs;
+                    } else if (exTs === 0 && incTs === 0) {
+                      if (inc.attendance?.[d] === true) ex.attendance[d] = true;
+                      if (inc.customStatus?.[d] && !ex.customStatus[d]) ex.customStatus[d] = inc.customStatus[d];
+                      if (inc.reasons?.[d] && !ex.reasons[d]) ex.reasons[d] = inc.reasons[d];
+                    }
+                  });
+                  if (inc.signatures) ex.signatures = { ...(ex.signatures || {}), ...inc.signatures };
+                  if (inc.dailyAllowance) ex.dailyAllowance = inc.dailyAllowance;
+                });
+                localStorage.setItem('absensi_uang_makan_records', JSON.stringify(Array.from(mergedMap.values())));
+              } catch (_) {
+                localStorage.setItem('absensi_uang_makan_records', JSON.stringify(res.attendanceRecords));
+              }
             }
             if (res.weeklyReports && res.weeklyReports.length > 0) {
               localStorage.setItem('weekly_reports_nmsa', JSON.stringify(res.weeklyReports));
