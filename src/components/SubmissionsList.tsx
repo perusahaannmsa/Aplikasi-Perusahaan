@@ -27,6 +27,7 @@ interface SubmissionsListProps {
   onOpenSppdEditor?: (submission: Submission) => void;
   onOpenSppdManager?: () => void;
   onOpenLoanManager?: () => void;
+  onNavigateToPettyCashMapping?: (submission: Submission) => void;
   onDelete: (id: string, options?: { deleteDriveFolder?: boolean }) => void;
   onBulkDelete?: (ids: string[], options?: { deleteDriveFolder?: boolean }) => void;
   onDuplicate: (submission: Submission) => void;
@@ -81,6 +82,7 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
   onOpenSppdEditor,
   onOpenSppdManager,
   onOpenLoanManager,
+  onNavigateToPettyCashMapping,
   onDelete,
   onBulkDelete,
   onDuplicate,
@@ -5718,6 +5720,18 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
                           {/* Action button */}
                           <td className="py-4.5 px-6 text-center print:hidden whitespace-nowrap">
                             <div className="flex items-center justify-center gap-1.5">
+                              {onNavigateToPettyCashMapping && (
+                                <button
+                                  type="button"
+                                  title="Langsung Petakan Laporan Petty Cash ke Akun COA Accurate"
+                                  onClick={() => onNavigateToPettyCashMapping(sub)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-[11px] font-bold transition cursor-pointer shadow-3xs"
+                                >
+                                  <FileSpreadsheet size={13} />
+                                  <span>Petakan</span>
+                                </button>
+                              )}
+
                               <button
                                 title="Buka Detail / Cetak PDF"
                                 onClick={() => onSelect(sub)}
@@ -7331,6 +7345,25 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
               >
                 <Receipt size={15} className="text-teal-600 shrink-0" />
                 <span>Input Bukti Bayar</span>
+              </button>
+            )}
+
+            {/* Petty Cash Accurate Mapping option if applicable */}
+            {isPettyCashSubmission(activeActionSub) && onNavigateToPettyCashMapping && (
+              <button
+                type="button"
+                id={`btn-pettycash-map-${activeActionSub.id}`}
+                onClick={() => {
+                  const target = activeActionSub;
+                  setOpenActionMenuId(null);
+                  setActionMenuPosition(null);
+                  onNavigateToPettyCashMapping(target);
+                }}
+                className="w-full px-3.5 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-50 flex items-center gap-2.5 transition text-left cursor-pointer"
+                title="Langsung petakan Laporan Petty Cash (hasil upload Petty Cash) ke Akun COA Accurate"
+              >
+                <FileSpreadsheet size={15} className="text-emerald-600 shrink-0" />
+                <span>Petakan Akun Petty Cash</span>
               </button>
             )}
 

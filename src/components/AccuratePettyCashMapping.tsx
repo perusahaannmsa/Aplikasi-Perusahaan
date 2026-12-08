@@ -593,31 +593,75 @@ export function AccuratePettyCashMapping({
     }
   };
 
-  // Helper to retrieve all uploaded attachments for Petty Cash mapping
+  // Helper to exclude generated F1/F2 system forms (never mapped as LPJ)
+  const isExcludedSystemFormFile = (name: string = '', fileObj?: any) => {
+    if (fileObj?.isF1 || fileObj?.isF2) return true;
+    const lower = (name || '').toLowerCase().trim();
+    if (/^f[12][_\s-]/i.test(name) || /[\s_]f[12]\.pdf$/i.test(name) || name.toUpperCase().startsWith('F1_') || name.toUpperCase().startsWith('F2_') || name.toUpperCase().startsWith('F1 -') || name.toUpperCase().startsWith('F2 -') || name === 'F1.pdf' || name === 'F2.pdf') return true;
+    if (lower.includes('bukti_pengeluaran_kas') || lower.includes('bukti pengeluaran kas') || lower.includes('bukti_pengeluaran_bank') || lower.includes('bukti pengeluaran bank')) return true;
+    if (lower.includes('formulir_pengajuan') || lower.includes('formulir pengajuan') || lower.includes('form pengajuan ho') || lower.includes('formulir pengajuan ho')) return true;
+    return false;
+  };
+
+  // Identify files explicitly uploaded via the dedicated Petty Cash Report ("hasil upload petty cash") slot
+  const isDedicatedPettyCashUpload = (fileObj?: { name?: string; docType?: string; isF1?: boolean; isF2?: boolean; isBuktiPembayaran?: boolean } | null): boolean => {
+    if (!fileObj) return false;
+    if (isExcludedSystemFormFile(fileObj.name || '', fileObj) || fileObj.isBuktiPembayaran) return false;
+    if (fileObj.docType === 'petty_cash_report') return true;
+    const cleanName = (fileObj.name || '').trim();
+    return /^(?:lpj[\s_-]+)?pettycash[\s_-]/i.test(cleanName);
+  };
+
+  // Strictly retrieve ONLY the file from the dedicated Petty Cash upload slot (NOT regular Lampiran attachments)
+  const getDedicatedPettyCashReportDoc = (sub: Submission | null): { id: string; label: string; fileName: string; url: string; type: string; isDedicatedPettyCash: boolean } | null => {
+    if (!sub) return null;
+
+    if (sub.pettyCashFile?.url && !isExcludedSystemFormFile(sub.pettyCashFile.name || '', sub.pettyCashFile)) {
+      const fileName = sub.pettyCashFile.name || 'Laporan_Pertanggungjawaban_Petty_Cash.pdf';
+      return {
+        id: 'doc-petty-cash-file',
+        label: `📑 LPJ Petty Cash: ${fileName}`,
+        fileName,
+        url: sub.pettyCashFile.url,
+        type: 'lpj',
+        isDedicatedPettyCash: true
+      };
+    }
+
+    if (sub.googleDriveFiles && Array.isArray(sub.googleDriveFiles)) {
+      const taggedPc = sub.googleDriveFiles.find((f) => Boolean(f?.url) && isDedicatedPettyCashUpload(f));
+      if (taggedPc && taggedPc.url) {
+        const fileName = taggedPc.name || 'Laporan_Pertanggungjawaban_Petty_Cash.pdf';
+        return {
+          id: 'doc-petty-cash-drive-tagged',
+          label: `📑 LPJ Petty Cash: ${fileName}`,
+          fileName,
+          url: taggedPc.url,
+          type: 'lpj',
+          isDedicatedPettyCash: true
+        };
+      }
+    }
+
+    return null;
+  };
+
+  // Helper to retrieve all uploaded attachments for preview/manual selection
   // Strictly excludes F1 (Bukti Pengeluaran Kas/Bank) and F2 (Formulir Pengajuan Dana HO)
   const getSubmissionDocuments = (sub: Submission | null) => {
     if (!sub) return [];
-    const docs: { id: string; label: string; fileName: string; url: string; type: string }[] = [];
+    const docs: { id: string; label: string; fileName: string; url: string; type: string; isDedicatedPettyCash?: boolean }[] = [];
 
-    const isExcludedFile = (name: string = '', fileObj?: any) => {
-      if (fileObj?.isF1 || fileObj?.isF2) return true;
-      const lower = (name || '').toLowerCase().trim();
-      // Strictly exclude F1 and F2 generated forms
-      if (/^f[12][_\s-]/i.test(name) || /[\s_]f[12]\.pdf$/i.test(name) || name.toUpperCase().startsWith('F1_') || name.toUpperCase().startsWith('F2_') || name.toUpperCase().startsWith('F1 -') || name.toUpperCase().startsWith('F2 -') || name === 'F1.pdf' || name === 'F2.pdf') return true;
-      if (lower.includes('bukti_pengeluaran_kas') || lower.includes('bukti pengeluaran kas') || lower.includes('bukti_pengeluaran_bank') || lower.includes('bukti pengeluaran bank')) return true;
-      if (lower.includes('formulir_pengajuan') || lower.includes('formulir pengajuan') || lower.includes('form pengajuan ho') || lower.includes('formulir pengajuan ho')) return true;
-      return false;
-    };
-
-    // 1. Check direct sub.pettyCashFile (Uploaded as LPJ / Petty Cash Report)
-    if (sub.pettyCashFile?.url && !isExcludedFile(sub.pettyCashFile.name || '', sub.pettyCashFile)) {
+    // 1. Check direct sub.pettyCashFile (Dedicated Upload Petty Cash slot)
+    if (sub.pettyCashFile?.url && !isExcludedSystemFormFile(sub.pettyCashFile.name || '', sub.pettyCashFile)) {
       const fileName = sub.pettyCashFile.name || 'Laporan_Pertanggungjawaban_Petty_Cash.pdf';
       docs.push({
         id: 'doc-petty-cash-file',
-        label: `📑 LPJ Lapangan: ${fileName}`,
+        label: `📑 LPJ Petty Cash: ${fileName}`,
         fileName,
         url: sub.pettyCashFile.url,
-        type: 'lpj'
+        type: 'lpj',
+        isDedicatedPettyCash: true
       });
     }
 
@@ -625,21 +669,22 @@ export function AccuratePettyCashMapping({
     if (sub.googleDriveFiles && Array.isArray(sub.googleDriveFiles)) {
       sub.googleDriveFiles.forEach((file, idx) => {
         if (!file.url) return;
-        if (isExcludedFile(file.name || '', file)) return;
+        if (isExcludedSystemFormFile(file.name || '', file)) return;
         if (docs.some(d => d.url === file.url)) return;
 
         const fName = file.name || `Dokumen_${idx + 1}.pdf`;
         const lowerName = fName.toLowerCase();
+        const isPcReport = isDedicatedPettyCashUpload(file);
 
         let label = `📄 Lampiran: ${fName}`;
-        if (lowerName.includes('lpj') || lowerName.includes('petty') || lowerName.includes('pertanggungjawaban') || lowerName.includes('kas_kecil')) {
-          label = `📑 Laporan LPJ: ${fName}`;
+        if (isPcReport) {
+          label = `📑 LPJ Petty Cash: ${fName}`;
         } else if (lowerName.includes('nota') || lowerName.includes('kwitansi') || lowerName.includes('struk') || lowerName.includes('bon')) {
           label = `🧾 Nota/Kwitansi: ${fName}`;
         } else if (lowerName.includes('rekap') || lowerName.includes('rincian') || lowerName.includes('excel') || lowerName.endsWith('.xlsx') || lowerName.endsWith('.xls') || lowerName.endsWith('.csv')) {
-          label = `📊 Rekap Transaksi: ${fName}`;
-        } else if (lowerName.includes('bukti') || lowerName.includes('transfer') || lowerName.includes('bayar')) {
-          label = `💳 Bukti Unggahan: ${fName}`;
+          label = `📊 Lampiran Tabel: ${fName}`;
+        } else if (file.isBuktiPembayaran || lowerName.includes('bukti_bayar') || lowerName.includes('bukti pembayaran') || lowerName.includes('transfer')) {
+          label = `💳 Bukti Bayar: ${fName}`;
         }
 
         docs.push({
@@ -647,48 +692,51 @@ export function AccuratePettyCashMapping({
           label,
           fileName: fName,
           url: file.url,
-          type: 'attachment'
+          type: isPcReport ? 'lpj' : 'attachment',
+          isDedicatedPettyCash: isPcReport
         });
       });
     }
 
-    // 3. Check sub.googleDriveFileUrl (if not F1/F2 and not already included)
+    // 3. Check sub.googleDriveFileUrl (regular attachment if not F1/F2 and not already included)
     if (sub.googleDriveFileUrl && !docs.some(d => d.url === sub.googleDriveFileUrl)) {
-      if (!isExcludedFile(sub.googleDriveFileName || '')) {
-        const fName = sub.googleDriveFileName || 'Lampiran_Petty_Cash.pdf';
+      if (!isExcludedSystemFormFile(sub.googleDriveFileName || '')) {
+        const fName = sub.googleDriveFileName || 'Lampiran_Dokumen.pdf';
         docs.push({
           id: 'drive-main-doc',
-          label: `📄 Lampiran Drive: ${fName}`,
+          label: `📄 Lampiran: ${fName}`,
           fileName: fName,
           url: sub.googleDriveFileUrl,
-          type: 'drive_main'
+          type: 'drive_main',
+          isDedicatedPettyCash: false
         });
       }
     }
 
     // 4. Check sub.buktiPembayaran (if uploaded separately and not F1/F2)
-    if (sub.buktiPembayaran?.url && !isExcludedFile(sub.buktiPembayaran.name || '') && !docs.some(d => d.url === sub.buktiPembayaran?.url)) {
+    if (sub.buktiPembayaran?.url && !isExcludedSystemFormFile(sub.buktiPembayaran.name || '') && !docs.some(d => d.url === sub.buktiPembayaran?.url)) {
       const fName = sub.buktiPembayaran.name || 'Bukti_Pembayaran.jpg';
       docs.push({
         id: 'doc-bukti-pembayaran',
-        label: `💳 Bukti Unggahan: ${fName}`,
+        label: `💳 Bukti Bayar: ${fName}`,
         fileName: fName,
         url: sub.buktiPembayaran.url,
-        type: 'bukti'
+        type: 'bukti',
+        isDedicatedPettyCash: false
       });
     }
 
-    // Prioritize LPJ documents so docs[0] is always the primary LPJ report
+    // Strictly prioritize dedicated Petty Cash Upload above all regular attachments
     docs.sort((a, b) => {
-      const aLower = (a.fileName || '').toLowerCase();
-      const bLower = (b.fileName || '').toLowerCase();
-      const aScore = a.type === 'lpj' || aLower.includes('pettycash') || aLower.includes('petty_cash') || aLower.includes('lpj') || aLower.includes('pertanggungjawaban') || aLower.includes('kas_kecil') ? 4 :
-                     (aLower.endsWith('.xlsx') || aLower.endsWith('.xls') || aLower.endsWith('.csv') || aLower.includes('rekap') || aLower.includes('rincian')) ? 3 :
-                     (aLower.includes('nota') || aLower.includes('kwitansi') || aLower.includes('bon') || aLower.includes('struk')) ? 2 : 1;
-      const bScore = b.type === 'lpj' || bLower.includes('pettycash') || bLower.includes('petty_cash') || bLower.includes('lpj') || bLower.includes('pertanggungjawaban') || bLower.includes('kas_kecil') ? 4 :
-                     (bLower.endsWith('.xlsx') || bLower.endsWith('.xls') || bLower.endsWith('.csv') || bLower.includes('rekap') || bLower.includes('rincian')) ? 3 :
-                     (bLower.includes('nota') || bLower.includes('kwitansi') || bLower.includes('bon') || bLower.includes('struk')) ? 2 : 1;
-      return bScore - aScore;
+      const getScore = (doc: typeof a) => {
+        if (doc.id === 'doc-petty-cash-file') return 10;
+        if (doc.isDedicatedPettyCash || doc.type === 'lpj') return 9;
+        const lower = (doc.fileName || '').toLowerCase();
+        if (lower.endsWith('.xlsx') || lower.endsWith('.xls') || lower.endsWith('.csv') || lower.includes('rekap') || lower.includes('rincian')) return 3;
+        if (lower.includes('nota') || lower.includes('kwitansi') || lower.includes('bon') || lower.includes('struk')) return 2;
+        return 1;
+      };
+      return getScore(b) - getScore(a);
     });
 
     return docs;
@@ -1632,87 +1680,6 @@ export function AccuratePettyCashMapping({
     }
   };
 
-  // Direct client-side Gemini fallback (bypasses serverless 10s gateway timeout on Vercel)
-  const callGeminiDirectClient = async (cleanB64: string, mime: string, coaAccounts: AccurateAccount[]) => {
-    try {
-      const directKey = atob('QVEuQWI4Uk42TElMbWJIRmhRcDE3aEZJd2tqSlZuY2lmSi11Nm5qOElCdkdCVzVqVjFTYlE=');
-      const models = ['gemini-2.5-flash', 'gemini-3.8-flash', 'gemini-flash-latest', 'gemini-3.1-flash-lite'];
-
-      const coaPromptList = coaAccounts && Array.isArray(coaAccounts)
-        ? coaAccounts.map((a: any) => `- Kode ${a.code}: ${a.name} (Kategori: ${a.category || 'Biaya'}${a.keywords ? `, Kata kunci: ${a.keywords.join(', ')}` : ''})`).join('\n')
-        : `- Kode 5-1100: Biaya BBM\n- Kode 5-1200: Biaya Perjalanan Dinas & SPPD\n- Kode 5-1300: Biaya Konsumsi\n- Kode 5-1400: Biaya ATK\n- Kode 5-1500: Biaya Service Kendaraan\n- Kode 5-1600: Biaya Parkir & Tol\n- Kode 5-1700: Biaya Listrik & Data\n- Kode 5-1900: Biaya Operasional Lapangan\n- Kode 1-1102: Kas Kecil`;
-
-      const prompt = `Anda adalah Senior Auditor Keuangan & Akuntan Accurate ERP.
-Ekstrak SELURUH data rincian transaksi pengeluaran dari berkas LPJ / Bukti pengeluaran ini ke dalam format JSON:
-{
-  "reportTitle": "Judul Laporan",
-  "period": "YYYY-MM",
-  "totalExpense": 100000,
-  "custodianName": "Nama Pemegang Kas",
-  "transactions": [
-    {
-      "date": "YYYY-MM-DD",
-      "description": "Rincian pengeluaran",
-      "amount": 50000,
-      "recipient": "Nama Toko / Penerima",
-      "accurateAccountCode": "5-1100",
-      "accurateAccountName": "Biaya BBM",
-      "confidence": "high"
-    }
-  ]
-}
-
-Daftar Kode Akun:
-${coaPromptList}`;
-
-      for (const model of models) {
-        try {
-          const parts: any[] = [];
-          if (cleanB64) {
-            parts.push({
-              inlineData: {
-                mimeType: mime || 'application/pdf',
-                data: cleanB64
-              }
-            });
-          }
-          parts.push({ text: prompt });
-
-          const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${directKey}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [{ parts }],
-              generationConfig: { responseMimeType: 'application/json', temperature: 0.1 }
-            })
-          });
-
-          if (res.ok) {
-            const json = await res.json();
-            const rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text;
-            if (rawText) {
-              const cleaned = rawText.replace(/```(?:json)?\s*/g, '').replace(/```\s*$/g, '').trim();
-              const parsed = JSON.parse(cleaned);
-              const txs = parsed.transactions || parsed.transaksi || parsed.items || parsed.rincian || (Array.isArray(parsed) ? parsed : null);
-              if (Array.isArray(txs) && txs.length > 0) {
-                return {
-                  reportTitle: parsed.reportTitle || parsed.judul || 'Laporan Petty Cash',
-                  period: parsed.period || parsed.periode || new Date().toISOString().substring(0, 7),
-                  transactions: txs
-                };
-              }
-            }
-          }
-        } catch (mErr) {
-          console.warn('Client direct model attempt notice for ' + model, mErr);
-        }
-      }
-    } catch (e) {
-      console.warn('Client direct Gemini call failed:', e);
-    }
-    return null;
-  };
-
   // 2. AI & Local Fallback Parser for PDF, Image, or Unstructured File
   const parseWithAI = async (file: File) => {
     setIsProcessing(true);
@@ -1726,6 +1693,15 @@ ${coaPromptList}`;
         parseExcelFile(file);
         return;
       }
+
+      const inferredMime = (() => {
+        if (file.type && file.type !== 'application/octet-stream') return file.type;
+        if (fileNameLower.endsWith('.png')) return 'image/png';
+        if (fileNameLower.endsWith('.jpg') || fileNameLower.endsWith('.jpeg')) return 'image/jpeg';
+        if (fileNameLower.endsWith('.webp')) return 'image/webp';
+        if (fileNameLower.endsWith('.gif')) return 'image/gif';
+        return 'application/pdf';
+      })();
 
       const reader = new FileReader();
       reader.readAsDataURL(file);
@@ -1743,7 +1719,7 @@ ${coaPromptList}`;
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 fileBase64: base64Data,
-                mimeType: file.type || 'application/pdf',
+                mimeType: inferredMime,
                 accounts
               })
             });
@@ -1776,38 +1752,11 @@ ${coaPromptList}`;
             }
           } catch (apiErr: any) {
             serverErrorMessage = apiErr?.message || String(apiErr);
-            console.warn('API parsing request failed, attempting direct client fallback...', apiErr);
+            console.warn('API parsing request failed:', apiErr);
           }
 
-          // Direct Client Gemini Fallback if server timed out (504) or failed
-          if (mappedTxs.length === 0) {
-            try {
-              const cleanB64 = base64Data.replace(/^data:[^;]+;base64,/, '').trim();
-              const directResult = await callGeminiDirectClient(cleanB64, file.type || 'application/pdf', accounts);
-              if (directResult && directResult.transactions && directResult.transactions.length > 0) {
-                if (directResult.reportTitle) docTitle = directResult.reportTitle;
-                if (directResult.period) docPeriod = directResult.period;
-                mappedTxs = directResult.transactions.map((t: any, idx: number) => {
-                  const matchedAccount = accounts.find(a => a.code === t.accurateAccountCode) || autoMapTransactionToAccurate(t.description || t.uraian, accounts);
-                  return {
-                    id: `client-ai-${idx}-${Date.now()}`,
-                    date: t.date || t.tanggal || new Date().toISOString().split('T')[0],
-                    description: t.description || t.uraian || 'Pengeluaran Petty Cash',
-                    amount: Number(t.amount || t.nominal) || 0,
-                    recipient: t.recipient || t.penerima || '',
-                    accurateAccountCode: matchedAccount.code,
-                    accurateAccountName: matchedAccount.name,
-                    confidence: 'high'
-                  };
-                });
-              }
-            } catch (directErr) {
-              console.warn('Client direct Gemini fallback failed:', directErr);
-            }
-          }
-
-          // Client-side extraction fallback if API did not return transactions
-          if (mappedTxs.length === 0) {
+          // Client-side text extraction fallback only for PDFs if API did not return transactions
+          if (mappedTxs.length === 0 && inferredMime === 'application/pdf') {
             const extractedText = await extractTextClientSide(file);
             if (extractedText && extractedText.trim().length > 10) {
               const lines = extractedText.split('\n');
@@ -2010,7 +1959,9 @@ ${coaPromptList}`;
     else if (match3 && match3[1]) fileId = match3[1];
 
     if (fileId) {
-      const token = getStoredGoogleDriveToken() || 
+      const freshValidToken = await ensureValidDriveToken(false).catch(() => null);
+      const token = freshValidToken ||
+                    getStoredGoogleDriveToken() || 
                     localStorage.getItem('NUSANTARA_GOOGLE_DRIVE_TOKEN') || 
                     localStorage.getItem('google_access_token') ||
                     (typeof window !== 'undefined' && (window as any).gapi?.auth?.getToken?.()?.access_token);
@@ -2104,7 +2055,7 @@ ${coaPromptList}`;
     });
   };
 
-  // 5. Load & Map from Attached Physical LPJ (Lampiran Pertanggung Jawaban)
+  // 5. Load & Map strictly from the dedicated Petty Cash Upload ("hasil upload petty cash") unless user explicitly picks another file
   const handleLoadVoucherSubmission = async (
     sub: Submission, 
     specificDocUrl?: string, 
@@ -2113,6 +2064,20 @@ ${coaPromptList}`;
   ) => {
     if (!sub) return;
 
+    // Auto-match Credit Kas Account for the custodian
+    const custodian = sub.pettyCashCustodian || sub.dibayarkanKepada || 'Petty Cash';
+    const normCustodian = normalizePersonName(custodian).toLowerCase();
+    let resolvedKasCode = selectedKasCode;
+    if (normCustodian.includes('usmar')) resolvedKasCode = '11010201';
+    else if (normCustodian.includes('suryo')) resolvedKasCode = '11010202';
+    else if (normCustodian.includes('hasnawi')) resolvedKasCode = '11010203';
+    else if (normCustodian.includes('pbm') || normCustodian.includes('ilham')) resolvedKasCode = '11010204';
+    else if (normCustodian.includes('deasy')) resolvedKasCode = '110103';
+    else if (normCustodian.includes('dhiya')) resolvedKasCode = '110101';
+    if (resolvedKasCode !== selectedKasCode) {
+      setSelectedKasCode(resolvedKasCode);
+    }
+
     // Check if this voucher already has a genuine LPJ breakdown mapping
     const stats = getVoucherStats(sub);
     if (!forceReparse && stats.savedMapping && !isVoucherSummaryOnly(stats.savedMapping, sub)) {
@@ -2120,30 +2085,33 @@ ${coaPromptList}`;
       return;
     }
 
-    // Strictly prioritize LPJ (Laporan Pertanggungjawaban Petty Cash Lapangan) documents
-    const lpjDocs = getSubmissionDocuments(sub);
-    const primaryLpjDoc = specificDocUrl 
+    // Strictly target ONLY the dedicated Petty Cash Report upload ("hasil upload petty cash") unless user explicitly picked another tab in modal
+    const dedicatedPettyCashDoc = getDedicatedPettyCashReportDoc(sub);
+    const primaryLpjDoc = specificDocUrl
       ? { url: specificDocUrl, fileName: specificDocName || 'Laporan_Petty_Cash.pdf' }
-      : (lpjDocs[0] || (sub.pettyCashFile?.url ? { url: sub.pettyCashFile.url, fileName: sub.pettyCashFile.name || 'Laporan_Pertanggungjawaban.pdf' } : null));
+      : dedicatedPettyCashDoc;
 
     const docUrl = primaryLpjDoc?.url || null;
     const docName = primaryLpjDoc?.fileName || (docUrl ? 'Laporan_Pertanggungjawaban_Petty_Cash.pdf' : null);
-    const custodian = sub.pettyCashCustodian || sub.dibayarkanKepada || 'Petty Cash';
 
     setActiveDocumentUrl(docUrl);
     setActiveDocumentName(docName);
     setActiveCustodianName(custodian);
     setActiveSubmission(sub);
 
-    // If NO LPJ document is attached:
+    // If NO file exists in the dedicated Petty Cash upload slot: do NOT silently map regular Lampiran attachments
     if (!docUrl) {
-      setErrorMessage(`Voucher [${sub.kode}] belum memiliki berkas fisik Lampiran Pertanggung Jawaban (LPJ). Silakan klik "Pilih Dokumen" untuk mengunggah berkas LPJ atau gunakan tab "Copy & Paste Teks Tabel".`);
+      setActiveTab('voucher');
+      setSelectedVoucherForModal(sub);
+      setSelectedDocIndex(0);
+      setIsVoucherModalOpen(true);
+      setErrorMessage(`Voucher [${sub.kode}] belum memiliki file pada hasil upload Laporan Petty Cash. Pemetaan otomatis hanya membaca dari hasil upload Petty Cash (bukan dari Lampiran biasa). Silakan unggah Laporan Petty Cash atau pilih lampiran secara manual di jendela pratinjau.`);
       return;
     }
 
-    // Attempt document extraction on the physical LPJ document!
+    // Attempt document extraction on the dedicated Petty Cash upload document
     setIsProcessing(true);
-    setProcessMessage(`Menganalisis & Memetakan Berkas LPJ Lapangan: "${docName}"...`);
+    setProcessMessage(`Menganalisis & Memetakan Otomatis Hasil Upload Petty Cash (${sub.kode}): "${docName}"...`);
     setErrorMessage('');
     setSuccessMessage('');
 
@@ -2223,7 +2191,8 @@ ${coaPromptList}`;
         }
       }
 
-      // B. AI and Gemini Serverless Parsing (/api/gemini/parse-petty-cash)
+      // B. AI and Gemini Server Parsing (/api/gemini/parse-petty-cash)
+      let serverErrorMessage = '';
       if (mappedTxs.length === 0) {
         try {
           const res = await fetch('/api/gemini/parse-petty-cash', {
@@ -2258,42 +2227,18 @@ ${coaPromptList}`;
               if (result.period) periodText = result.period;
             }
           } else {
-            console.warn(`Serverless parser returned ${res.status}, activating direct browser AI fallback...`);
+            const errData = await res.json().catch(() => ({}));
+            serverErrorMessage = errData?.error || errData?.details || `HTTP error ${res.status}`;
+            console.warn(`Server AI parser returned ${res.status}:`, serverErrorMessage);
           }
-        } catch (serverErr) {
-          console.warn('Serverless endpoint fetch failed or timed out (504), falling back to browser AI engine:', serverErr);
+        } catch (serverErr: any) {
+          serverErrorMessage = serverErr?.message || String(serverErr);
+          console.warn('Server AI endpoint fetch failed:', serverErr);
         }
       }
 
-      // C. Direct Client Gemini Fallback (Bypasses Vercel Serverless Gateway Timeout 504)
-      if (mappedTxs.length === 0) {
-        try {
-          const cleanB64 = base64Data.replace(/^data:[^;]+;base64,/, '').trim();
-          const directResult = await callGeminiDirectClient(cleanB64, mimeType, accounts);
-          if (directResult && directResult.transactions && directResult.transactions.length > 0) {
-            mappedTxs = directResult.transactions.map((t: any, idx: number) => {
-              const matchedAccount = accounts.find(a => a.code === t.accurateAccountCode) || autoMapTransactionToAccurate(t.description || t.uraian, accounts);
-              return {
-                id: `client-ai-lpj-${sub.id}-${idx}-${Date.now()}`,
-                date: t.date || t.tanggal || sub.tanggal || new Date().toISOString().substring(0, 10),
-                description: t.description || t.uraian || 'Pengeluaran Petty Cash',
-                amount: Number(t.amount || t.nominal) || 0,
-                recipient: t.recipient || t.penerima || custodian,
-                accurateAccountCode: matchedAccount.code,
-                accurateAccountName: matchedAccount.name,
-                confidence: 'high'
-              };
-            });
-            if (directResult.reportTitle) reportTitleText = directResult.reportTitle;
-            if (directResult.period) periodText = directResult.period;
-          }
-        } catch (directErr) {
-          console.warn('Client direct fallback notice:', directErr);
-        }
-      }
-
-      // D. PDF text stream parsing fallback
-      if (mappedTxs.length === 0) {
+      // C. PDF text stream parsing fallback (only for PDF)
+      if (mappedTxs.length === 0 && mimeType.includes('pdf')) {
         try {
           const cleanB64 = base64Data.replace(/^data:[^;]+;base64,/, '').trim();
           const rawBytes = atob(cleanB64);
@@ -2335,8 +2280,8 @@ ${coaPromptList}`;
         } catch (_) {}
       }
 
-      // E. Voucher Items Fallback (Ensures user is never blocked if document is purely image/scanned)
-      if (mappedTxs.length === 0 && sub.items && Array.isArray(sub.items) && sub.items.length > 0) {
+      // E. Multi-item Voucher Fallback (only when voucher already has > 1 itemized lines, never fake-map 1-line summary headers)
+      if (mappedTxs.length === 0 && sub.items && Array.isArray(sub.items) && sub.items.length > 1) {
         mappedTxs = sub.items.map((item, idx) => {
           const itemDesc = (item as any).uraian || item.keterangan || item.item || (sub.notes ? `Petty Cash: ${sub.notes}` : 'Pengeluaran Operasional Site');
           const matched = autoMapTransactionToAccurate(itemDesc, accounts);
@@ -2358,8 +2303,8 @@ ${coaPromptList}`;
         setReportTitle(reportTitleText);
         setPeriod(periodText);
         setTransactions(mappedTxs);
-        setActiveTab('workspace');
-        setSuccessMessage(`Berhasil membaca berkas LPJ Lapangan "${docName || 'Petty Cash'}" & memetakan ${mappedTxs.length} rincian transaksi pengeluaran!`);
+        setActiveTab('voucher');
+        setSuccessMessage(`Berhasil membaca hasil upload Petty Cash "${docName || 'Petty Cash'}" & memetakan ${mappedTxs.length} rincian transaksi pengeluaran!`);
 
         setTimeout(() => {
           const tableEl = document.getElementById('accurate-mapped-table-section');
@@ -2372,7 +2317,7 @@ ${coaPromptList}`;
           id: `vh-map-${sub.id}`,
           title: reportTitleText,
           period: periodText,
-          selectedKasCode,
+          selectedKasCode: resolvedKasCode,
           totalExpense: mappedTxs.reduce((s, t) => s + (t.amount || 0), 0),
           transactions: mappedTxs,
           custodian,
@@ -2395,8 +2340,12 @@ ${coaPromptList}`;
         setIsProcessing(false);
         return;
       } else {
-        // DO NOT MAP sub.items! Inform user clearly so they can inspect or paste text
-        setErrorMessage(`Tidak dapat mengekstrak rincian transaksi secara otomatis dari berkas LPJ "${docName}". Dokumen mungkin berupa scan foto/gambar tanpa teks digital. Silakan klik tombol "Pilih Dokumen" untuk memeriksa berkas, atau salin-tempel baris nota pada tab "Copy & Paste Teks Tabel".`);
+        // DO NOT MAP 1-line voucher header! Surface server error clearly when AI parsing failed
+        setErrorMessage(
+          serverErrorMessage
+            ? `Gagal membaca transaksi via AI dari "${docName}": ${serverErrorMessage}`
+            : `Tidak dapat mengekstrak rincian transaksi secara otomatis dari hasil upload Petty Cash "${docName}". Silakan klik tombol "Pilih Dokumen" untuk memeriksa berkas, atau salin-tempel baris nota pada tab "Copy & Paste Teks Tabel".`
+        );
       }
     } catch (err: any) {
       console.warn('Ekstraksi berkas LPJ gagal:', err);
@@ -2406,9 +2355,11 @@ ${coaPromptList}`;
     }
   };
 
-  // Effect to automatically load targetSubmission when directed from Preview & Cetak Dokumen or other views
+  // Effect to automatically load & map targetSubmission when directed from Voucher list or Preview & Cetak Dokumen
   useEffect(() => {
     if (targetSubmission) {
+      setActiveTab('voucher');
+      try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch {}
       handleLoadVoucherSubmission(targetSubmission, undefined, undefined, true);
       onClearTargetSubmission?.();
     }
@@ -2812,6 +2763,14 @@ ${coaPromptList}`;
         <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 p-4 rounded-2xl text-xs flex items-center gap-3 animate-fadeIn">
           <CheckCircle2 size={18} className="text-emerald-600 shrink-0" />
           <p className="font-semibold">{successMessage}</p>
+        </div>
+      )}
+
+      {/* Top Processing Indicator (immediately visible on 1-click redirect) */}
+      {isProcessing && (
+        <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 flex items-center gap-3 text-xs text-amber-950 shadow-xs">
+          <RefreshCw size={18} className="animate-spin text-amber-600 shrink-0" />
+          <span className="font-bold">{processMessage}</span>
         </div>
       )}
 
@@ -3435,14 +3394,6 @@ ${coaPromptList}`;
                   })}
               </div>
             )}
-          </div>
-        )}
-
-        {/* Processing Indicator */}
-        {isProcessing && (
-          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-center gap-3 text-xs text-amber-900 animate-pulse">
-            <RefreshCw size={18} className="animate-spin text-amber-600" />
-            <span className="font-bold">{processMessage}</span>
           </div>
         )}
       </div>

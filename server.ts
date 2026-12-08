@@ -132,11 +132,34 @@ function getGeminiClient(specificKey?: string) {
 }
 
 const PRIMARY_GEMINI_MODELS = [
-  "gemini-2.5-flash",
-  "gemini-3.8-flash",
-  "gemini-flash-latest",
+  "gemini-4-hydrogen",
   "gemini-3.1-flash-lite",
 ];
+
+function formatGeminiErrorMessage(err: any): { status: number; message: string; details: string } {
+  const raw = String(err?.message || err || "Unknown Gemini API error");
+  const lower = raw.toLowerCase();
+
+  if (lower.includes("api_key_invalid") || lower.includes("api key not valid") || lower.includes("403") || lower.includes("permission_denied") || lower.includes("401")) {
+    return {
+      status: 403,
+      message: "API Key Gemini (GEMINI_API_KEY) tidak valid atau ditolak. Periksa kembali GEMINI_API_KEY di Environment Variables Render atau Settings > Secrets.",
+      details: raw,
+    };
+  }
+  if (lower.includes("429") || lower.includes("resource_exhausted") || lower.includes("quota")) {
+    return {
+      status: 429,
+      message: "Kuota Gemini API telah habis atau terkena batas rate limit (429). Silakan periksa kuota/billing Gemini API Anda.",
+      details: raw,
+    };
+  }
+  return {
+    status: 502,
+    message: `Layanan Gemini AI gagal memproses dokumen (${raw.slice(0, 180)}).`,
+    details: raw,
+  };
+}
 
 // Robust JSON extractor for LLM responses
 export function extractJsonFromText(rawText: string): any {
@@ -185,14 +208,15 @@ export function normalizeDocumentMimeType(cleanBase64: string, fallbackMime?: st
   if (trimmed.startsWith("/9j/")) return "image/jpeg";
   if (trimmed.startsWith("iVBORw")) return "image/png";
   if (trimmed.startsWith("UklGR")) return "image/webp";
+  if (trimmed.startsWith("R0lGOD")) return "image/gif";
   if (fallbackMime && fallbackMime !== "application/octet-stream" && fallbackMime.includes("/")) {
-    return fallbackMime;
+    return fallbackMime.split(";")[0].trim();
   }
   return "application/pdf";
 }
 
 async function generateWithModelFallback(
-  ai: ReturnType<typeof getGeminiClient>,
+  _ai: ReturnType<typeof getGeminiClient>,
   models: string[],
   generateOptions: {
     contents: any;
@@ -205,6 +229,9 @@ async function generateWithModelFallback(
     : generateOptions.contents;
 
   const allKeys = getGeminiApiKeys();
+  if (allKeys.length === 0) {
+    throw new Error("GEMINI_API_KEY belum dikonfigurasi di environment server.");
+  }
 
   for (const currentKey of allKeys) {
     const currentAi = new GoogleGenAI({
@@ -214,10 +241,14 @@ async function generateWithModelFallback(
 
     for (const modelName of models) {
       try {
+        const cleanConfig = generateOptions.config ? { ...generateOptions.config } : undefined;
+        if (cleanConfig && modelName.includes("gemini-4-hydrogen")) {
+          delete cleanConfig.temperature;
+        }
         const response = await currentAi.models.generateContent({
           model: modelName,
           contents: payloadContents,
-          config: generateOptions.config,
+          config: cleanConfig,
         });
         if (response && response.text) {
           return { response, modelUsed: modelName };
@@ -236,11 +267,11 @@ async function generateWithModelFallback(
 }
 
 app.get("/api/gemini/status", async (req, res) => {
-  const hasKey = !!process.env.GEMINI_API_KEY;
-  if (!hasKey) {
+  const keys = getGeminiApiKeys();
+  if (keys.length === 0) {
     return res.json({
       configured: false,
-      message: "GEMINI_API_KEY belum dikonfigurasi di environment server.",
+      message: "GEMINI_API_KEY belum dikonfigurasi di environment server (Render Environment / Settings > Secrets).",
     });
   }
   try {
@@ -255,10 +286,12 @@ app.get("/api/gemini/status", async (req, res) => {
       message: "Layanan Gemini AI aktif dan siap digunakan.",
     });
   } catch (err: any) {
-    return res.status(500).json({
+    const formatted = formatGeminiErrorMessage(err);
+    return res.status(formatted.status).json({
       configured: true,
       status: "error",
-      error: err?.message || "Gagal menghubungi Gemini API.",
+      error: formatted.message,
+      details: formatted.details,
     });
   }
 });
@@ -269,8 +302,8 @@ app.post("/api/gemini/parse-receipt", async (req, res) => {
     if (!fileBase64) {
       return res.status(400).json({ error: "Missing fileBase64 or mimeType representation." });
     }
-    if (!process.env.GEMINI_API_KEY) {
-      return res.status(500).json({ error: "GEMINI_API_KEY tidak dikonfigurasi di server." });
+    if (getGeminiApiKeys().length === 0) {
+      return res.status(500).json({ error: "GEMINI_API_KEY belum dikonfigurasi di environment server (Render Environment / Settings > Secrets)." });
     }
     const ai = getGeminiClient();
     const cleanBase64 = fileBase64.replace(/^data:[^;]+;base64,/, "").trim();
@@ -297,7 +330,6 @@ Ekstrak informasi kwitansi/faktur/nota belanja ini ke dalam JSON valid:
       contents: [documentPart, { text: promptText }],
       config: {
         responseMimeType: "application/json",
-        temperature: 0.1,
       },
     });
 
@@ -311,15 +343,16 @@ Ekstrak informasi kwitansi/faktur/nota belanja ini ke dalam JSON valid:
     return res.json({ success: true, result: parsedData });
   } catch (error: any) {
     console.error("Error in parse-receipt:", error);
-    return res.status(500).json({ error: "Gagal memproses kwitansi.", details: error.message });
+    const formatted = formatGeminiErrorMessage(error);
+    return res.status(formatted.status).json({ error: formatted.message, details: formatted.details });
   }
 });
 
 app.post("/api/gemini/refine-memo", async (req, res) => {
   try {
     const { draftText, perihal, kepada, nominal, dari, voucherKode } = req.body;
-    if (!process.env.GEMINI_API_KEY) {
-      return res.status(500).json({ error: "GEMINI_API_KEY tidak dikonfigurasi di server." });
+    if (getGeminiApiKeys().length === 0) {
+      return res.status(500).json({ error: "GEMINI_API_KEY belum dikonfigurasi di environment server (Render Environment / Settings > Secrets)." });
     }
     const ai = getGeminiClient();
     const promptText = `Anda adalah asisten eksekutif senior dan sekretaris direksi di PT. Nusantara Mineral Sukses Abadi.
@@ -344,9 +377,6 @@ Ketentuan Penulisan:
 
     const { response } = await generateWithModelFallback(ai, PRIMARY_GEMINI_MODELS, {
       contents: [{ text: promptText }],
-      config: {
-        temperature: 0.3,
-      },
     });
 
     let refined = response.text.trim();
@@ -356,7 +386,8 @@ Ketentuan Penulisan:
     return res.json({ success: true, text: refined });
   } catch (error: any) {
     console.error("Error in /api/gemini/refine-memo:", error);
-    return res.status(500).json({ error: "Gagal menyempurnakan teks memo dengan AI.", details: error?.message });
+    const formatted = formatGeminiErrorMessage(error);
+    return res.status(formatted.status).json({ error: formatted.message, details: formatted.details });
   }
 });
 
@@ -549,16 +580,38 @@ function heuristicParsePettyCashText(text: string, accounts: any[] = []) {
 app.post("/api/gemini/parse-petty-cash", async (req, res) => {
   const { fileBase64, mimeType, rawText, accounts } = req.body;
   let aiError: any = null;
+  const availableKeys = getGeminiApiKeys();
+  const cleanBase64 = fileBase64 ? String(fileBase64).replace(/^data:[^;]+;base64,/, "").trim() : "";
+  const isExcelFile =
+    cleanBase64.startsWith("UEsDB") ||
+    Boolean(mimeType && (mimeType.includes("spreadsheet") || mimeType.includes("excel") || mimeType.includes("csv")));
+  const resolvedMime = cleanBase64 && !isExcelFile ? normalizeDocumentMimeType(cleanBase64, mimeType) : "";
+  const isImageOrPdf = resolvedMime.startsWith("image/") || resolvedMime === "application/pdf";
+
+  // Extract Excel text upfront if the uploaded file is Excel/CSV so Gemini or local parser can read it cleanly
+  let excelExtractedText = "";
+  if (cleanBase64 && isExcelFile) {
+    try {
+      const XLSX = await import("@e965/xlsx");
+      const buf = Buffer.from(cleanBase64, "base64");
+      const wb = XLSX.read(buf, { type: "buffer" });
+      const firstSheet = wb.Sheets[wb.SheetNames[0]];
+      const csvText = XLSX.utils.sheet_to_csv(firstSheet);
+      if (csvText && csvText.trim().length > 0) {
+        excelExtractedText = csvText;
+      }
+    } catch (xlsxErr) {
+      console.warn("Excel extraction error:", xlsxErr);
+    }
+  }
 
   // Try AI if API key is present
-  if (process.env.GEMINI_API_KEY) {
+  if (availableKeys.length > 0) {
     try {
       const ai = getGeminiClient();
       const contents: any[] = [];
 
-      if (fileBase64) {
-        const cleanBase64 = fileBase64.replace(/^data:[^;]+;base64,/, "").trim();
-        const resolvedMime = normalizeDocumentMimeType(cleanBase64, mimeType);
+      if (cleanBase64 && isImageOrPdf) {
         contents.push({ inlineData: { mimeType: resolvedMime, data: cleanBase64 } });
       }
 
@@ -576,9 +629,10 @@ app.post("/api/gemini/parse-petty-cash", async (req, res) => {
 - Kode 5-1900: Biaya Operasional Lain-lain (Pembelian material kecil, perlengkapan darurat lapangan)
 - Kode 1-1102: Kas Kecil / Petty Cash`;
 
+      const combinedRawText = rawText || excelExtractedText;
       const promptText = `Anda adalah seorang Senior Auditor Keuangan & Akuntan Ahli Sistem Accurate ERP PT Nusantara Mineral Sukses Abadi.
 Tugas Anda adalah membaca, melakukan OCR, menganalisis, dan mengekstrak SELURUH data rincian transaksi pengeluaran dari berkas Laporan Pertanggungjawaban (LPJ) Petty Cash Lapangan / Kwitansi / Nota Bon / Bukti Belanja ini dengan TINGKAT AKURASI TERTINGGI (100% presisi tanpa ada yang terlewat atau tertukar).
-${rawText ? `\nBerikut teks mentah dokumen:\n${rawText}\n` : ''}
+${combinedRawText ? `\nBerikut teks mentah dokumen:\n${combinedRawText}\n` : ''}
 
 Daftar Kode Akun Accurate Resmi yang tersedia:
 ${coaPromptList}
@@ -610,7 +664,6 @@ KEMBALIKAN HANYA FORMAT JSON VALID DENGAN SKEMA:
           contents,
           config: {
             responseMimeType: "application/json",
-            temperature: 0.1,
           },
         });
         response = fallbackRes.response;
@@ -679,26 +732,9 @@ KEMBALIKAN HANYA FORMAT JSON VALID DENGAN SKEMA:
 
   // FALLBACK: Local file / Excel / PDF text extraction or raw text parsing
   try {
-    let extractedText = rawText || '';
-    const cleanBase64 = fileBase64 ? fileBase64.replace(/^data:[^;]+;base64,/, "").trim() : "";
-    const isExcel = cleanBase64.startsWith('UEsDB') || (mimeType && (mimeType.includes('spreadsheet') || mimeType.includes('excel') || mimeType.includes('csv')));
+    let extractedText = rawText || excelExtractedText || '';
 
-    if (cleanBase64 && isExcel) {
-      try {
-        const XLSX = await import("@e965/xlsx");
-        const buf = Buffer.from(cleanBase64, 'base64');
-        const wb = XLSX.read(buf, { type: 'buffer' });
-        const firstSheet = wb.Sheets[wb.SheetNames[0]];
-        const csvText = XLSX.utils.sheet_to_csv(firstSheet);
-        if (csvText && csvText.trim().length > 0) {
-          extractedText = csvText;
-        }
-      } catch (xlsxErr) {
-        console.warn("Excel extraction error:", xlsxErr);
-      }
-    }
-
-    if (!extractedText && cleanBase64) {
+    if (!extractedText && cleanBase64 && resolvedMime === "application/pdf") {
       const pdfBuffer = Buffer.from(cleanBase64, 'base64');
       extractedText = await extractTextFromPdfBuffer(pdfBuffer);
     }
@@ -716,11 +752,28 @@ KEMBALIKAN HANYA FORMAT JSON VALID DENGAN SKEMA:
       }
     }
 
-    // If both AI and local extraction failed:
+    // Return transparent root cause instead of masking missing/failing Gemini API key
+    if (availableKeys.length === 0) {
+      return res.status(503).json({
+        success: false,
+        error: "GEMINI_API_KEY belum didaftarkan di environment server (Render Environment / Settings > Secrets). File gambar atau PDF hasil scan memerlukan GEMINI_API_KEY agar dapat dibaca oleh AI.",
+        details: "GEMINI_API_KEY missing in server environment."
+      });
+    }
+
+    if (aiError) {
+      const formatted = formatGeminiErrorMessage(aiError);
+      return res.status(formatted.status).json({
+        success: false,
+        error: formatted.message,
+        details: formatted.details
+      });
+    }
+
     return res.status(422).json({
       success: false,
-      error: "Gagal memetakan transaksi. Berkas tidak memiliki lapisan teks yang dapat diekstrak secara otomatis. Silakan gunakan format Excel (.xlsx) atau tempel teks pada tab 'Copy & Paste Teks Tabel'.",
-      details: aiError?.message || "Lapisan teks dokumen tidak terdeteksi."
+      error: "AI tidak menemukan rincian transaksi pada dokumen ini. Pastikan gambar atau halaman PDF terlihat jelas, tidak terpotong, dan berisi daftar nominal pengeluaran.",
+      details: "No transactions returned by Gemini or text extraction."
     });
   } catch (fallbackErr: any) {
     console.error("Error in fallback petty cash parser:", fallbackErr);
@@ -735,8 +788,8 @@ KEMBALIKAN HANYA FORMAT JSON VALID DENGAN SKEMA:
 app.post("/api/gemini/parse-sppd", async (req, res) => {
   try {
     const { fileBase64, mimeType, rawText, accounts, employeeName, position } = req.body;
-    if (!process.env.GEMINI_API_KEY) {
-      return res.status(500).json({ error: "GEMINI_API_KEY tidak dikonfigurasi di server." });
+    if (getGeminiApiKeys().length === 0) {
+      return res.status(500).json({ error: "GEMINI_API_KEY belum dikonfigurasi di environment server (Render Environment / Settings > Secrets)." });
     }
 
     const ai = getGeminiClient();
@@ -816,7 +869,6 @@ KEMBALIKAN HANYA FORMAT JSON VALID:
       contents,
       config: {
         responseMimeType: "application/json",
-        temperature: 0.1,
       },
     });
     console.log(`Successfully parsed SPPD with model: ${modelUsed}`);
@@ -832,7 +884,8 @@ KEMBALIKAN HANYA FORMAT JSON VALID:
     return res.json({ success: true, result: parsedData });
   } catch (error: any) {
     console.error("Error in parse-sppd:", error);
-    return res.status(500).json({ error: "Gagal membaca & memetakan SPPD.", details: error.message });
+    const formatted = formatGeminiErrorMessage(error);
+    return res.status(formatted.status).json({ error: formatted.message, details: formatted.details });
   }
 });
 
@@ -3863,9 +3916,9 @@ app.post("/api/parse-petty-cash", async (req, res) => {
       return res.status(400).json({ error: "No file content provided" });
     }
 
-    if (!process.env.GEMINI_API_KEY) {
+    if (getGeminiApiKeys().length === 0) {
       return res.status(500).json({ 
-        error: "GEMINI_API_KEY is not configured on the server. Please check your system secrets." 
+        error: "GEMINI_API_KEY belum dikonfigurasi pada server (Render Environment / Settings > Secrets)." 
       });
     }
 
@@ -3924,66 +3977,45 @@ Return a strict JSON response conforming exactly to this structure:
 
     console.log("Analyzing file: size =" + cleanBase64.length + " bytes, type =" + defaultMime);
 
-    const modelsToTry = PRIMARY_GEMINI_MODELS;
-    let response = null;
-    let lastError: any = null;
-
-    for (const modelName of modelsToTry) {
-      try {
-        console.log(`Attempting document analysis with model: ${modelName}`);
-        response = await ai.models.generateContent({
-          model: modelName,
-          contents: { parts: [inlinePart, textPart] },
-          config: {
-            responseMimeType: "application/json",
-            responseSchema: {
+    const { response, modelUsed } = await generateWithModelFallback(ai, PRIMARY_GEMINI_MODELS, {
+      contents: [inlinePart, textPart],
+      config: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            transactions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  date: { type: Type.STRING },
+                  description: { type: Type.STRING },
+                  category: { type: Type.STRING },
+                  amount: { type: Type.INTEGER },
+                  worker: { type: Type.STRING },
+                  type: { type: Type.STRING, enum: ["EXPENSE", "INCOME"] },
+                },
+                required: ["date", "description", "category", "amount", "type"],
+              },
+            },
+            summary: {
               type: Type.OBJECT,
               properties: {
-                transactions: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      date: { type: Type.STRING },
-                      description: { type: Type.STRING },
-                      category: { type: Type.STRING },
-                      amount: { type: Type.INTEGER },
-                      worker: { type: Type.STRING },
-                      type: { type: Type.STRING, enum: ["EXPENSE", "INCOME"] },
-                    },
-                    required: ["date", "description", "category", "amount", "type"],
-                  },
-                },
-                summary: {
-                  type: Type.OBJECT,
-                  properties: {
-                    totalIncome: { type: Type.INTEGER },
-                    totalExpense: { type: Type.INTEGER },
-                    remainingBalance: { type: Type.INTEGER },
-                    workerName: { type: Type.STRING },
-                    reportMonth: { type: Type.STRING },
-                  },
-                  required: ["totalIncome", "totalExpense", "remainingBalance", "workerName", "reportMonth"],
-                },
+                totalIncome: { type: Type.INTEGER },
+                totalExpense: { type: Type.INTEGER },
+                remainingBalance: { type: Type.INTEGER },
+                workerName: { type: Type.STRING },
+                reportMonth: { type: Type.STRING },
               },
-              required: ["transactions", "summary"],
+              required: ["totalIncome", "totalExpense", "remainingBalance", "workerName", "reportMonth"],
             },
           },
-        });
-        
-        if (response && response.text) {
-          console.log(`Successfully completed document analysis using model: ${modelName}`);
-          break;
-        }
-      } catch (err: any) {
-        lastError = err;
-        console.warn(`Model ${modelName} encountered an error: ${err.message || err}. Trying next available model...`);
-      }
-    }
-
-    if (!response || !response.text) {
-      throw lastError || new Error("All fallback models failed to analyze the document.");
-    }
+          required: ["transactions", "summary"],
+        },
+      },
+    });
+    console.log(`Successfully completed document analysis using model: ${modelUsed}`);
 
     const resultText = response.text;
     if (!resultText) {
@@ -3994,7 +4026,8 @@ Return a strict JSON response conforming exactly to this structure:
     res.json(parsedData);
   } catch (error: any) {
     console.error("Gemini Parsing error:", error);
-    res.status(500).json({ error: error.message || "Failed to analyze document" });
+    const formatted = formatGeminiErrorMessage(error);
+    res.status(formatted.status).json({ error: formatted.message, details: formatted.details });
   }
 });
 
@@ -4011,9 +4044,9 @@ app.post("/api/parse-bank-statement", async (req, res) => {
       return res.status(400).json({ error: "No file content provided" });
     }
 
-    if (!process.env.GEMINI_API_KEY) {
+    if (getGeminiApiKeys().length === 0) {
       return res.status(500).json({ 
-        error: "GEMINI_API_KEY is not configured on the server. Please check your system secrets." 
+        error: "GEMINI_API_KEY belum dikonfigurasi pada server (Render Environment / Settings > Secrets)." 
       });
     }
 
@@ -4076,68 +4109,47 @@ Return a strict JSON response conforming exactly to this structure:
 
     console.log("Analyzing bank statement: size =" + fileBase64.length + " bytes, type =" + defaultMime);
 
-    const modelsToTry = PRIMARY_GEMINI_MODELS;
-    let response = null;
-    let lastError: any = null;
-
-    for (const modelName of modelsToTry) {
-      try {
-        console.log(`Attempting bank statement analysis with model: ${modelName}`);
-        response = await ai.models.generateContent({
-          model: modelName,
-          contents: { parts: [inlinePart, textPart] },
-          config: {
-            responseMimeType: "application/json",
-            responseSchema: {
+    const { response, modelUsed } = await generateWithModelFallback(ai, PRIMARY_GEMINI_MODELS, {
+      contents: [inlinePart, textPart],
+      config: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            transactions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  date: { type: Type.STRING },
+                  description: { type: Type.STRING },
+                  amount: { type: Type.INTEGER },
+                  type: { type: Type.STRING, enum: ["DEBIT", "CREDIT"] },
+                  balance: { type: Type.INTEGER },
+                },
+                required: ["date", "description", "amount", "type"],
+              },
+            },
+            summary: {
               type: Type.OBJECT,
               properties: {
-                transactions: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      date: { type: Type.STRING },
-                      description: { type: Type.STRING },
-                      amount: { type: Type.INTEGER },
-                      type: { type: Type.STRING, enum: ["DEBIT", "CREDIT"] },
-                      balance: { type: Type.INTEGER },
-                    },
-                    required: ["date", "description", "amount", "type"],
-                  },
-                },
-                summary: {
-                  type: Type.OBJECT,
-                  properties: {
-                    bankName: { type: Type.STRING },
-                    accountNumber: { type: Type.STRING },
-                    accountHolder: { type: Type.STRING },
-                    period: { type: Type.STRING },
-                    totalDebit: { type: Type.INTEGER },
-                    totalCredit: { type: Type.INTEGER },
-                    startingBalance: { type: Type.INTEGER },
-                    endingBalance: { type: Type.INTEGER },
-                  },
-                  required: ["bankName", "totalDebit", "totalCredit"],
-                },
+                bankName: { type: Type.STRING },
+                accountNumber: { type: Type.STRING },
+                accountHolder: { type: Type.STRING },
+                period: { type: Type.STRING },
+                totalDebit: { type: Type.INTEGER },
+                totalCredit: { type: Type.INTEGER },
+                startingBalance: { type: Type.INTEGER },
+                endingBalance: { type: Type.INTEGER },
               },
-              required: ["transactions", "summary"],
+              required: ["bankName", "totalDebit", "totalCredit"],
             },
           },
-        });
-        
-        if (response && response.text) {
-          console.log(`Successfully completed bank statement analysis using model: ${modelName}`);
-          break;
-        }
-      } catch (err: any) {
-        lastError = err;
-        console.warn(`Model ${modelName} encountered an error in bank statement: ${err.message || err}. Trying next available model...`);
-      }
-    }
-
-    if (!response || !response.text) {
-      throw lastError || new Error("All fallback models failed to analyze the bank statement.");
-    }
+          required: ["transactions", "summary"],
+        },
+      },
+    });
+    console.log(`Successfully completed bank statement analysis using model: ${modelUsed}`);
 
     const resultText = response.text;
     if (!resultText) {
@@ -4148,7 +4160,8 @@ Return a strict JSON response conforming exactly to this structure:
     res.json(parsedData);
   } catch (error: any) {
     console.error("Gemini Bank Statement Parsing error:", error);
-    res.status(500).json({ error: error.message || "Failed to analyze bank statement" });
+    const formatted = formatGeminiErrorMessage(error);
+    res.status(formatted.status).json({ error: formatted.message, details: formatted.details });
   }
 });
 

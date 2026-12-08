@@ -5260,6 +5260,11 @@ export default function App() {
               try { sessionStorage.setItem('sublist_scrollPos', window.scrollY.toString()); } catch (e) {}
               setView('sppd');
             }}
+            onNavigateToPettyCashMapping={(sub) => {
+              try { sessionStorage.setItem('sublist_scrollPos', window.scrollY.toString()); } catch (e) {}
+              setTargetAccurateSubmission(sub);
+              setView('accurate', { preservePrevious: true });
+            }}
             onDelete={handleDelete}
             onBulkDelete={handleBulkDelete}
             onDuplicate={handleDuplicate}
