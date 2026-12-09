@@ -21,6 +21,10 @@ import dotenv from "dotenv";
 import { PDFParse } from "pdf-parse";
 import { createWhatsAppBaileysModule } from "./server/whatsappBaileys";
 import { getDynamicReminderMessage } from "./src/utils/reminderMessageGenerator";
+import {
+  runAttendanceDriveCron,
+  getAttendanceDriveServerAuthInfo,
+} from "./server/attendanceDriveCron";
 
 dotenv.config();
 
@@ -2085,6 +2089,15 @@ function readState() {
     lastCronPing: "",
     lastCronStatus: "",
     lastCronSentDate: "",
+    autoDriveBackupEnabled: true,
+    autoDriveBackupHour: "17:00",
+    autoDriveBackupFolderId: "",
+    autoDriveSkipWeekends: true,
+    lastDriveBackupSentDate: "",
+    lastDriveBackupPing: "",
+    lastDriveBackupStatus: "",
+    lastDriveBackupUrl: "",
+    lastDriveBackupAt: "",
     adminUsername: "admin",
     adminPassword: "admin123",
     adminToken: crypto.randomUUID()
@@ -2185,6 +2198,15 @@ app.get("/api/shared-state", (req, res) => {
   const scopeParam = String(req.query.scope || "").toLowerCase().trim();
   const isAdmin = validateAdminToken(req);
   if (isAdmin) {
+    const driveAuthInfo = getAttendanceDriveServerAuthInfo(state);
+    const saCreds = getServiceAccountCredentials();
+    const hasServerDriveAuth = driveAuthInfo.hasOAuthRefresh || Boolean(saCreds?.clientEmail && saCreds?.privateKey);
+    const serverDriveAuthMode = driveAuthInfo.hasOAuthRefresh
+      ? "oauth_refresh"
+      : saCreds?.clientEmail
+      ? "service_account"
+      : "none";
+
     if (scopeParam === "attendance") {
       return res.json({
         workers: state.workers || [],
@@ -2202,9 +2224,27 @@ app.get("/api/shared-state", (req, res) => {
         lastCronPing: state.lastCronPing,
         lastCronStatus: state.lastCronStatus,
         lastCronSentDate: state.lastCronSentDate,
+        autoDriveBackupEnabled: state.autoDriveBackupEnabled !== false,
+        autoDriveBackupHour: state.autoDriveBackupHour || "17:00",
+        autoDriveBackupFolderId: state.autoDriveBackupFolderId || "",
+        autoDriveSkipWeekends: state.autoDriveSkipWeekends !== false,
+        lastDriveBackupSentDate: state.lastDriveBackupSentDate || "",
+        lastDriveBackupPing: state.lastDriveBackupPing || "",
+        lastDriveBackupStatus: state.lastDriveBackupStatus || "",
+        lastDriveBackupUrl: state.lastDriveBackupUrl || "",
+        lastDriveBackupAt: state.lastDriveBackupAt || "",
+        hasServerDriveAuth,
+        serverDriveAuthMode,
+        serviceAccountEmail: saCreds?.clientEmail || null,
       });
     }
-    res.json(state);
+    const { googleDriveServerOAuth: _omitDriveSecret, ...safeState } = state;
+    res.json({
+      ...safeState,
+      hasServerDriveAuth,
+      serverDriveAuthMode,
+      serviceAccountEmail: saCreds?.clientEmail || null,
+    });
   } else {
     // Non-admin / worker view. Mask sensitive information to protect privacy.
     const filteredWorkers = (state.workers || []).map((w: any) => ({
@@ -2285,7 +2325,11 @@ app.post("/api/shared-state", (req, res) => {
       fridayVerifications,
       lastCronPing,
       lastCronStatus,
-      lastCronSentDate
+      lastCronSentDate,
+      autoDriveBackupEnabled,
+      autoDriveBackupHour,
+      autoDriveBackupFolderId,
+      autoDriveSkipWeekends
     } = req.body;
     const currentState = readState();
 
@@ -2563,6 +2607,16 @@ app.post("/api/shared-state", (req, res) => {
       lastCronPing: lastCronPing !== undefined ? lastCronPing : currentState.lastCronPing,
       lastCronStatus: lastCronStatus !== undefined ? lastCronStatus : currentState.lastCronStatus,
       lastCronSentDate: lastCronSentDate !== undefined ? lastCronSentDate : currentState.lastCronSentDate,
+      autoDriveBackupEnabled: autoDriveBackupEnabled !== undefined ? Boolean(autoDriveBackupEnabled) : (currentState.autoDriveBackupEnabled !== false),
+      autoDriveBackupHour: autoDriveBackupHour !== undefined ? String(autoDriveBackupHour) : (currentState.autoDriveBackupHour || "17:00"),
+      autoDriveBackupFolderId: autoDriveBackupFolderId !== undefined ? String(autoDriveBackupFolderId).trim() : (currentState.autoDriveBackupFolderId || ""),
+      autoDriveSkipWeekends: autoDriveSkipWeekends !== undefined ? Boolean(autoDriveSkipWeekends) : (currentState.autoDriveSkipWeekends !== false),
+      lastDriveBackupSentDate: currentState.lastDriveBackupSentDate || "",
+      lastDriveBackupPing: currentState.lastDriveBackupPing || "",
+      lastDriveBackupStatus: currentState.lastDriveBackupStatus || "",
+      lastDriveBackupUrl: currentState.lastDriveBackupUrl || "",
+      lastDriveBackupAt: currentState.lastDriveBackupAt || "",
+      googleDriveServerOAuth: currentState.googleDriveServerOAuth,
       
       // Preserve admin keys
       adminUsername: currentState.adminUsername || "admin",
@@ -5362,6 +5416,135 @@ app.post("/api/attendance/save-report", async (req, res) => {
   }
 });
 
+// --- Unattended Google Drive Attendance Auto-Backup Cron (UptimeRobot 1x/hari) ---
+app.get("/api/attendance/drive-backup-status", (req, res) => {
+  try {
+    const state = readState();
+    const authInfo = getAttendanceDriveServerAuthInfo(state);
+    const saCreds = getServiceAccountCredentials();
+    const hasServerDriveAuth = authInfo.hasOAuthRefresh || Boolean(saCreds?.clientEmail && saCreds?.privateKey);
+    const serverDriveAuthMode = authInfo.hasOAuthRefresh
+      ? "oauth_refresh"
+      : saCreds?.clientEmail
+      ? "service_account"
+      : "none";
+
+    return res.json({
+      success: true,
+      autoDriveBackupEnabled: state.autoDriveBackupEnabled !== false,
+      autoDriveBackupHour: state.autoDriveBackupHour || "17:00",
+      autoDriveBackupFolderId: state.autoDriveBackupFolderId || "",
+      autoDriveSkipWeekends: state.autoDriveSkipWeekends !== false,
+      lastDriveBackupSentDate: state.lastDriveBackupSentDate || "",
+      lastDriveBackupPing: state.lastDriveBackupPing || "",
+      lastDriveBackupStatus: state.lastDriveBackupStatus || "",
+      lastDriveBackupUrl: state.lastDriveBackupUrl || "",
+      lastDriveBackupAt: state.lastDriveBackupAt || "",
+      hasServerDriveAuth,
+      serverDriveAuthMode,
+      serviceAccountEmail: saCreds?.clientEmail || null,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || "Gagal memuat status backup Drive" });
+  }
+});
+
+app.post("/api/attendance/drive-oauth-config", async (req, res) => {
+  try {
+    const { refreshToken, clientId, clientSecret, folderId, clear } = req.body || {};
+    const state = readState();
+
+    if (clear) {
+      delete state.googleDriveServerOAuth;
+      if (folderId !== undefined) {
+        state.autoDriveBackupFolderId = String(folderId).trim();
+      }
+      writeState(state);
+      return res.json({ success: true, message: "Konfigurasi OAuth Drive server dihapus." });
+    }
+
+    const rToken = String(refreshToken || "").trim();
+    const cId = String(clientId || process.env.GOOGLE_OAUTH_CLIENT_ID || "").trim();
+    const cSec = String(clientSecret || process.env.GOOGLE_OAUTH_CLIENT_SECRET || "").trim();
+
+    if (!rToken || !cId || !cSec) {
+      return res.status(400).json({
+        success: false,
+        error: "Lengkapi Refresh Token, Client ID, dan Client Secret Google OAuth.",
+      });
+    }
+
+    // Verify exchange works before saving
+    const verifyRes = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: cId,
+        client_secret: cSec,
+        refresh_token: rToken,
+        grant_type: "refresh_token",
+      }).toString(),
+    });
+    const verifyJson: any = await verifyRes.json().catch(() => ({}));
+    if (!verifyRes.ok || !verifyJson?.access_token) {
+      return res.status(400).json({
+        success: false,
+        error: `Refresh Token tidak valid: ${verifyJson?.error_description || verifyJson?.error || `HTTP ${verifyRes.status}`}`,
+      });
+    }
+
+    state.googleDriveServerOAuth = {
+      refreshToken: rToken,
+      clientId: cId,
+      clientSecret: cSec,
+      configuredAt: new Date().toISOString(),
+    };
+    if (folderId !== undefined) {
+      state.autoDriveBackupFolderId = String(folderId).trim();
+    }
+    writeState(state);
+
+    return res.json({
+      success: true,
+      message: "Kredensial OAuth Refresh Token Google Drive server berhasil diverifikasi & disimpan!",
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || "Gagal menyimpan kredensial Drive server" });
+  }
+});
+
+app.all("/api/attendance/cron-drive-backup", async (req, res) => {
+  try {
+    const force = req.query.force === "true" || req.body?.force === true;
+    const markSent = req.query.markSent !== "false" && req.body?.markSent !== false;
+
+    const result = await runAttendanceDriveCron(
+      {
+        readState,
+        writeState,
+        getJakartaDateStr,
+        getServiceAccountCredentials,
+        authorizeServiceAccountJwt,
+        restoreAttendanceFromFirestore,
+        hasConfiguredServerAuthCredentials,
+        syncAttendanceToFirestore,
+      },
+      { force, markSent }
+    );
+
+    if (force && !result.success) {
+      return res.status(400).json(result);
+    }
+    return res.json(result);
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      executed: false,
+      message: err?.message || "Gagal menjalankan cron pencadangan Google Drive.",
+    });
+  }
+});
+
 // API fallback for unmatched endpoints
 app.use("/api", (req, res) => {
   return res.status(404).json({ success: false, error: `Endpoint API '${req.originalUrl || req.url}' tidak ditemukan di server.` });
@@ -5395,6 +5578,22 @@ async function bootstrap() {
       appType: "spa",
     });
     viteInstance = vite;
+    app.get("/@vite/client", async (req, res, next) => {
+      try {
+        const transformed = await vite.transformRequest("/@vite/client");
+        if (transformed && typeof transformed.code === "string") {
+          const patchedCode = transformed.code.replace(
+            /let wsTransport = createWebSocketModuleRunnerTransport\([\s\S]*?\}\);/,
+            "let wsTransport = { async connect() {}, async disconnect() {}, send() {} };"
+          );
+          res.status(200).set({ "Content-Type": "application/javascript; charset=utf-8" }).end(patchedCode);
+          return;
+        }
+      } catch {
+        // Fallback to default vite middleware
+      }
+      next();
+    });
     app.use(vite.middlewares);
 
     // Dev fallback for SPA navigation
@@ -5415,7 +5614,18 @@ async function bootstrap() {
     console.log("Starting production server...");
     const distPath = path.join(process.cwd(), "dist");
     app.use("/assets", express.static(path.join(distPath, "assets")));
-    app.use(express.static(distPath));
+    app.use(
+      express.static(distPath, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith("sw.js") || filePath.endsWith("registerSW.js")) {
+            res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+          } else if (filePath.endsWith(".webmanifest")) {
+            res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+            res.setHeader("Cache-Control", "no-cache");
+          }
+        },
+      })
+    );
     app.get("*", (req, res) => {
       if (req.originalUrl.startsWith("/api")) {
         return res.status(404).json({ success: false, error: `Endpoint API '${req.originalUrl}' tidak ditemukan.` });

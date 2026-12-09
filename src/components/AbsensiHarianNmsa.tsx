@@ -88,7 +88,7 @@ import { INITIAL_WORKERS, INDONESIAN_DAYS, COMMON_CATEGORIES } from "../constant
 import { triggerExcelDownload } from "../lib/excelGenerator";
 import { triggerAttendanceExcelDownload, printWeeklyReportPDF, generateAttendanceExcelBlob, isWorkerIncludedForWeek } from "../lib/attendanceSheetGenerator";
 import { getOrCreateFolder, getOrCreateNestedFolder, uploadFileToDrive, exportAttendanceToGoogleSheet } from "../lib/googleWorkspaceAbsen";
-import { initAuth, googleSignIn, googleSignOut, getFreshGoogleToken, saveGoogleToken, saveAttendanceToFirestore, loadAttendanceFromFirestore, subscribeToAttendanceFromFirestore, clearLegacyAbsenRecordsForDates, loadWorkersFromFirestore, saveWorkerToFirestore, saveWorkerToFirestoreWithStatus, deleteWorkerFromFirestore, deleteWorkerFromFirestoreWithStatus, syncWorkerIdChangesToFirestoreWithStatus, type WorkerFirestoreWriteResult, saveWorkersListToFirestore, subscribeToWorkersMasterFromFirestore, mergeWorkerListsSafely, getDeletedWorkerIds, saveDeletedWorkerIds, addDeletedWorkerId, removeDeletedWorkerId, hasAbsenAuthUser } from "../lib/firebaseAbsen";
+import { initAuth, googleSignIn, googleSignOut, getFreshGoogleToken, saveGoogleToken, saveAttendanceToFirestore, loadAttendanceFromFirestore, subscribeToAttendanceFromFirestore, clearLegacyAbsenRecordsForDates, loadWorkersFromFirestore, saveWorkerToFirestore, saveWorkerToFirestoreWithStatus, deleteWorkerFromFirestore, deleteWorkerFromFirestoreWithStatus, syncWorkerIdChangesToFirestoreWithStatus, type WorkerFirestoreWriteResult, saveWorkersListToFirestore, subscribeToWorkersMasterFromFirestore, mergeWorkerListsSafely, getDeletedWorkerIds, saveDeletedWorkerIds, addDeletedWorkerId, removeDeletedWorkerId, hasAbsenAuthUser, saveDriveBackupSettingsToFirestore, loadDriveBackupSettingsFromFirestore } from "../lib/firebaseAbsen";
 import { saveSubmissionToFirestore, saveAbsenDataToFirestore, ensureValidDriveToken, getActiveGoogleDriveAccount, getConnectedDrives, getStoredGoogleDriveToken, getMasterDriveEmail, executeDriveApiWithAutoRefresh, getOrRenewDriveToken, triggerGoogleDriveAutoRefresh, isFirestoreQuotaExceeded, markFirestoreQuotaExceeded, isFirestorePermissionDenied, markFirestorePermissionDenied, isFirestorePermissionError, getFirestoreQuotaMetrics, FirestoreQuotaMetrics, LOCKED_MASTER_DRIVE_EMAIL } from "../firebase";
 import { googleDriveAutoBackup, BackupSyncLog, DriveAutoBackupSettings } from "../utils/googleDriveAutoBackup";
 import { SignaturePad } from "./SignaturePad";
@@ -1923,6 +1923,24 @@ export function AbsensiHarianNmsa({
   const [lastCronSentDate, setLastCronSentDate] = useState<string>("");
   const [isCronRunning, setIsCronRunning] = useState<boolean>(false);
 
+  // Unattended Google Drive Attendance Auto-Backup (UptimeRobot 1x/hari) states
+  const [autoDriveBackupFolderId, setAutoDriveBackupFolderId] = useState<string>(() => {
+    try { return localStorage.getItem("nmsa_auto_drive_folder_id") || ""; } catch { return ""; }
+  });
+  const [autoDriveSkipWeekends, setAutoDriveSkipWeekends] = useState<boolean>(() => {
+    try { return localStorage.getItem("nmsa_auto_drive_skip_weekends") !== "false"; } catch { return true; }
+  });
+  const [lastDriveBackupSentDate, setLastDriveBackupSentDate] = useState<string>("");
+  const [lastDriveBackupPing, setLastDriveBackupPing] = useState<string>("");
+  const [lastDriveBackupStatus, setLastDriveBackupStatus] = useState<string>("");
+  const [lastDriveBackupUrl, setLastDriveBackupUrl] = useState<string>("");
+  const [hasServerDriveAuth, setHasServerDriveAuth] = useState<boolean>(false);
+  const [serverDriveAuthMode, setServerDriveAuthMode] = useState<string>("none");
+  const [serviceAccountEmail, setServiceAccountEmail] = useState<string | null>(null);
+  const [isTestingDriveCron, setIsTestingDriveCron] = useState<boolean>(false);
+  const [driveCronTestMessage, setDriveCronTestMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [copiedDriveCronUrl, setCopiedDriveCronUrl] = useState<boolean>(false);
+
   // --- Dashboard Collapsible/Dropdown Section States ---
   const [isDashMetricsOpen, setIsDashMetricsOpen] = useState<boolean>(false);
   const [isDashGpsOpen, setIsDashGpsOpen] = useState<boolean>(false);
@@ -2557,7 +2575,88 @@ export function AbsensiHarianNmsa({
     attendanceLogs: logsList,
       waMethod: methodVal,
       autoReminderHour: hourVal,
+      autoDriveBackupEnabled: autoBackupSettings.autoSyncAbsen || autoBackupSettings.enabled,
+      autoDriveBackupHour: driveUploadHour,
+      autoDriveBackupFolderId,
+      autoDriveSkipWeekends,
     };
+  };
+
+  const syncDriveScheduleToCloud = async (overrides?: {
+    enabled?: boolean;
+    uploadHour?: string;
+    folderId?: string;
+    skipWeekends?: boolean;
+  }) => {
+    const nextEnabled = overrides?.enabled ?? (autoBackupSettings.autoSyncAbsen || autoBackupSettings.enabled);
+    const nextHour = overrides?.uploadHour ?? driveUploadHour;
+    const nextFolderId = overrides?.folderId !== undefined ? overrides.folderId : autoDriveBackupFolderId;
+    const nextSkipWeekends = overrides?.skipWeekends ?? autoDriveSkipWeekends;
+
+    googleDriveAutoBackup.saveSettings({
+      enabled: nextEnabled,
+      autoSyncAbsen: nextEnabled,
+      uploadHour: nextHour,
+    });
+    setAutoBackupSettings(googleDriveAutoBackup.getSettings());
+    try {
+      localStorage.setItem("nmsa_auto_drive_folder_id", nextFolderId);
+      localStorage.setItem("nmsa_auto_drive_skip_weekends", nextSkipWeekends ? "true" : "false");
+    } catch (_) {}
+
+    saveDriveBackupSettingsToFirestore({
+      autoDriveBackupEnabled: nextEnabled,
+      autoDriveBackupHour: nextHour,
+      autoDriveBackupFolderId: nextFolderId,
+      autoDriveSkipWeekends: nextSkipWeekends,
+    }).catch(() => {});
+
+    try {
+      await apiFetch("/api/shared-state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          autoDriveBackupEnabled: nextEnabled,
+          autoDriveBackupHour: nextHour,
+          autoDriveBackupFolderId: nextFolderId,
+          autoDriveSkipWeekends: nextSkipWeekends,
+        }),
+      });
+    } catch (_) {}
+  };
+
+  const handleTestServerDriveCron = async () => {
+    setIsTestingDriveCron(true);
+    setDriveCronTestMessage(null);
+    try {
+      await syncDriveScheduleToCloud();
+      const res = await apiFetch("/api/attendance/cron-drive-backup?force=true", {
+        method: "POST",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success) {
+        setDriveCronTestMessage({
+          type: "success",
+          text: data.message || "Cadangan absensi server berhasil dikirim ke Google Drive!",
+        });
+        if (data.pdfUrl) setLastDriveBackupUrl(data.pdfUrl);
+        if (data.todayYMD) setLastDriveBackupSentDate(data.todayYMD);
+        await fetchSharedState(true);
+      } else {
+        setDriveCronTestMessage({
+          type: "error",
+          text: data?.message || data?.error || "Gagal menjalankan cron backup Google Drive di server.",
+        });
+        await fetchSharedState(true);
+      }
+    } catch (err: any) {
+      setDriveCronTestMessage({
+        type: "error",
+        text: err?.message || "Gagal menghubungi endpoint cron backup server.",
+      });
+    } finally {
+      setIsTestingDriveCron(false);
+    }
   };
 
   // Helper to sync state to server
@@ -2785,6 +2884,34 @@ export function AbsensiHarianNmsa({
           if (data.lastCronPing !== undefined) setLastCronPing(data.lastCronPing);
           if (data.lastCronStatus !== undefined) setLastCronStatus(data.lastCronStatus);
           if (data.lastCronSentDate !== undefined) setLastCronSentDate(data.lastCronSentDate);
+
+          if (data.autoDriveBackupHour) {
+            setDriveUploadHour(data.autoDriveBackupHour);
+            googleDriveAutoBackup.saveSettings({ uploadHour: data.autoDriveBackupHour });
+          }
+          if (data.autoDriveBackupEnabled !== undefined) {
+            googleDriveAutoBackup.saveSettings({
+              enabled: Boolean(data.autoDriveBackupEnabled),
+              autoSyncAbsen: Boolean(data.autoDriveBackupEnabled),
+            });
+          }
+          setAutoBackupSettings(googleDriveAutoBackup.getSettings());
+          if (data.autoDriveBackupFolderId !== undefined) {
+            setAutoDriveBackupFolderId(String(data.autoDriveBackupFolderId || ""));
+            try { localStorage.setItem("nmsa_auto_drive_folder_id", String(data.autoDriveBackupFolderId || "")); } catch (_) {}
+          }
+          if (data.autoDriveSkipWeekends !== undefined) {
+            const skipVal = data.autoDriveSkipWeekends !== false;
+            setAutoDriveSkipWeekends(skipVal);
+            try { localStorage.setItem("nmsa_auto_drive_skip_weekends", skipVal ? "true" : "false"); } catch (_) {}
+          }
+          if (data.lastDriveBackupSentDate !== undefined) setLastDriveBackupSentDate(data.lastDriveBackupSentDate || "");
+          if (data.lastDriveBackupPing !== undefined) setLastDriveBackupPing(data.lastDriveBackupPing || "");
+          if (data.lastDriveBackupStatus !== undefined) setLastDriveBackupStatus(data.lastDriveBackupStatus || "");
+          if (data.lastDriveBackupUrl !== undefined) setLastDriveBackupUrl(data.lastDriveBackupUrl || "");
+          if (data.hasServerDriveAuth !== undefined) setHasServerDriveAuth(Boolean(data.hasServerDriveAuth));
+          if (data.serverDriveAuthMode !== undefined) setServerDriveAuthMode(String(data.serverDriveAuthMode || "none"));
+          if (data.serviceAccountEmail !== undefined) setServiceAccountEmail(data.serviceAccountEmail || null);
           
           if (!quiet) setLastSynced(new Date().toLocaleTimeString("id-ID"));
         } else if (!quiet) {
@@ -2946,6 +3073,22 @@ export function AbsensiHarianNmsa({
                 console.log(`⚡ [Firebase Auto-Sync] Mengarahkan tampilan ke minggu dengan data absensi aktif (${fbData.latestActiveDate})`);
               }
             }
+          }
+        }
+        const cloudDriveCfg = await loadDriveBackupSettingsFromFirestore().catch(() => null);
+        if (cloudDriveCfg) {
+          setDriveUploadHour(cloudDriveCfg.autoDriveBackupHour || "17:00");
+          googleDriveAutoBackup.saveSettings({
+            enabled: cloudDriveCfg.autoDriveBackupEnabled,
+            autoSyncAbsen: cloudDriveCfg.autoDriveBackupEnabled,
+            uploadHour: cloudDriveCfg.autoDriveBackupHour || "17:00",
+          });
+          setAutoBackupSettings(googleDriveAutoBackup.getSettings());
+          if (cloudDriveCfg.autoDriveBackupFolderId !== undefined) {
+            setAutoDriveBackupFolderId(cloudDriveCfg.autoDriveBackupFolderId);
+          }
+          if (cloudDriveCfg.autoDriveSkipWeekends !== undefined) {
+            setAutoDriveSkipWeekends(cloudDriveCfg.autoDriveSkipWeekends);
           }
         }
       } catch (fbErr) {
@@ -8391,31 +8534,35 @@ export function AbsensiHarianNmsa({
                       Sinkronisasi &amp; Cadangan Google Drive Harian
                     </span>
                     <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full font-bold uppercase tracking-wider ${
-                      autoBackupSettings.lastBackupDate === new Date().toISOString().split("T")[0]
+                      autoBackupSettings.lastBackupDate === new Date().toISOString().split("T")[0] ||
+                      lastDriveBackupSentDate === formatLocalYYYYMMDD(new Date())
                         ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
                         : "bg-amber-500/20 text-amber-300 border border-amber-500/40"
                     }`}>
-                      {autoBackupSettings.lastBackupDate === new Date().toISOString().split("T")[0]
+                      {autoBackupSettings.lastBackupDate === new Date().toISOString().split("T")[0] ||
+                      lastDriveBackupSentDate === formatLocalYYYYMMDD(new Date())
                         ? "✓ Terupdate Hari Ini"
-                        : "Siap Disinkronkan"}
+                        : `Jadwal ${driveUploadHour} WIB`}
                     </span>
                   </div>
                   <p className="text-xs text-slate-300 mt-0.5 truncate">
-                    {autoBackupSettings.lastBackupTime
+                    {lastDriveBackupStatus
+                      ? `Server Cron: ${lastDriveBackupStatus}`
+                      : autoBackupSettings.lastBackupTime
                       ? `Terakhir dicadangkan: ${new Date(autoBackupSettings.lastBackupTime).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })} WIB (${autoBackupSettings.lastBackupDate}). Terlindungi dari kehilangan data.`
-                      : "Sistem otomatis mengunggah data absensi karyawan dan dokumen ke Google Drive setiap hari."}
+                      : "Sistem otomatis mengunggah data absensi karyawan ke Google Drive setiap hari."}
                   </p>
                 </div>
               </div>
 
               <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
-                {autoBackupSettings.latestLinks?.absensi && (
+                {(lastDriveBackupUrl || autoBackupSettings.latestLinks?.absensi) && (
                   <a
-                    href={autoBackupSettings.latestLinks.absensi}
+                    href={lastDriveBackupUrl || autoBackupSettings.latestLinks.absensi}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="px-3 py-2 bg-white/10 hover:bg-white/20 text-emerald-200 border border-emerald-400/30 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
-                    title="Buka berkas cadangan JSON di Google Drive"
+                    title="Buka berkas cadangan terbaru di Google Drive"
                   >
                     <ExternalLink className="w-3.5 h-3.5 text-emerald-400" />
                     <span>Buka File Drive</span>
@@ -12315,30 +12462,34 @@ export function AbsensiHarianNmsa({
                         </div>
                       </div>
 
-                      {/* Section 2: Jadwal Upload Otomatis Google Drive */}
+                      {/* Section 2: Jadwal Upload Otomatis Google Drive + UptimeRobot 24 Jam (1x/Hari) */}
                       <div className="p-4 rounded-2xl bg-emerald-50/50 border border-emerald-200/80 space-y-3.5">
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
                             <div className="p-2 bg-emerald-600 text-white rounded-xl">
                               <CloudUpload className="w-4 h-4" />
                             </div>
                             <div>
                               <h4 className="font-bold text-slate-900 text-xs sm:text-sm">
-                                2. Jam Upload / Cadangan Otomatis ke Google Drive
+                                2. Jam Upload / Cadangan Otomatis ke Google Drive (1x Sehari)
                               </h4>
                               <p className="text-[11px] text-slate-500">
-                                Jam berapa aplikasi otomatis mengarsipkan berkas absensi ke Google Drive
+                                Atur jam pencadangan otomatis ke Google Drive walau aplikasi tidak dibuka (via UptimeRobot)
                               </p>
                             </div>
                           </div>
-                          <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
-                            Cloud Terhubung
+                          <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border shrink-0 ${
+                            autoBackupSettings.autoSyncAbsen || autoBackupSettings.enabled
+                              ? "bg-emerald-100 text-emerald-800 border-emerald-300"
+                              : "bg-slate-100 text-slate-600 border-slate-300"
+                          }`}>
+                            {autoBackupSettings.autoSyncAbsen || autoBackupSettings.enabled ? "Aktif 1x/Hari" : "Nonaktif"}
                           </span>
                         </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
                           <div className="space-y-1.5">
-                            <label className="text-xs font-bold text-slate-700">Waktu / Jam Upload Harian:</label>
+                            <label className="text-xs font-bold text-slate-700">Jam Mulai Pencadangan Harian (WIB):</label>
                             <div className="flex items-center gap-2">
                               <input
                                 type="time"
@@ -12346,8 +12497,7 @@ export function AbsensiHarianNmsa({
                                 onChange={(e) => {
                                   const val = e.target.value;
                                   setDriveUploadHour(val);
-                                  googleDriveAutoBackup.saveSettings({ uploadHour: val });
-                                  setAutoBackupSettings(googleDriveAutoBackup.getSettings());
+                                  syncDriveScheduleToCloud({ uploadHour: val });
                                 }}
                                 className="bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm font-bold text-slate-900 font-mono focus:ring-2 focus:ring-emerald-500 focus:outline-none w-full shadow-2xs"
                               />
@@ -12360,8 +12510,7 @@ export function AbsensiHarianNmsa({
                                   type="button"
                                   onClick={() => {
                                     setDriveUploadHour(preset);
-                                    googleDriveAutoBackup.saveSettings({ uploadHour: preset });
-                                    setAutoBackupSettings(googleDriveAutoBackup.getSettings());
+                                    syncDriveScheduleToCloud({ uploadHour: preset });
                                   }}
                                   className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold transition cursor-pointer border ${
                                     driveUploadHour === preset
@@ -12373,59 +12522,184 @@ export function AbsensiHarianNmsa({
                                 </button>
                               ))}
                             </div>
-                            <span className="text-[10px] text-slate-500">Direkomendasikan saat akhir jam kerja (17:00 / 18:00 WIB)</span>
+                            <span className="text-[10px] text-slate-500">Hanya dieksekusi 1x per hari setelah jam ini (WIB)</span>
                           </div>
 
-                          <div className="space-y-1.5">
-                            <label className="text-xs font-bold text-slate-700">Otomasi Cadangan Harian:</label>
+                          <div className="space-y-2">
+                            <label className="text-xs font-bold text-slate-700">Status &amp; Hari Aktif:</label>
                             <button
                               type="button"
                               onClick={() => {
-                                const nextVal = !autoBackupSettings.autoSyncAbsen;
-                                googleDriveAutoBackup.saveSettings({ autoSyncAbsen: nextVal });
-                                setAutoBackupSettings(googleDriveAutoBackup.getSettings());
+                                const nextVal = !(autoBackupSettings.autoSyncAbsen || autoBackupSettings.enabled);
+                                syncDriveScheduleToCloud({ enabled: nextVal });
                               }}
                               className={`w-full py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer border ${
-                                autoBackupSettings.autoSyncAbsen
+                                autoBackupSettings.autoSyncAbsen || autoBackupSettings.enabled
                                   ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700 shadow-xs'
                                   : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300'
                               }`}
                             >
                               <ShieldCheck className="w-4 h-4" />
-                              <span>{autoBackupSettings.autoSyncAbsen ? 'Upload Otomatis Aktif' : 'Upload Dinonaktifkan'}</span>
+                              <span>{autoBackupSettings.autoSyncAbsen || autoBackupSettings.enabled ? 'Cadangan Otomatis Aktif' : 'Cadangan Dinonaktifkan'}</span>
                             </button>
-                            <span className="text-[10px] text-slate-500">Folder: ABSENSI-NMSA-APP / Laporan-Absensi-Uang-Makan</span>
+                            <label className="flex items-center gap-2 text-[11px] text-slate-700 font-semibold cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={autoDriveSkipWeekends}
+                                onChange={(e) => {
+                                  const nextSkip = e.target.checked;
+                                  setAutoDriveSkipWeekends(nextSkip);
+                                  syncDriveScheduleToCloud({ skipWeekends: nextSkip });
+                                }}
+                                className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                              />
+                              <span>Lewati Sabtu &amp; Minggu jika tidak ada data absen</span>
+                            </label>
                           </div>
                         </div>
 
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-emerald-100">
-                          <button
-                            type="button"
-                            disabled={isDriveAutoSyncing}
-                            onClick={async () => {
-                              setIsDriveAutoSyncing(true);
-                              try {
-                                const res = await googleDriveAutoBackup.backupAbsensi({
-                                  exportDate: new Date().toISOString(),
-                                  records: attendanceRecords,
-                                  workers
-                                });
-                                if (res.success) {
-                                  alert("✓ Sukses! Berkas absensi harian dan bulanan berhasil diunggah dan diperbarui di Google Drive!");
-                                } else {
-                                  alert("Pemberitahuan: " + (res.error || "Gagal mengunggah ke Google Drive"));
+                        {/* UptimeRobot Cron URL & Server Auth Box */}
+                        <div className="p-3 rounded-xl bg-white border border-emerald-200 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] font-bold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
+                              <Globe className="w-3.5 h-3.5 text-emerald-600" />
+                              Link UptimeRobot (Pencadangan Server 1x/Hari)
+                            </span>
+                            <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded border ${
+                              hasServerDriveAuth
+                                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                : "bg-amber-50 text-amber-800 border-amber-200"
+                            }`}>
+                              {serverDriveAuthMode === "oauth_refresh"
+                                ? "OAuth Refresh Token Siap"
+                                : serverDriveAuthMode === "service_account"
+                                ? "Service Account Terdeteksi"
+                                : "Kredensial Drive Server Belum Disetel"}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              readOnly
+                              value={typeof window !== "undefined" ? `${window.location.origin}/api/attendance/cron-drive-backup` : "/api/attendance/cron-drive-backup"}
+                              className="flex-1 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-slate-800 select-all"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const url = `${window.location.origin}/api/attendance/cron-drive-backup`;
+                                navigator.clipboard.writeText(url);
+                                setCopiedDriveCronUrl(true);
+                                setTimeout(() => setCopiedDriveCronUrl(false), 2500);
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+                            >
+                              {copiedDriveCronUrl ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                              <span>{copiedDriveCronUrl ? "Tersalin!" : "Salin Link"}</span>
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-slate-600">
+                            <div className="bg-slate-50 rounded-lg px-2.5 py-1.5 border border-slate-100">
+                              <span className="font-semibold text-slate-500 block text-[10px]">Sukses Terakhir (1x/Hari):</span>
+                              <span className="font-mono font-bold text-slate-800">
+                                {lastDriveBackupSentDate || "Belum pernah"}
+                              </span>
+                            </div>
+                            <div className="bg-slate-50 rounded-lg px-2.5 py-1.5 border border-slate-100">
+                              <span className="font-semibold text-slate-500 block text-[10px]">Ping UptimeRobot Terakhir:</span>
+                              <span className="font-mono font-bold text-slate-800">
+                                {lastDriveBackupPing || "Menunggu ping"}
+                              </span>
+                            </div>
+                          </div>
+
+                          {lastDriveBackupStatus && (
+                            <p className="text-[11px] text-slate-600 bg-slate-50 px-2.5 py-1.5 rounded-lg border border-slate-100">
+                              <strong>Status:</strong> {lastDriveBackupStatus}
+                            </p>
+                          )}
+
+                          <div className="space-y-1">
+                            <label className="text-[11px] font-bold text-slate-700">
+                              ID Folder Target Google Drive (Opsional / Khusus Shared Folder):
+                            </label>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                value={autoDriveBackupFolderId}
+                                onChange={(e) => setAutoDriveBackupFolderId(e.target.value)}
+                                onBlur={() => syncDriveScheduleToCloud({ folderId: autoDriveBackupFolderId })}
+                                placeholder="Kosongkan jika pakai OAuth Refresh Token (otomatis ke ABSENSI-NMSA-APP)"
+                                className="flex-1 bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-slate-800 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => syncDriveScheduleToCloud({ folderId: autoDriveBackupFolderId })}
+                                className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer shrink-0"
+                              >
+                                Simpan
+                              </button>
+                            </div>
+                            {serviceAccountEmail && serverDriveAuthMode !== "oauth_refresh" && (
+                              <p className="text-[10px] text-slate-500 leading-relaxed">
+                                Catatan: Agar server bisa mengunggah ke Drive 24 jam tanpa membuka browser, atur <code className="font-mono bg-slate-100 px-1 rounded">GOOGLE_DRIVE_REFRESH_TOKEN</code> + <code className="font-mono bg-slate-100 px-1 rounded">GOOGLE_OAUTH_CLIENT_ID</code> + <code className="font-mono bg-slate-100 px-1 rounded">GOOGLE_OAUTH_CLIENT_SECRET</code> di Render Environment Variables (atau gunakan folder Shared Drive dengan Service Account <code className="font-mono bg-slate-100 px-1 rounded">{serviceAccountEmail}</code>).
+                              </p>
+                            )}
+                          </div>
+
+                          {driveCronTestMessage && (
+                            <div className={`p-2 rounded-lg text-[11px] font-semibold border ${
+                              driveCronTestMessage.type === "success"
+                                ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                                : "bg-rose-50 text-rose-800 border-rose-200"
+                            }`}>
+                              {driveCronTestMessage.text}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-emerald-100">
+                          <div className="flex flex-wrap items-center gap-3">
+                            <button
+                              type="button"
+                              disabled={isTestingDriveCron}
+                              onClick={handleTestServerDriveCron}
+                              className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                            >
+                              <Zap className="w-3.5 h-3.5" />
+                              <span>{isTestingDriveCron ? "Menjalankan Cron Server..." : "Uji Cron Server Sekarang"}</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={isDriveAutoSyncing}
+                              onClick={async () => {
+                                setIsDriveAutoSyncing(true);
+                                try {
+                                  const res = await googleDriveAutoBackup.backupAbsensi({
+                                    exportDate: new Date().toISOString(),
+                                    records: attendanceRecords,
+                                    workers
+                                  });
+                                  if (res.success) {
+                                    alert("✓ Sukses! Berkas absensi harian dan bulanan berhasil diunggah dan diperbarui di Google Drive!");
+                                  } else {
+                                    alert("Pemberitahuan: " + (res.error || "Gagal mengunggah ke Google Drive"));
+                                  }
+                                } catch (err: any) {
+                                  alert("Gagal mengunggah: " + err.message);
+                                } finally {
+                                  setIsDriveAutoSyncing(false);
                                 }
-                              } catch (err: any) {
-                                alert("Gagal mengunggah: " + err.message);
-                              } finally {
-                                setIsDriveAutoSyncing(false);
-                              }
-                            }}
-                            className="text-xs font-bold text-emerald-700 hover:text-emerald-900 underline flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <CloudUpload className="w-3.5 h-3.5" />
-                            <span>{isDriveAutoSyncing ? 'Sedang Mengunggah...' : 'Uji Cadangkan ke Google Drive Sekarang'}</span>
-                          </button>
+                              }}
+                              className="text-xs font-bold text-emerald-700 hover:text-emerald-900 underline flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <CloudUpload className="w-3.5 h-3.5" />
+                              <span>{isDriveAutoSyncing ? 'Sedang Mengunggah...' : 'Backup Langsung dari Browser'}</span>
+                            </button>
+                          </div>
 
                           <button
                             type="button"
@@ -12854,26 +13128,72 @@ export function AbsensiHarianNmsa({
                     </div>
                   </div>
 
-                  {/* Toggle Controls */}
+                  {/* Toggle Controls & Jadwal UptimeRobot 1x/Hari */}
                   <div className="space-y-3">
                     <div className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
                       <div>
-                        <p className="font-bold text-slate-900 text-xs sm:text-sm">Otomatis Simpan Setiap Hari</p>
-                        <p className="text-xs text-slate-500">Jalankan sinkronisasi cadangan saat aplikasi dibuka setiap hari</p>
+                        <p className="font-bold text-slate-900 text-xs sm:text-sm">Otomatis Simpan Setiap Hari (1x/Hari)</p>
+                        <p className="text-xs text-slate-500">Aktifkan pencadangan otomatis harian baik saat aplikasi dibuka maupun via UptimeRobot</p>
                       </div>
                       <button
                         type="button"
                         onClick={() => {
-                          const next = !autoBackupSettings.enabled;
-                          googleDriveAutoBackup.setEnabled(next);
-                          setAutoBackupSettings(googleDriveAutoBackup.getSettings());
+                          const next = !(autoBackupSettings.enabled || autoBackupSettings.autoSyncAbsen);
+                          syncDriveScheduleToCloud({ enabled: next });
                         }}
                         className={`w-12 h-6 flex items-center rounded-full p-1 transition-colors cursor-pointer ${
-                          autoBackupSettings.enabled ? 'bg-emerald-600 justify-end' : 'bg-slate-300 justify-start'
+                          autoBackupSettings.enabled || autoBackupSettings.autoSyncAbsen ? 'bg-emerald-600 justify-end' : 'bg-slate-300 justify-start'
                         }`}
                       >
                         <div className="w-4 h-4 rounded-full bg-white shadow-md"></div>
                       </button>
+                    </div>
+
+                    <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <p className="font-bold text-slate-900 text-xs sm:text-sm">Jam Mulai Pencadangan Otomatis (WIB)</p>
+                          <p className="text-[11px] text-slate-500">Server hanya menjalankan 1x sehari setelah jam ini</p>
+                        </div>
+                        <input
+                          type="time"
+                          value={driveUploadHour}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setDriveUploadHour(val);
+                            syncDriveScheduleToCloud({ uploadHour: val });
+                          }}
+                          className="bg-white border border-slate-300 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-900 font-mono"
+                        />
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          readOnly
+                          value={typeof window !== "undefined" ? `${window.location.origin}/api/attendance/cron-drive-backup` : "/api/attendance/cron-drive-backup"}
+                          className="flex-1 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-slate-700 select-all"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const url = `${window.location.origin}/api/attendance/cron-drive-backup`;
+                            navigator.clipboard.writeText(url);
+                            setCopiedDriveCronUrl(true);
+                            setTimeout(() => setCopiedDriveCronUrl(false), 2500);
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                        >
+                          {copiedDriveCronUrl ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                          <span>{copiedDriveCronUrl ? "Tersalin" : "Salin Cron URL"}</span>
+                        </button>
+                      </div>
+
+                      {(lastDriveBackupSentDate || lastDriveBackupStatus) && (
+                        <p className="text-[11px] text-slate-600 font-mono">
+                          {lastDriveBackupStatus || `Terakhir dieksekusi: ${lastDriveBackupSentDate}`}
+                        </p>
+                      )}
                     </div>
 
                     <div className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 border border-slate-200">

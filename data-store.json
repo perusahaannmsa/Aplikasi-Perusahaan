@@ -44,13 +44,6 @@
       "isActive": true
     },
     {
-      "id": "W07",
-      "phoneNumber": "+447459719586",
-      "role": "Karyawan",
-      "name": "Faranabila Zeolita Athalia",
-      "isActive": true
-    },
-    {
       "phoneNumber": "+62 857-5125-0015",
       "role": "Karyawan",
       "name": "Andi Respati Syarif",
@@ -7928,7 +7921,7 @@
       "submissionCode": "BKK-NMSA/VIII/26/1036"
     }
   ],
-  "attendancePin": "2615",
+  "attendancePin": "5346",
   "signatures": {},
   "pettyCashHolders": [
     "Suryo Pranoto",
@@ -46122,5 +46115,13 @@
   "lastCronSentDate": "",
   "adminUsername": "admin",
   "adminPassword": "admin123",
-  "adminToken": "c82bbb9c-0fdf-4204-a16a-154bd888762d"
+  "adminToken": "c82bbb9c-0fdf-4204-a16a-154bd888762d",
+  "lastPinDate": "2026-12-09",
+  "migratedRemoveW07V1": true,
+  "migratedUnblockW07ReuseV1": true,
+  "deletedWorkerTimestamps": {},
+  "bankStatements": [],
+  "internalMemos": [],
+  "lastDriveBackupPing": "2026-12-09 14:26 WIB",
+  "lastDriveBackupStatus": "Standby menunggu pukul 17:00 WIB (ping 14:26 WIB)"
 }

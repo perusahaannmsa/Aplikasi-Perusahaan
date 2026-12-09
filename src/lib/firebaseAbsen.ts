@@ -734,4 +734,74 @@ export const subscribeToAttendanceFromFirestore = (
   }
 };
 
+export interface CloudDriveBackupSettings {
+  autoDriveBackupEnabled: boolean;
+  autoDriveBackupHour: string;
+  autoDriveBackupFolderId?: string;
+  autoDriveSkipWeekends?: boolean;
+  updatedAt?: string;
+}
+
+export const saveDriveBackupSettingsToFirestore = async (
+  settings: CloudDriveBackupSettings
+): Promise<boolean> => {
+  const activeDb = getSharedFirestoreDb() || db;
+  if (
+    !activeDb ||
+    !hasAbsenAuthUser() ||
+    isFirestoreQuotaExceeded() ||
+    isFirestorePermissionDenied() ||
+    isFirestoreInternalDegraded()
+  ) {
+    return false;
+  }
+  try {
+    await setDoc(
+      doc(activeDb, "attendance", "drive_backup_settings"),
+      cleanDataForFirestore({
+        ...settings,
+        updatedAt: new Date().toISOString(),
+      }),
+      { merge: true }
+    );
+    recordFirestoreWrites(1);
+    return true;
+  } catch (err: any) {
+    markFirestoreQuotaExceeded(err);
+    markFirestorePermissionDenied(err);
+    return false;
+  }
+};
+
+export const loadDriveBackupSettingsFromFirestore = async (): Promise<CloudDriveBackupSettings | null> => {
+  const activeDb = getSharedFirestoreDb() || db;
+  if (
+    !activeDb ||
+    !hasAbsenAuthUser() ||
+    isFirestoreQuotaExceeded() ||
+    isFirestorePermissionDenied() ||
+    isFirestoreInternalDegraded()
+  ) {
+    return null;
+  }
+  try {
+    const snap = await getDoc(doc(activeDb, "attendance", "drive_backup_settings"));
+    recordFirestoreReads(1);
+    if (!snap.exists()) return null;
+    const data = snap.data() as any;
+    return {
+      autoDriveBackupEnabled: data.autoDriveBackupEnabled !== false,
+      autoDriveBackupHour: String(data.autoDriveBackupHour || "17:00"),
+      autoDriveBackupFolderId: String(data.autoDriveBackupFolderId || ""),
+      autoDriveSkipWeekends: data.autoDriveSkipWeekends !== false,
+      updatedAt: data.updatedAt,
+    };
+  } catch (err: any) {
+    markFirestoreQuotaExceeded(err);
+    markFirestorePermissionDenied(err);
+    return null;
+  }
+};
+
+
 
