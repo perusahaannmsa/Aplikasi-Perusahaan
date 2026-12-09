@@ -6,15 +6,26 @@ import {ErrorBoundary} from './components/ErrorBoundary.tsx';
 import './index.css';
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-  registerSW({
-    immediate: true,
-    onRegisteredSW(swUrl) {
-      console.log('[PWA] Service Worker terdaftar:', swUrl);
-    },
-    onRegisterError(err) {
-      console.warn('[PWA] Gagal mendaftarkan Service Worker:', err);
-    },
-  });
+  if (import.meta.env.PROD) {
+    registerSW({
+      immediate: true,
+      onRegisteredSW(swUrl) {
+        console.log('[PWA] Service Worker terdaftar:', swUrl);
+      },
+      onRegisterError(err) {
+        console.warn('[PWA] Gagal mendaftarkan Service Worker:', err);
+      },
+    });
+  } else {
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((registrations) => {
+        registrations.forEach((reg) => {
+          reg.unregister().catch(() => {});
+        });
+      })
+      .catch(() => {});
+  }
 }
 
 createRoot(document.getElementById('root')!).render(

@@ -5583,10 +5583,16 @@ async function bootstrap() {
         const transformed = await vite.transformRequest("/@vite/client");
         if (transformed && typeof transformed.code === "string") {
           const patchedCode = transformed.code.replace(
-            /let wsTransport = createWebSocketModuleRunnerTransport\([\s\S]*?\}\);/,
-            "let wsTransport = { async connect() {}, async disconnect() {}, send() {} };"
+            /const transport = normalizeModuleRunnerTransport\([\s\S]*?\}\)\(\)\s*\);/,
+            "const transport = { connect() {}, async disconnect() {}, async send() {}, async invoke() {} };"
           );
-          res.status(200).set({ "Content-Type": "application/javascript; charset=utf-8" }).end(patchedCode);
+          res
+            .status(200)
+            .set({
+              "Content-Type": "application/javascript; charset=utf-8",
+              "Cache-Control": "no-store, no-cache, must-revalidate",
+            })
+            .end(patchedCode);
           return;
         }
       } catch {
