@@ -1000,19 +1000,20 @@ export async function runAttendanceDriveCron(
 
     const jsonPayload = {
       backupType: "absensi_bulanan",
-      generatedBy: "NMSA UptimeRobot Server Auto-Backup",
-      generatedAt: new Date().toISOString(),
+      backupDate: new Date().toISOString(),
       backupDateWib: todayYMD,
       weekStartDate,
       weekEndDate,
+      year: yearFolder,
+      month: monthFolder,
       totalCost,
       activeWorkerCount,
-      workers: state.workers || [],
       records: validRecords,
-      attendanceRecords: state.attendanceRecords || [],
-      weeklyReports: state.weeklyReports || [],
+      workers: state.workers || [],
+      signatures: state.signatures || {},
+      source: "Aplikasi Absensi & Uang Makan PT. NMSA",
     };
-    const jsonFileName = `Backup_Absensi_${weekStartDate}_s.d._${weekEndDate}.json`;
+    const jsonFileName = pdfFileName.replace(/\.pdf$/i, ".json");
     const jsonUpload = await uploadOrReplaceFileInDrive({
       accessToken,
       folderId: periodFolderId,
