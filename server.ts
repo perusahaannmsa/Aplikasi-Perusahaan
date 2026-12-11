@@ -107,28 +107,51 @@ const baileys = createWhatsAppBaileysModule({
 
 app.use("/api/baileys", baileys.router);
 
+function sanitizeGeminiApiKey(raw: string): string {
+  let clean = String(raw || "").trim();
+  clean = clean.replace(/^(?:GEMINI_API_KEY|GOOGLE_API_KEY)\s*=\s*/i, "").trim();
+  while (
+    (clean.startsWith('"') && clean.endsWith('"')) ||
+    (clean.startsWith("'") && clean.endsWith("'"))
+  ) {
+    clean = clean.slice(1, -1).trim();
+  }
+  return clean.replace(/[\r\n]/g, "").trim();
+}
+
 function getGeminiApiKeys(): string[] {
   const keys: string[] = [];
-  if (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()) {
-    keys.push(process.env.GEMINI_API_KEY.trim());
-  }
+  const pushKeys = (rawVal?: string) => {
+    if (!rawVal) return;
+    for (const part of String(rawVal).split(/[,\n]+/)) {
+      const sanitized = sanitizeGeminiApiKey(part);
+      if (sanitized && !keys.includes(sanitized)) {
+        keys.push(sanitized);
+      }
+    }
+  };
+
+  pushKeys(process.env.GEMINI_API_KEY);
+  pushKeys(process.env.GOOGLE_API_KEY);
+
   try {
     const envPath = path.join(process.cwd(), ".env");
     if (fs.existsSync(envPath)) {
       const envContent = fs.readFileSync(envPath, "utf-8");
-      const match = envContent.match(/GEMINI_API_KEY\s*=\s*([^\r\n]+)/);
-      if (match && match[1] && !keys.includes(match[1].trim())) {
-        keys.push(match[1].trim());
+      const match = envContent.match(/(?:GEMINI_API_KEY|GOOGLE_API_KEY)\s*=\s*([^\r\n]+)/g);
+      if (match) {
+        match.forEach((line) => pushKeys(line));
       }
     }
   } catch (_) {}
   return keys;
 }
 
-function getGeminiClient(specificKey?: string) {
+function getGeminiClient(specificKey?: string, vertexai = false) {
   const apiKey = specificKey || getGeminiApiKeys()[0];
   return new GoogleGenAI({
     apiKey: apiKey,
+    ...(vertexai ? { vertexai: true } : {}),
     httpOptions: {
       headers: { "User-Agent": "aistudio-build" }
     }
@@ -137,30 +160,69 @@ function getGeminiClient(specificKey?: string) {
 
 const PRIMARY_GEMINI_MODELS = [
   "gemini-4-hydrogen",
+  "gemini-3.5-flash-lite",
+  "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
   "gemini-3.1-flash-lite",
 ];
+
+function extractShortUpstreamErrorReason(raw: string): string {
+  const cleaned = String(raw || "").replace(/\s+/g, " ").trim();
+  try {
+    const jsonStart = cleaned.indexOf("{");
+    if (jsonStart !== -1) {
+      const parsed = JSON.parse(cleaned.slice(jsonStart));
+      const msg = parsed?.error?.message || parsed?.message;
+      const status = parsed?.error?.status || parsed?.status;
+      if (msg) return status ? `${status}: ${msg}` : String(msg);
+    }
+  } catch (_) {}
+  return cleaned.slice(0, 220);
+}
 
 function formatGeminiErrorMessage(err: any): { status: number; message: string; details: string } {
   const raw = String(err?.message || err || "Unknown Gemini API error");
   const lower = raw.toLowerCase();
+  const shortReason = extractShortUpstreamErrorReason(raw);
 
+  if (lower.includes("leaked")) {
+    return {
+      status: 403,
+      message: `API Key Gemini terdeteksi diblokir/leaked oleh Google (${shortReason}). Buat API Key baru di Google AI Studio lalu perbarui GEMINI_API_KEY di Environment Variables Render.`,
+      details: raw,
+    };
+  }
+  if (lower.includes("service_disabled") || lower.includes("has not been used in project")) {
+    return {
+      status: 403,
+      message: `Generative Language API belum diaktifkan pada project Google Cloud API Key ini (${shortReason}). Aktifkan Generative Language API atau buat API Key langsung dari aistudio.google.com.`,
+      details: raw,
+    };
+  }
+  if (lower.includes("location") && (lower.includes("not supported") || lower.includes("400"))) {
+    return {
+      status: 400,
+      message: `Wilayah server / project API Key Gemini memerlukan billing atau belum didukung (${shortReason}).`,
+      details: raw,
+    };
+  }
   if (lower.includes("api_key_invalid") || lower.includes("api key not valid") || lower.includes("403") || lower.includes("permission_denied") || lower.includes("401")) {
     return {
       status: 403,
-      message: "API Key Gemini (GEMINI_API_KEY) tidak valid atau ditolak. Periksa kembali GEMINI_API_KEY di Environment Variables Render atau Settings > Secrets.",
+      message: `API Key Gemini (GEMINI_API_KEY) tidak valid atau ditolak oleh Google (${shortReason}). Periksa GEMINI_API_KEY di Environment Variables Render atau buat kunci baru di Google AI Studio.`,
       details: raw,
     };
   }
   if (lower.includes("429") || lower.includes("resource_exhausted") || lower.includes("quota")) {
     return {
       status: 429,
-      message: "Kuota Gemini API telah habis atau terkena batas rate limit (429). Silakan periksa kuota/billing Gemini API Anda.",
+      message: `Kuota Gemini API telah habis atau terkena batas rate limit (${shortReason}).`,
       details: raw,
     };
   }
   return {
     status: 502,
-    message: `Layanan Gemini AI gagal memproses dokumen (${raw.slice(0, 180)}).`,
+    message: `Layanan Gemini AI gagal memproses dokumen (${shortReason}).`,
     details: raw,
   };
 }
@@ -238,31 +300,39 @@ async function generateWithModelFallback(
   }
 
   for (const currentKey of allKeys) {
-    const currentAi = new GoogleGenAI({
-      apiKey: currentKey,
-      httpOptions: { headers: { "User-Agent": "aistudio-build" } }
-    });
+    // Try standard Gemini Developer API first; for AQ.* auth keys also allow Vertex Express fallback
+    const endpointModes = currentKey.startsWith("AQ.") ? [false, true] : [false];
 
-    for (const modelName of models) {
-      try {
-        const cleanConfig = generateOptions.config ? { ...generateOptions.config } : undefined;
-        if (cleanConfig && modelName.includes("gemini-4-hydrogen")) {
-          delete cleanConfig.temperature;
-        }
-        const response = await currentAi.models.generateContent({
-          model: modelName,
-          contents: payloadContents,
-          config: cleanConfig,
-        });
-        if (response && response.text) {
-          return { response, modelUsed: modelName };
-        }
-      } catch (err: any) {
-        console.warn(`[Gemini Fallback] Key/Model ${modelName} notice: ${err?.message || err}`);
-        lastError = err;
-        if (err?.message && (err.message.includes("403") || err.message.includes("PERMISSION_DENIED"))) {
-          // Break inner loop to try next key immediately
-          break;
+    for (const useVertexExpress of endpointModes) {
+      const currentAi = getGeminiClient(currentKey, useVertexExpress);
+
+      for (const modelName of models) {
+        try {
+          const cleanConfig = generateOptions.config ? { ...generateOptions.config } : undefined;
+          if (cleanConfig && modelName.includes("gemini-4-hydrogen")) {
+            delete cleanConfig.temperature;
+          }
+          const response = await currentAi.models.generateContent({
+            model: modelName,
+            contents: payloadContents,
+            config: cleanConfig,
+          });
+          if (response && response.text) {
+            return {
+              response,
+              modelUsed: useVertexExpress ? `${modelName} (vertex-express)` : modelName,
+            };
+          }
+        } catch (err: any) {
+          console.warn(
+            `[Gemini Fallback] Mode=${useVertexExpress ? "vertex" : "gemini"} Model=${modelName} notice: ${err?.message || err}`
+          );
+          lastError = err;
+          const msg = String(err?.message || "").toLowerCase();
+          // If leaked or rate limited for entire key, stop trying this key
+          if (msg.includes("leaked")) {
+            break;
+          }
         }
       }
     }
@@ -278,6 +348,14 @@ app.get("/api/gemini/status", async (req, res) => {
       message: "GEMINI_API_KEY belum dikonfigurasi di environment server (Render Environment / Settings > Secrets).",
     });
   }
+  const primaryKey = keys[0];
+  const keyFormat = primaryKey.startsWith("AQ.")
+    ? "AQ_auth_key"
+    : primaryKey.startsWith("AIza")
+    ? "AIza_standard_key"
+    : "custom_key";
+  const keyHint = primaryKey.length > 8 ? `${primaryKey.slice(0, 6)}...${primaryKey.slice(-4)}` : "***";
+
   try {
     const ai = getGeminiClient();
     const { modelUsed } = await generateWithModelFallback(ai, PRIMARY_GEMINI_MODELS, {
@@ -286,6 +364,8 @@ app.get("/api/gemini/status", async (req, res) => {
     return res.json({
       configured: true,
       status: "active",
+      keyFormat,
+      keyHint,
       modelUsed,
       message: "Layanan Gemini AI aktif dan siap digunakan.",
     });
@@ -294,6 +374,8 @@ app.get("/api/gemini/status", async (req, res) => {
     return res.status(formatted.status).json({
       configured: true,
       status: "error",
+      keyFormat,
+      keyHint,
       error: formatted.message,
       details: formatted.details,
     });
@@ -2236,6 +2318,7 @@ app.get("/api/shared-state", (req, res) => {
         hasServerDriveAuth,
         serverDriveAuthMode,
         serviceAccountEmail: saCreds?.clientEmail || null,
+        connectedDriveEmail: state.googleDriveServerOAuth?.connectedEmail || null,
       });
     }
     const { googleDriveServerOAuth: _omitDriveSecret, ...safeState } = state;
@@ -2244,6 +2327,7 @@ app.get("/api/shared-state", (req, res) => {
       hasServerDriveAuth,
       serverDriveAuthMode,
       serviceAccountEmail: saCreds?.clientEmail || null,
+      connectedDriveEmail: state.googleDriveServerOAuth?.connectedEmail || null,
     });
   } else {
     // Non-admin / worker view. Mask sensitive information to protect privacy.
@@ -5417,6 +5501,11 @@ app.post("/api/attendance/save-report", async (req, res) => {
 });
 
 // --- Unattended Google Drive Attendance Auto-Backup Cron (UptimeRobot 1x/hari) ---
+const pendingDriveOAuthSessions = new Map<
+  string,
+  { clientId: string; clientSecret: string; folderId: string; redirectUri: string; createdAt: number }
+>();
+
 app.get("/api/attendance/drive-backup-status", (req, res) => {
   try {
     const state = readState();
@@ -5443,9 +5532,174 @@ app.get("/api/attendance/drive-backup-status", (req, res) => {
       hasServerDriveAuth,
       serverDriveAuthMode,
       serviceAccountEmail: saCreds?.clientEmail || null,
+      connectedDriveEmail: state.googleDriveServerOAuth?.connectedEmail || null,
+      hasEnvOAuthClient: Boolean(process.env.GOOGLE_OAUTH_CLIENT_ID && process.env.GOOGLE_OAUTH_CLIENT_SECRET),
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || "Gagal memuat status backup Drive" });
+  }
+});
+
+app.post("/api/attendance/drive-oauth-init", (req, res) => {
+  try {
+    const { clientId, clientSecret, folderId, originOverride } = req.body || {};
+    const cId = String(clientId || process.env.GOOGLE_OAUTH_CLIENT_ID || "").trim();
+    const cSec = String(clientSecret || process.env.GOOGLE_OAUTH_CLIENT_SECRET || "").trim();
+    if (!cId || !cSec) {
+      return res.status(400).json({
+        success: false,
+        error: "Masukkan Google OAuth Client ID dan Client Secret terlebih dahulu (atau set GOOGLE_OAUTH_CLIENT_ID & GOOGLE_OAUTH_CLIENT_SECRET di Render).",
+      });
+    }
+
+    const fwdProto = String(req.headers["x-forwarded-proto"] || req.protocol || "https").split(",")[0].trim();
+    const fwdHost = String(req.headers["x-forwarded-host"] || req.get("host") || "").split(",")[0].trim();
+    const detectedOrigin = fwdHost ? `${fwdProto}://${fwdHost}` : String(originOverride || "").trim();
+    const baseOrigin = String(originOverride || detectedOrigin).replace(/\/+$/, "");
+    const redirectUri = `${baseOrigin}/api/attendance/drive-oauth-callback`;
+
+    const now = Date.now();
+    for (const [k, v] of pendingDriveOAuthSessions.entries()) {
+      if (now - v.createdAt > 10 * 60 * 1000) pendingDriveOAuthSessions.delete(k);
+    }
+
+    const stateNonce = crypto.randomBytes(24).toString("hex");
+    pendingDriveOAuthSessions.set(stateNonce, {
+      clientId: cId,
+      clientSecret: cSec,
+      folderId: String(folderId || "").trim(),
+      redirectUri,
+      createdAt: now,
+    });
+
+    const params = new URLSearchParams({
+      client_id: cId,
+      redirect_uri: redirectUri,
+      response_type: "code",
+      scope: "https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email",
+      access_type: "offline",
+      prompt: "consent",
+      include_granted_scopes: "true",
+      state: stateNonce,
+    });
+
+    return res.json({
+      success: true,
+      authUrl: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
+      redirectUri,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || "Gagal memulai otorisasi OAuth Google Drive." });
+  }
+});
+
+app.get("/api/attendance/drive-oauth-callback", async (req, res) => {
+  const escapeHtml = (s: string) =>
+    String(s || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+
+  try {
+    const code = String(req.query.code || "").trim();
+    const stateNonce = String(req.query.state || "").trim();
+    const oauthErr = String(req.query.error || "").trim();
+
+    if (oauthErr) {
+      return res.status(400).send(`<html><body style="font-family:sans-serif;padding:24px;"><h2>Otorisasi Dibatalkan</h2><p>${escapeHtml(oauthErr)}</p></body></html>`);
+    }
+
+    const pending = pendingDriveOAuthSessions.get(stateNonce);
+    pendingDriveOAuthSessions.delete(stateNonce);
+
+    if (!code || !pending || Date.now() - pending.createdAt > 10 * 60 * 1000) {
+      return res.status(400).send(`<html><body style="font-family:sans-serif;padding:24px;"><h2>Sesi Otorisasi Kedaluwarsa</h2><p>Silakan ulangi klik tombol Hubungkan Google Drive 24 Jam dari aplikasi.</p></body></html>`);
+    }
+
+    const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        code,
+        client_id: pending.clientId,
+        client_secret: pending.clientSecret,
+        redirect_uri: pending.redirectUri,
+        grant_type: "authorization_code",
+      }).toString(),
+    });
+    const tokenJson: any = await tokenRes.json().catch(() => ({}));
+    if (!tokenRes.ok || !tokenJson?.access_token) {
+      const errDesc = tokenJson?.error_description || tokenJson?.error || `HTTP ${tokenRes.status}`;
+      return res.status(400).send(`<html><body style="font-family:sans-serif;padding:24px;"><h2>Gagal Menukar Kode OAuth</h2><p>${escapeHtml(errDesc)}</p></body></html>`);
+    }
+
+    const refreshToken = String(tokenJson.refresh_token || "").trim();
+    if (!refreshToken) {
+      return res.status(400).send(`<html><body style="font-family:sans-serif;padding:24px;"><h2>Refresh Token Tidak Dikembalikan Google</h2><p>Pastikan Anda menyetujui akses ulang (hapus akses aplikasi ini di myaccount.google.com/permissions lalu hubungkan lagi).</p></body></html>`);
+    }
+
+    let connectedEmail = "";
+    try {
+      const aboutRes = await fetch("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)", {
+        headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+      });
+      if (aboutRes.ok) {
+        const aboutJson: any = await aboutRes.json().catch(() => ({}));
+        connectedEmail = String(aboutJson?.user?.emailAddress || "").trim();
+      }
+    } catch (_) {}
+
+    const state = readState();
+    state.googleDriveServerOAuth = {
+      refreshToken,
+      clientId: pending.clientId,
+      clientSecret: pending.clientSecret,
+      connectedEmail,
+      configuredAt: new Date().toISOString(),
+    };
+    if (pending.folderId) {
+      state.autoDriveBackupFolderId = pending.folderId;
+    }
+    writeState(state);
+
+    return res.send(`<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <title>Google Drive 24 Jam Terhubung</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background:#f8fafc; color:#0f172a; padding:24px; }
+    .card { max-width:680px; margin:24px auto; background:#fff; border:1px solid #cbd5e1; border-radius:16px; padding:24px; box-shadow:0 8px 24px rgba(15,23,42,0.06); }
+    .badge { display:inline-block; background:#dcfce7; color:#166534; font-weight:700; font-size:12px; padding:4px 10px; border-radius:8px; }
+    pre { background:#0f172a; color:#e2e8f0; padding:14px; border-radius:10px; overflow:auto; font-size:12px; line-height:1.5; }
+    .note { background:#fffbeb; border:1px solid #fde68a; color:#92400e; padding:12px; border-radius:10px; font-size:13px; margin-top:14px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <span class="badge">TERHUBUNG PERMANEN</span>
+    <h2 style="margin:12px 0 6px;">OAuth Refresh Token Google Drive Aktif 24 Jam</h2>
+    <p style="color:#475569;font-size:14px;margin-top:0;">Akun: <strong>${escapeHtml(connectedEmail || "Google Drive")}</strong> — UptimeRobot sekarang bisa memperbarui token dan menyimpan absensi otomatis tanpa membuka browser.</p>
+    <div class="note">
+      <strong>Penting untuk Render Free Plan:</strong> Karena Render Free mereset penyimpanan lokal saat restart/deploy ulang, salin 3 variabel berikut ke <strong>Render Dashboard &rarr; Environment Variables</strong> agar koneksi bertahan selamanya:
+    </div>
+    <pre>GOOGLE_OAUTH_CLIENT_ID=${escapeHtml(pending.clientId)}
+GOOGLE_OAUTH_CLIENT_SECRET=${escapeHtml(pending.clientSecret)}
+GOOGLE_DRIVE_REFRESH_TOKEN=${escapeHtml(refreshToken)}</pre>
+    <p style="font-size:13px;color:#64748b;">Anda dapat menutup tab ini dan kembali ke halaman aplikasi.</p>
+  </div>
+  <script>
+    try {
+      if (window.opener) {
+        window.opener.postMessage({ type: "nmsa-drive-oauth-complete", email: ${JSON.stringify(connectedEmail)} }, "*");
+      }
+    } catch (e) {}
+  </script>
+</body>
+</html>`);
+  } catch (err: any) {
+    return res.status(500).send(`<html><body style="font-family:sans-serif;padding:24px;"><h2>Error Server</h2><p>${escapeHtml(err?.message || "Gagal memproses callback OAuth.")}</p></body></html>`);
   }
 });
 
@@ -5493,10 +5747,22 @@ app.post("/api/attendance/drive-oauth-config", async (req, res) => {
       });
     }
 
+    let connectedEmail = "";
+    try {
+      const aboutRes = await fetch("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)", {
+        headers: { Authorization: `Bearer ${verifyJson.access_token}` },
+      });
+      if (aboutRes.ok) {
+        const aboutJson: any = await aboutRes.json().catch(() => ({}));
+        connectedEmail = String(aboutJson?.user?.emailAddress || "").trim();
+      }
+    } catch (_) {}
+
     state.googleDriveServerOAuth = {
       refreshToken: rToken,
       clientId: cId,
       clientSecret: cSec,
+      connectedEmail,
       configuredAt: new Date().toISOString(),
     };
     if (folderId !== undefined) {
@@ -5506,7 +5772,8 @@ app.post("/api/attendance/drive-oauth-config", async (req, res) => {
 
     return res.json({
       success: true,
-      message: "Kredensial OAuth Refresh Token Google Drive server berhasil diverifikasi & disimpan!",
+      connectedEmail,
+      message: `Kredensial OAuth Refresh Token Google Drive server berhasil diverifikasi & disimpan${connectedEmail ? ` (${connectedEmail})` : ""}!`,
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || "Gagal menyimpan kredensial Drive server" });

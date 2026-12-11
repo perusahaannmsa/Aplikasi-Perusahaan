@@ -1937,9 +1937,18 @@ export function AbsensiHarianNmsa({
   const [hasServerDriveAuth, setHasServerDriveAuth] = useState<boolean>(false);
   const [serverDriveAuthMode, setServerDriveAuthMode] = useState<string>("none");
   const [serviceAccountEmail, setServiceAccountEmail] = useState<string | null>(null);
+  const [connectedDriveEmail, setConnectedDriveEmail] = useState<string | null>(null);
   const [isTestingDriveCron, setIsTestingDriveCron] = useState<boolean>(false);
   const [driveCronTestMessage, setDriveCronTestMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [copiedDriveCronUrl, setCopiedDriveCronUrl] = useState<boolean>(false);
+  const [showDriveServerAuthSetup, setShowDriveServerAuthSetup] = useState<boolean>(false);
+  const [oauthClientIdInput, setOauthClientIdInput] = useState<string>("");
+  const [oauthClientSecretInput, setOauthClientSecretInput] = useState<string>("");
+  const [oauthRefreshTokenInput, setOauthRefreshTokenInput] = useState<string>("");
+  const [isSavingServerOAuth, setIsSavingServerOAuth] = useState<boolean>(false);
+  const [generatedOAuthConnectUrl, setGeneratedOAuthConnectUrl] = useState<string>("");
+  const [copiedOAuthRedirectUri, setCopiedOAuthRedirectUri] = useState<boolean>(false);
+  const [serverOAuthMessage, setServerOAuthMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   // --- Dashboard Collapsible/Dropdown Section States ---
   const [isDashMetricsOpen, setIsDashMetricsOpen] = useState<boolean>(false);
@@ -2912,6 +2921,7 @@ export function AbsensiHarianNmsa({
           if (data.hasServerDriveAuth !== undefined) setHasServerDriveAuth(Boolean(data.hasServerDriveAuth));
           if (data.serverDriveAuthMode !== undefined) setServerDriveAuthMode(String(data.serverDriveAuthMode || "none"));
           if (data.serviceAccountEmail !== undefined) setServiceAccountEmail(data.serviceAccountEmail || null);
+          if (data.connectedDriveEmail !== undefined) setConnectedDriveEmail(data.connectedDriveEmail || null);
           
           if (!quiet) setLastSynced(new Date().toLocaleTimeString("id-ID"));
         } else if (!quiet) {
@@ -12571,7 +12581,7 @@ export function AbsensiHarianNmsa({
                                 : "bg-amber-50 text-amber-800 border-amber-200"
                             }`}>
                               {serverDriveAuthMode === "oauth_refresh"
-                                ? "OAuth Refresh Token Siap"
+                                ? `OAuth Refresh Token Siap${connectedDriveEmail ? ` (${connectedDriveEmail})` : ""}`
                                 : serverDriveAuthMode === "service_account"
                                 ? "Service Account Terdeteksi"
                                 : "Kredensial Drive Server Belum Disetel"}
@@ -12600,6 +12610,10 @@ export function AbsensiHarianNmsa({
                             </button>
                           </div>
 
+                          <p className="text-[10px] text-slate-600 leading-relaxed bg-emerald-50/60 border border-emerald-100 rounded-lg px-2.5 py-1.5">
+                            <strong>1 Link Saja:</strong> Anda <strong>tidak perlu</strong> membuat link UptimeRobot terpisah untuk refresh token. Cukup pasang link ini di UptimeRobot (disarankan interval <strong>5 menit</strong>) — server otomatis memperbarui Access Token Drive dari <strong>Refresh Token permanen</strong> sebelum menyimpan <strong>1x/hari</strong> sesuai jam WIB.
+                          </p>
+
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-slate-600">
                             <div className="bg-slate-50 rounded-lg px-2.5 py-1.5 border border-slate-100">
                               <span className="font-semibold text-slate-500 block text-[10px]">Sukses Terakhir (1x/Hari):</span>
@@ -12620,6 +12634,241 @@ export function AbsensiHarianNmsa({
                               <strong>Status:</strong> {lastDriveBackupStatus}
                             </p>
                           )}
+
+                          {/* Server 24/7 Drive Token Setup Accordion */}
+                          <div className={`rounded-xl border p-2.5 space-y-2 ${
+                            hasServerDriveAuth
+                              ? "bg-slate-50 border-slate-200"
+                              : "bg-amber-50/70 border-amber-200"
+                          }`}>
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="text-[11px] font-bold text-slate-800 flex items-center gap-1.5">
+                                <Lock className="w-3.5 h-3.5 text-amber-600" />
+                                <span>
+                                  {hasServerDriveAuth
+                                    ? "Pengaturan Token Google Drive 24 Jam (Server)"
+                                    : "Wajib Atur Token Google Drive 24 Jam agar UptimeRobot Bisa Simpan"}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setShowDriveServerAuthSetup((prev) => !prev)}
+                                className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-[10px] font-bold text-slate-700 cursor-pointer shrink-0"
+                              >
+                                {showDriveServerAuthSetup ? "Tutup" : hasServerDriveAuth ? "Ubah Token" : "Atur Sekarang"}
+                              </button>
+                            </div>
+
+                            {!hasServerDriveAuth && !showDriveServerAuthSetup && (
+                              <p className="text-[10px] text-amber-900 leading-relaxed">
+                                Token login browser Google Drive hanya berlaku 1 jam. Agar UptimeRobot bisa menyimpan otomatis saat aplikasi ditutup, klik <strong>Atur Sekarang</strong> untuk menghubungkan <strong>OAuth Refresh Token permanen</strong> (atau isi <code className="font-mono bg-white px-1 rounded">GOOGLE_DRIVE_REFRESH_TOKEN</code> di Render).
+                              </p>
+                            )}
+
+                            {showDriveServerAuthSetup && (
+                              <div className="space-y-2.5 pt-1 border-t border-slate-200/80">
+                                <div className="space-y-1">
+                                  <span className="text-[10px] font-bold text-slate-600 block">
+                                    Redirect URI (daftarkan di Google Cloud Console &rarr; OAuth 2.0 Client):
+                                  </span>
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      type="text"
+                                      readOnly
+                                      value={typeof window !== "undefined" ? `${window.location.origin}/api/attendance/drive-oauth-callback` : "/api/attendance/drive-oauth-callback"}
+                                      className="flex-1 bg-white border border-slate-200 rounded-lg px-2 py-1 text-[10px] font-mono text-slate-700 select-all"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const uri = `${window.location.origin}/api/attendance/drive-oauth-callback`;
+                                        navigator.clipboard.writeText(uri);
+                                        setCopiedOAuthRedirectUri(true);
+                                        setTimeout(() => setCopiedOAuthRedirectUri(false), 2000);
+                                      }}
+                                      className="px-2 py-1 rounded-lg bg-slate-800 text-white text-[10px] font-bold cursor-pointer shrink-0"
+                                    >
+                                      {copiedOAuthRedirectUri ? "Tersalin" : "Salin URI"}
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                  <div className="space-y-1">
+                                    <label className="text-[10px] font-bold text-slate-700 block">Google OAuth Client ID:</label>
+                                    <input
+                                      type="text"
+                                      value={oauthClientIdInput}
+                                      onChange={(e) => {
+                                        setOauthClientIdInput(e.target.value);
+                                        setGeneratedOAuthConnectUrl("");
+                                      }}
+                                      placeholder="123456-xxx.apps.googleusercontent.com"
+                                      className="w-full bg-white border border-slate-300 rounded-lg px-2 py-1.5 text-[11px] font-mono text-slate-800"
+                                    />
+                                  </div>
+                                  <div className="space-y-1">
+                                    <label className="text-[10px] font-bold text-slate-700 block">Google OAuth Client Secret:</label>
+                                    <input
+                                      type="password"
+                                      value={oauthClientSecretInput}
+                                      onChange={(e) => {
+                                        setOauthClientSecretInput(e.target.value);
+                                        setGeneratedOAuthConnectUrl("");
+                                      }}
+                                      placeholder="GOCSPX-..."
+                                      className="w-full bg-white border border-slate-300 rounded-lg px-2 py-1.5 text-[11px] font-mono text-slate-800"
+                                    />
+                                  </div>
+                                </div>
+
+                                <div className="space-y-1">
+                                  <label className="text-[10px] font-bold text-slate-700 block">
+                                    Refresh Token (Opsional jika ingin hubungkan otomatis via tombol di bawah):
+                                  </label>
+                                  <input
+                                    type="password"
+                                    value={oauthRefreshTokenInput}
+                                    onChange={(e) => setOauthRefreshTokenInput(e.target.value)}
+                                    placeholder="1//0g... (kosongkan jika pakai tombol Siapkan Login Google)"
+                                    className="w-full bg-white border border-slate-300 rounded-lg px-2 py-1.5 text-[11px] font-mono text-slate-800"
+                                  />
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={isSavingServerOAuth}
+                                    onClick={async () => {
+                                      setIsSavingServerOAuth(true);
+                                      setServerOAuthMessage(null);
+                                      setGeneratedOAuthConnectUrl("");
+                                      try {
+                                        const res = await apiFetch("/api/attendance/drive-oauth-init", {
+                                          method: "POST",
+                                          headers: { "Content-Type": "application/json" },
+                                          body: JSON.stringify({
+                                            clientId: oauthClientIdInput,
+                                            clientSecret: oauthClientSecretInput,
+                                            folderId: autoDriveBackupFolderId,
+                                            originOverride: typeof window !== "undefined" ? window.location.origin : "",
+                                          }),
+                                        });
+                                        const data = await res.json().catch(() => ({}));
+                                        if (res.ok && data?.authUrl) {
+                                          setGeneratedOAuthConnectUrl(data.authUrl);
+                                          setServerOAuthMessage({
+                                            type: "success",
+                                            text: "Tautan otorisasi siap! Klik tombol 'Buka Login Google Drive 24 Jam' di bawah.",
+                                          });
+                                        } else {
+                                          setServerOAuthMessage({
+                                            type: "error",
+                                            text: data?.error || "Gagal menyiapkan otorisasi OAuth.",
+                                          });
+                                        }
+                                      } catch (err: any) {
+                                        setServerOAuthMessage({
+                                          type: "error",
+                                          text: err?.message || "Gagal menghubungi server.",
+                                        });
+                                      } finally {
+                                        setIsSavingServerOAuth(false);
+                                      }
+                                    }}
+                                    className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer"
+                                  >
+                                    {isSavingServerOAuth ? "Memproses..." : "Siapkan Login OAuth 24 Jam"}
+                                  </button>
+
+                                  {oauthRefreshTokenInput.trim() && (
+                                    <button
+                                      type="button"
+                                      disabled={isSavingServerOAuth}
+                                      onClick={async () => {
+                                        setIsSavingServerOAuth(true);
+                                        setServerOAuthMessage(null);
+                                        try {
+                                          const res = await apiFetch("/api/attendance/drive-oauth-config", {
+                                            method: "POST",
+                                            headers: { "Content-Type": "application/json" },
+                                            body: JSON.stringify({
+                                              clientId: oauthClientIdInput,
+                                              clientSecret: oauthClientSecretInput,
+                                              refreshToken: oauthRefreshTokenInput,
+                                              folderId: autoDriveBackupFolderId,
+                                            }),
+                                          });
+                                          const data = await res.json().catch(() => ({}));
+                                          if (res.ok && data?.success) {
+                                            setServerOAuthMessage({
+                                              type: "success",
+                                              text: data.message || "Refresh Token tersimpan di server!",
+                                            });
+                                            setOauthRefreshTokenInput("");
+                                            await fetchSharedState(true);
+                                          } else {
+                                            setServerOAuthMessage({
+                                              type: "error",
+                                              text: data?.error || "Refresh Token tidak valid.",
+                                            });
+                                          }
+                                        } catch (err: any) {
+                                          setServerOAuthMessage({
+                                            type: "error",
+                                            text: err?.message || "Gagal menyimpan token.",
+                                          });
+                                        } finally {
+                                          setIsSavingServerOAuth(false);
+                                        }
+                                      }}
+                                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer"
+                                    >
+                                      Verifikasi &amp; Simpan Token
+                                    </button>
+                                  )}
+                                </div>
+
+                                {generatedOAuthConnectUrl && (
+                                  <div className="p-2 rounded-lg bg-indigo-50 border border-indigo-200 flex flex-wrap items-center justify-between gap-2">
+                                    <span className="text-[10px] font-semibold text-indigo-900">
+                                      Langkah berikutnya: Login &amp; izinkan akses Google Drive (tab baru), lalu klik Uji Cron Server.
+                                    </span>
+                                    <a
+                                      href={generatedOAuthConnectUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      onClick={() => {
+                                        const onFocusBack = () => {
+                                          fetchSharedState(true);
+                                          window.removeEventListener("focus", onFocusBack);
+                                        };
+                                        window.addEventListener("focus", onFocusBack);
+                                      }}
+                                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1.5"
+                                    >
+                                      <ExternalLink className="w-3.5 h-3.5" />
+                                      <span>Buka Login Google Drive 24 Jam</span>
+                                    </a>
+                                  </div>
+                                )}
+
+                                {serverOAuthMessage && (
+                                  <div className={`p-2 rounded-lg text-[10px] font-semibold border ${
+                                    serverOAuthMessage.type === "success"
+                                      ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                                      : "bg-rose-50 text-rose-800 border-rose-200"
+                                  }`}>
+                                    {serverOAuthMessage.text}
+                                  </div>
+                                )}
+
+                                <p className="text-[10px] text-slate-500 leading-relaxed">
+                                  <strong>Catatan Render Free Plan:</strong> Agar tidak hilang saat Render restart/deploy ulang, simpan juga <code className="font-mono bg-white px-1 rounded">GOOGLE_OAUTH_CLIENT_ID</code>, <code className="font-mono bg-white px-1 rounded">GOOGLE_OAUTH_CLIENT_SECRET</code>, <code className="font-mono bg-white px-1 rounded">GOOGLE_DRIVE_REFRESH_TOKEN</code>, serta <code className="font-mono bg-white px-1 rounded">FIREBASE_ADMIN_EMAIL</code> &amp; <code className="font-mono bg-white px-1 rounded">FIREBASE_ADMIN_PASSWORD</code> di Render Environment Variables.
+                                </p>
+                              </div>
+                            )}
+                          </div>
 
                           <div className="space-y-1">
                             <label className="text-[11px] font-bold text-slate-700">
@@ -12642,11 +12891,6 @@ export function AbsensiHarianNmsa({
                                 Simpan
                               </button>
                             </div>
-                            {serviceAccountEmail && serverDriveAuthMode !== "oauth_refresh" && (
-                              <p className="text-[10px] text-slate-500 leading-relaxed">
-                                Catatan: Agar server bisa mengunggah ke Drive 24 jam tanpa membuka browser, atur <code className="font-mono bg-slate-100 px-1 rounded">GOOGLE_DRIVE_REFRESH_TOKEN</code> + <code className="font-mono bg-slate-100 px-1 rounded">GOOGLE_OAUTH_CLIENT_ID</code> + <code className="font-mono bg-slate-100 px-1 rounded">GOOGLE_OAUTH_CLIENT_SECRET</code> di Render Environment Variables (atau gunakan folder Shared Drive dengan Service Account <code className="font-mono bg-slate-100 px-1 rounded">{serviceAccountEmail}</code>).
-                              </p>
-                            )}
                           </div>
 
                           {driveCronTestMessage && (
