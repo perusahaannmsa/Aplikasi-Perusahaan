@@ -3,13 +3,49 @@ import path from "path";
 import * as jsPDFNamespace from "jspdf";
 import * as autoTableNamespace from "jspdf-autotable";
 
-const JsPdfCtor: any =
-  (jsPDFNamespace as any).jsPDF ||
-  (jsPDFNamespace as any).default ||
-  jsPDFNamespace;
+function resolveExportFunction(candidates: unknown[]): ((...args: any[]) => any) | null {
+  for (const candidate of candidates) {
+    if (typeof candidate === "function") {
+      return candidate as (...args: any[]) => any;
+    }
+  }
+  return null;
+}
 
-const applyAutoTable: any =
-  (autoTableNamespace as any).default || autoTableNamespace;
+const jsPdfAny: any = jsPDFNamespace;
+const JsPdfCtor: any = resolveExportFunction([
+  jsPdfAny?.jsPDF,
+  jsPdfAny?.default?.jsPDF,
+  jsPdfAny?.default?.default,
+  jsPdfAny?.default,
+  jsPdfAny,
+]);
+
+const autoTableAny: any = autoTableNamespace;
+const applyAutoTableFn = resolveExportFunction([
+  autoTableAny?.autoTable,
+  autoTableAny?.default?.autoTable,
+  autoTableAny?.default?.default,
+  autoTableAny?.default,
+  autoTableAny,
+]);
+const applyAutoTablePlugin = resolveExportFunction([
+  autoTableAny?.applyPlugin,
+  autoTableAny?.default?.applyPlugin,
+]);
+
+function applyAutoTable(doc: any, options: Record<string, any>) {
+  if (applyAutoTableFn) {
+    return applyAutoTableFn(doc, options);
+  }
+  if (applyAutoTablePlugin && JsPdfCtor) {
+    applyAutoTablePlugin(JsPdfCtor);
+    if (typeof doc?.autoTable === "function") {
+      return doc.autoTable(options);
+    }
+  }
+  throw new Error("Modul jspdf-autotable gagal dimuat di server.");
+}
 
 const MONTH_NAMES_INDO = [
   "Januari",
