@@ -4651,7 +4651,7 @@ export default function App() {
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <img 
-                src="https://i.ibb.co.com/TqgprgPT/Logo-Nusantara-Mineral-Abadi.webp" 
+                src="https://i.postimg.cc/h4xHWqwV/Gemini-Generated-Image-2xaj9v2xaj9v2xaj.png" 
                 alt="Logo NMSA" 
                 className="h-8 w-auto object-contain bg-white rounded-lg p-0.5" 
                 crossOrigin="anonymous"

@@ -1,7 +1,13 @@
 import React from 'react';
+import {
+  DEFAULT_NMSA_LOGO_URL,
+  handleCorporateImageError,
+  normalizeCorporateImageUrl,
+} from '../utils';
 
 interface LogoProps {
   className?: string;
+  imgClassName?: string;
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl' | '2xl';
   companyName?: string;
   logoUrl?: string;
@@ -9,6 +15,7 @@ interface LogoProps {
 
 export const NusantaraLogo: React.FC<LogoProps> = ({ 
   className = '', 
+  imgClassName,
   size = 'md', 
   companyName,
   logoUrl: customLogoUrl 
@@ -22,11 +29,10 @@ export const NusantaraLogo: React.FC<LogoProps> = ({
     '2xl': 'h-44 w-auto max-w-[420px]',
   };
 
-  const dimClass = dimensions[size] || dimensions.md;
+  const dimClass = imgClassName || dimensions[size] || dimensions.md;
 
-  // Default corporate company logo
-  const defaultLogoUrl = 'https://i.ibb.co.com/TqgprgPT/Logo-Nusantara-Mineral-Abadi.webp';
-  const effectiveLogoUrl = (customLogoUrl && customLogoUrl.trim() !== '') ? customLogoUrl.trim() : defaultLogoUrl;
+  const normalizedCustom = normalizeCorporateImageUrl(customLogoUrl);
+  const effectiveLogoUrl = normalizedCustom || DEFAULT_NMSA_LOGO_URL;
 
   return (
     <div className={`flex items-center select-none ${className}`}>
@@ -36,13 +42,7 @@ export const NusantaraLogo: React.FC<LogoProps> = ({
         className={`company-logo-img ${dimClass} object-contain`}
         style={{ imageRendering: '-webkit-optimize-contrast' }}
         referrerPolicy="no-referrer"
-        onError={(e) => {
-          // Graceful fallback if custom logo fails to load
-          const target = e.currentTarget;
-          if (target.src !== defaultLogoUrl) {
-            target.src = defaultLogoUrl;
-          }
-        }}
+        onError={(e) => handleCorporateImageError(e.currentTarget, DEFAULT_NMSA_LOGO_URL)}
       />
     </div>
   );

@@ -1,6 +1,7 @@
 import React from 'react';
 import { InternalMemo } from '../types';
 import { OFFICIAL_KOP_SURAT_IMAGE_URL, parseDari } from '../utils/memoUtils';
+import { handleCorporateImageError, normalizeCorporateImageUrl } from '../utils';
 
 interface InternalMemoDocumentProps {
   memo: InternalMemo;
@@ -46,12 +47,13 @@ export const InternalMemoDocument: React.FC<InternalMemoDocumentProps> = ({
   // Kop Surat Banner Gambar Resmi PT. NMSA (Full Width)
   const isImageHeader = true;
   const rawHeaderUrl = customHeaderUrl || memo.companyHeaderUrl || OFFICIAL_KOP_SURAT_IMAGE_URL;
+  const normalizedHeaderUrl = normalizeCorporateImageUrl(rawHeaderUrl);
   const headerImageUrl =
-    !rawHeaderUrl ||
-    rawHeaderUrl === '/kop-surat-nmsa-full.png' ||
-    rawHeaderUrl.includes('kommodo.ai')
+    !normalizedHeaderUrl ||
+    normalizedHeaderUrl === '/kop-surat-nmsa-full.png' ||
+    normalizedHeaderUrl.includes('kommodo.ai')
       ? OFFICIAL_KOP_SURAT_IMAGE_URL
-      : rawHeaderUrl;
+      : normalizedHeaderUrl;
 
   // Determine signer mode (default to 3 signers if useThirdSigner or signerCount is 3 or not explicitly 1/2)
   const isThreeSigners =
@@ -93,6 +95,7 @@ export const InternalMemoDocument: React.FC<InternalMemoDocumentProps> = ({
                 imageRendering: '-webkit-optimize-contrast',
               }}
               referrerPolicy="no-referrer"
+              onError={(e) => handleCorporateImageError(e.currentTarget, OFFICIAL_KOP_SURAT_IMAGE_URL)}
             />
           </div>
         ) : (

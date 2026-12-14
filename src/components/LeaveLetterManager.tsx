@@ -46,7 +46,7 @@ import {
 } from 'lucide-react';
 
 const STORAGE_KEY_LEAVE_LETTERS = 'nmsa_leave_letters_v1';
-const DEFAULT_LOGO_URL = 'https://i.ibb.co.com/TqgprgPT/Logo-Nusantara-Mineral-Abadi.webp';
+const DEFAULT_LOGO_URL = 'https://i.postimg.cc/h4xHWqwV/Gemini-Generated-Image-2xaj9v2xaj9v2xaj.png';
 const DEFAULT_ANNUAL_LEAVE_QUOTA = 12;
 
 interface LeaveLetterManagerProps {

@@ -22,6 +22,7 @@ import {
   restoreDefaultKopSuratLinks,
   unmarkKopSuratIdDeleted,
 } from '../utils/memoUtils';
+import { handleCorporateImageError, normalizeCorporateImageUrl } from '../utils';
 
 interface ManageKopSuratLinksModalProps {
   isOpen: boolean;
@@ -284,7 +285,7 @@ export const ManageKopSuratLinksModal: React.FC<ManageKopSuratLinksModalProps> =
                 </label>
                 <input
                   type="text"
-                  placeholder="https://i.ibb.co.com/..."
+                  placeholder="https://i.postimg.cc/..."
                   value={url}
                   onChange={(e) => setUrl(e.target.value)}
                   className="w-full px-3 py-2 text-xs font-mono bg-white border border-stone-300 rounded-lg focus:ring-2 focus:ring-amber-500 focus:outline-none"
@@ -386,10 +387,11 @@ export const ManageKopSuratLinksModal: React.FC<ManageKopSuratLinksModalProps> =
                       {/* Thumbnail */}
                       <div className="w-20 h-10 bg-stone-100 border border-stone-200 rounded-lg p-1 shrink-0 flex items-center justify-center overflow-hidden">
                         <img
-                          src={item.url}
+                          src={normalizeCorporateImageUrl(item.url)}
                           alt={item.name}
                           className="max-h-full max-w-full object-contain"
                           referrerPolicy="no-referrer"
+                          onError={(e) => handleCorporateImageError(e.currentTarget)}
                         />
                       </div>
 

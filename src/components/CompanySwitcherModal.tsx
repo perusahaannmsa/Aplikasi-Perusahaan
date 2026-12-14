@@ -23,6 +23,12 @@ import {
 } from '../firebase';
 import { SignerSettingsModal, SignerConfigItem } from './SignerSettingsModal';
 import {
+  DEFAULT_NH_LOGO_URL,
+  DEFAULT_NMSA_LOGO_URL,
+  handleCorporateImageError,
+  normalizeCorporateImageUrl,
+} from '../utils';
+import {
   resolveCompanySignerBundle,
   saveCompanySignerBundle,
   resetCompanySignerBundle,
@@ -479,12 +485,11 @@ export const CompanySwitcherModal: React.FC<CompanySwitcherModalProps> = ({
                           }`}>
                             {comp.logoUrl ? (
                               <img
-                                src={comp.logoUrl}
+                                src={normalizeCorporateImageUrl(comp.logoUrl)}
                                 alt={comp.name || compId}
                                 className="w-9 h-9 object-contain"
-                                onError={(e) => {
-                                  (e.currentTarget as HTMLImageElement).style.display = 'none';
-                                }}
+                                referrerPolicy="no-referrer"
+                                onError={(e) => handleCorporateImageError(e.currentTarget)}
                               />
                             ) : (
                               comp.icon || '🏢'
@@ -654,7 +659,7 @@ export const CompanySwitcherModal: React.FC<CompanySwitcherModalProps> = ({
             <div className="border border-stone-250 bg-stone-50/70 p-4 rounded-2xl space-y-2">
               <div className="flex items-center justify-between">
                 <label className="block text-xs font-bold text-stone-800 font-sans">
-                  Link Gambar Logo Perusahaan (ImgBB / URL Web)
+                  Link Gambar Logo Perusahaan (Postimg / URL Web)
                 </label>
                 {newLogoUrl.trim() && (
                   <button
@@ -670,7 +675,7 @@ export const CompanySwitcherModal: React.FC<CompanySwitcherModalProps> = ({
               <div className="flex flex-col sm:flex-row gap-2.5 items-start sm:items-center">
                 <input
                   type="url"
-                  placeholder="https://i.ibb.co.com/gFHNJ1JD/LOGO-NH.png"
+                  placeholder={DEFAULT_NMSA_LOGO_URL}
                   value={newLogoUrl}
                   onChange={(e) => setNewLogoUrl(e.target.value)}
                   className="w-full flex-1 px-3.5 py-2.5 text-xs font-mono bg-white border border-stone-300 rounded-xl focus:ring-2 focus:ring-amber-500 focus:border-amber-500 text-stone-900 placeholder:text-stone-400"
@@ -678,11 +683,14 @@ export const CompanySwitcherModal: React.FC<CompanySwitcherModalProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => setNewLogoUrl('https://i.ibb.co.com/gFHNJ1JD/LOGO-NH.png')}
+                  onClick={() => {
+                    const upperCode = newCode.trim().toUpperCase();
+                    setNewLogoUrl(upperCode === 'NH' ? DEFAULT_NH_LOGO_URL : DEFAULT_NMSA_LOGO_URL);
+                  }}
                   className="w-full sm:w-auto px-3 py-2.5 bg-stone-200 hover:bg-stone-300 text-stone-800 font-mono text-[11px] font-bold rounded-xl transition shrink-0 whitespace-nowrap cursor-pointer shadow-3xs"
-                  title="Gunakan Logo Resmi NMSA"
+                  title="Isi otomatis tautan logo resmi perusahaan"
                 >
-                  Gunakan Logo NMSA
+                  Gunakan Logo Resmi
                 </button>
               </div>
 
@@ -690,12 +698,11 @@ export const CompanySwitcherModal: React.FC<CompanySwitcherModalProps> = ({
                 <div className="flex items-center gap-3 mt-1.5 p-2 bg-white rounded-xl border border-stone-250">
                   <div className="w-12 h-12 rounded-lg border border-stone-200 bg-stone-50 p-1 flex items-center justify-center shrink-0 overflow-hidden">
                     <img
-                      src={newLogoUrl.trim()}
+                      src={normalizeCorporateImageUrl(newLogoUrl.trim())}
                       alt="Logo Preview"
                       className="max-h-full max-w-full object-contain"
-                      onError={(e) => {
-                        (e.currentTarget as HTMLImageElement).alt = 'Gambar gagal dimuat';
-                      }}
+                      referrerPolicy="no-referrer"
+                      onError={(e) => handleCorporateImageError(e.currentTarget)}
                     />
                   </div>
                   <div className="text-[11px] text-stone-600 font-sans">
@@ -705,7 +712,7 @@ export const CompanySwitcherModal: React.FC<CompanySwitcherModalProps> = ({
                 </div>
               ) : (
                 <p className="text-[11px] text-stone-500 font-sans">
-                  Masukkan tautan langsung gambar dari ImgBB (contoh: <code className="font-mono bg-stone-200/80 px-1 py-0.5 rounded text-stone-700">https://i.ibb.co.com/gFHNJ1JD/LOGO-NH.png</code>) untuk mengkustomisasi logo kop surat voucher &amp; dokumen pengajuan perusahaan ini.
+                  Masukkan tautan langsung gambar dari Postimg (contoh: <code className="font-mono bg-stone-200/80 px-1 py-0.5 rounded text-stone-700">{DEFAULT_NMSA_LOGO_URL}</code>) untuk mengkustomisasi logo kop surat voucher &amp; dokumen pengajuan perusahaan ini.
                 </p>
               )}
             </div>

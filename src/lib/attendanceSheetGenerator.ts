@@ -320,7 +320,7 @@ export function generateWeeklyReportHTML(
       </head>
       <body>
         <div class="header">
-          <img src="https://i.ibb.co.com/TqgprgPT/Logo-Nusantara-Mineral-Abadi.webp" alt="Logo PT" class="logo" crossOrigin="anonymous" />
+          <img src="https://i.postimg.cc/h4xHWqwV/Gemini-Generated-Image-2xaj9v2xaj9v2xaj.png" alt="Logo PT" class="logo" crossOrigin="anonymous" />
           <div class="header-text">
             <h1>PT. NUSANTARA MINERAL SUKSES ABADI</h1>
             <h2>Laporan Absensi & Uang Makan Mingguan Karyawan</h2>
@@ -535,7 +535,7 @@ export async function generateWeeklyReportPDFBlob(
 
   // 1. Header with optional logo
   const logoDataUrl = await fetchLogoDataUrlSafe(
-    "https://i.ibb.co.com/TqgprgPT/Logo-Nusantara-Mineral-Abadi.webp"
+    "https://i.postimg.cc/h4xHWqwV/Gemini-Generated-Image-2xaj9v2xaj9v2xaj.png"
   ).catch(() => null);
 
   let headerTextX = margin;

@@ -1,10 +1,10 @@
 import { BankAccountMaster, InternalMemo, Submission, SavedKopSuratLink } from '../types';
 import { OFFICIAL_KOP_SURAT_BASE64 } from './kopSuratBase64';
-import { resolveCompanyHeaderMeta, fetchLogoAsDataUrl } from '../utils';
+import { resolveCompanyHeaderMeta, fetchLogoAsDataUrl, normalizeCorporateImageUrl } from '../utils';
 
-export const DEFAULT_IPN_KOP_SURAT_URL = 'https://i.ibb.co.com/rKtpGn60/Kop-Surat-IPN.jpg';
-export const DEFAULT_NH_KOP_SURAT_URL = 'https://i.ibb.co.com/DNprY3f/Kop-Surat-NH.gif';
-export const DEFAULT_NMSA_KOP_SURAT_URL = 'https://i.ibb.co.com/N26djkQX/Kop-Surat-NMSA.png';
+export const DEFAULT_IPN_KOP_SURAT_URL = 'https://i.postimg.cc/Y2VTTCbt/Kop-Surat-IPN.jpg';
+export const DEFAULT_NH_KOP_SURAT_URL = 'https://i.postimg.cc/CxKDDwpC/Kop-Surat-NH.png';
+export const DEFAULT_NMSA_KOP_SURAT_URL = 'https://i.postimg.cc/cLQhMMKH/Kop-Surat-NMSA.png';
 export const OFFICIAL_KOP_SURAT_IMAGE_URL = DEFAULT_NMSA_KOP_SURAT_URL;
 
 /**
@@ -509,7 +509,7 @@ export function getSavedInternalMemos(): InternalMemo[] {
             m.companyHeaderUrl.includes('kommodo.ai') ||
             m.companyHeaderUrl === '/kop-surat-nmsa-full.png'
               ? OFFICIAL_KOP_SURAT_IMAGE_URL
-              : m.companyHeaderUrl,
+              : normalizeCorporateImageUrl(m.companyHeaderUrl),
         }));
         // Always sort by Nomor Memo descending so history is neatly ordered
         return sortInternalMemos(cleaned, 'desc');
@@ -666,7 +666,12 @@ export function getSavedKopSuratLinks(): SavedKopSuratLink[] {
           localStorage.setItem(KOP_LINKS_STORAGE_KEY, JSON.stringify(upgraded));
           return upgraded;
         }
-        return parsed.filter((item: SavedKopSuratLink) => item && item.id && !deletedIds.has(String(item.id)));
+        return parsed
+          .filter((item: SavedKopSuratLink) => item && item.id && !deletedIds.has(String(item.id)))
+          .map((item: SavedKopSuratLink) => ({
+            ...item,
+            url: normalizeCorporateImageUrl(item.url),
+          }));
       }
     }
 

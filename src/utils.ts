@@ -154,8 +154,92 @@ export interface ResolvedCompanyHeaderMeta {
   isNh: boolean;
 }
 
-const DEFAULT_NH_LOGO_URL = 'https://i.ibb.co.com/gFHNJ1JD/LOGO-NH.png';
+export const DEFAULT_NMSA_LOGO_URL = 'https://i.postimg.cc/h4xHWqwV/Gemini-Generated-Image-2xaj9v2xaj9v2xaj.png';
+export const DEFAULT_NH_LOGO_URL = 'https://i.postimg.cc/TwQfrv6j/Screenshot-2026-12-14-104845.png';
 const DEFAULT_NMSA_KOP_URL = '/kop-surat-nmsa-full.png';
+
+const CORPORATE_IMAGE_REMAP_RULES: Array<{
+  primaryUrl: string;
+  fallbackUrls: string[];
+  matchesLegacy: (url: string) => boolean;
+}> = [
+  {
+    primaryUrl: DEFAULT_NMSA_LOGO_URL,
+    fallbackUrls: [
+      'https://i.postimg.cc/2jhxf7wS/Logo-Nusantara-Mineral-Abadi.webp',
+      'https://i.ibb.co.com/TqgprgPT/Logo-Nusantara-Mineral-Abadi.webp',
+    ],
+    matchesLegacy: (u) =>
+      (/ibb\.co/i.test(u) && /TqgprgPT|Logo-Nusantara-Mineral-Abadi/i.test(u)) ||
+      /2jhxf7wS\/Logo-Nusantara-Mineral-Abadi/i.test(u),
+  },
+  {
+    primaryUrl: DEFAULT_NH_LOGO_URL,
+    fallbackUrls: ['https://i.ibb.co.com/gFHNJ1JD/LOGO-NH.png'],
+    matchesLegacy: (u) => /ibb\.co/i.test(u) && /gFHNJ1JD|LOGO-NH/i.test(u),
+  },
+  {
+    primaryUrl: 'https://i.postimg.cc/cLQhMMKH/Kop-Surat-NMSA.png',
+    fallbackUrls: ['https://i.ibb.co.com/N26djkQX/Kop-Surat-NMSA.png', '/kop-surat-nmsa-full.png'],
+    matchesLegacy: (u) => /ibb\.co/i.test(u) && /N26djkQX|Kop-Surat-NMSA/i.test(u),
+  },
+  {
+    primaryUrl: 'https://i.postimg.cc/CxKDDwpC/Kop-Surat-NH.png',
+    fallbackUrls: ['https://i.ibb.co.com/DNprY3f/Kop-Surat-NH.gif'],
+    matchesLegacy: (u) => /ibb\.co/i.test(u) && /DNprY3f|Kop-Surat-NH/i.test(u),
+  },
+  {
+    primaryUrl: 'https://i.postimg.cc/Y2VTTCbt/Kop-Surat-IPN.jpg',
+    fallbackUrls: ['https://i.ibb.co.com/rKtpGn60/Kop-Surat-IPN.jpg'],
+    matchesLegacy: (u) => /ibb\.co/i.test(u) && /rKtpGn60|Kop-Surat-IPN/i.test(u),
+  },
+];
+
+export function normalizeCorporateImageUrl(url?: string): string {
+  const trimmed = (url || '').trim();
+  if (!trimmed) return '';
+  for (const rule of CORPORATE_IMAGE_REMAP_RULES) {
+    if (rule.matchesLegacy(trimmed)) {
+      return rule.primaryUrl;
+    }
+  }
+  return trimmed;
+}
+
+export function getCorporateImageFallbackUrls(url?: string): string[] {
+  const normalized = normalizeCorporateImageUrl(url);
+  if (!normalized) return [];
+  const results: string[] = [];
+  for (const rule of CORPORATE_IMAGE_REMAP_RULES) {
+    if (normalized === rule.primaryUrl || rule.matchesLegacy(url || '')) {
+      for (const fb of rule.fallbackUrls) {
+        if (fb && fb !== normalized && !results.includes(fb)) {
+          results.push(fb);
+        }
+      }
+    }
+  }
+  return results;
+}
+
+export function handleCorporateImageError(img: HTMLImageElement, extraFallbackUrl?: string): void {
+  const currentAttrSrc = (img.getAttribute('src') || img.src || '').trim();
+  const basePrimary = (img.dataset.primarySrc || normalizeCorporateImageUrl(currentAttrSrc) || currentAttrSrc).trim();
+  if (!img.dataset.primarySrc && basePrimary) {
+    img.dataset.primarySrc = basePrimary;
+  }
+
+  const fallbacks = getCorporateImageFallbackUrls(basePrimary);
+  if (extraFallbackUrl && extraFallbackUrl.trim() && extraFallbackUrl.trim() !== basePrimary && !fallbacks.includes(extraFallbackUrl.trim())) {
+    fallbacks.push(extraFallbackUrl.trim());
+  }
+
+  const idx = Number(img.dataset.fallbackIdx || '0');
+  if (idx < fallbacks.length) {
+    img.dataset.fallbackIdx = String(idx + 1);
+    img.src = fallbacks[idx];
+  }
+}
 
 export function resolveCompanyHeaderMeta(submissionOrCompany?: any): ResolvedCompanyHeaderMeta {
   let activeProfile: any = null;
@@ -269,6 +353,8 @@ export function resolveCompanyHeaderMeta(submissionOrCompany?: any): ResolvedCom
       resolvedLogo = activeLogoStorage;
     }
   }
+
+  resolvedLogo = normalizeCorporateImageUrl(resolvedLogo);
 
   // Never let legacy NMSA kop surat leak onto non-NMSA companies
   if (!isNmsa && resolvedLogo === DEFAULT_NMSA_KOP_URL) {
@@ -397,7 +483,7 @@ async function blobToNormalizedPngBytes(blob: Blob): Promise<Uint8Array | null> 
 }
 
 export async function fetchLogoAsPngBytes(logoUrl: string): Promise<Uint8Array | null> {
-  const cleanUrl = (logoUrl || '').trim();
+  const cleanUrl = normalizeCorporateImageUrl(logoUrl);
   if (!cleanUrl) return null;
 
   const cached = cachedCorporateLogoBytesMap.get(cleanUrl);
@@ -405,9 +491,15 @@ export async function fetchLogoAsPngBytes(logoUrl: string): Promise<Uint8Array |
 
   // Browser environment
   if (typeof window !== 'undefined' && typeof window.fetch === 'function') {
-    const candidateUrls = /^https?:\/\//i.test(cleanUrl)
-      ? [cleanUrl, `/api/image-proxy?url=${encodeURIComponent(cleanUrl)}`]
-      : [cleanUrl];
+    const urlsToTry = [cleanUrl, ...getCorporateImageFallbackUrls(cleanUrl)];
+    const candidateUrls: string[] = [];
+    for (const u of urlsToTry) {
+      if (/^https?:\/\//i.test(u)) {
+        candidateUrls.push(u, `/api/image-proxy?url=${encodeURIComponent(u)}`);
+      } else {
+        candidateUrls.push(u);
+      }
+    }
 
     for (const candidate of candidateUrls) {
       try {
@@ -569,7 +661,7 @@ async function drawCorporateHeader(
 
       if (logoImg) {
         const aspect = logoImg.width / Math.max(1, logoImg.height);
-        const maxBoxH = 50;
+        const maxBoxH = 58;
         let targetW = Math.min(maxW, 240);
         let targetH = targetW / aspect;
         if (targetH > maxBoxH) {
@@ -588,12 +680,12 @@ async function drawCorporateHeader(
           return;
         }
 
-        // If the logo is a compact/square emblem, draw logo on left + company typography beside it
-        const iconH = Math.min(38, targetH);
+        // If the logo is a compact/square emblem, draw logo taller than QR barcode (~13:11) on left + company typography beside it
+        const iconH = Math.min(56, targetH);
         const iconW = iconH * aspect;
         page.drawImage(logoImg, {
           x,
-          y: y - iconH + 2,
+          y: y + 10 - iconH,
           width: iconW,
           height: iconH,
         });

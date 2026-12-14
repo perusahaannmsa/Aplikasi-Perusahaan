@@ -541,7 +541,7 @@ export interface CompanyProfile {
   fullName: string; // e.g. "PT. Nusantara Mineral Sukses Abadi"
   displayName?: string; // e.g. "Invoice-NMSA" or "NMSA Portal"
   icon?: string; // e.g. "🏢"
-  logoUrl?: string; // e.g. ImgBB link "https://i.ibb.co.com/gFHNJ1JD/LOGO-NH.png"
+  logoUrl?: string; // e.g. Postimg link "https://i.postimg.cc/h4xHWqwV/Gemini-Generated-Image-2xaj9v2xaj9v2xaj.png"
   defaultJenis?: string;
   defaultKode?: string;
   defaultLokasi?: string;

@@ -34,6 +34,7 @@ import {
   DEFAULT_NH_KOP_SURAT_URL,
 } from '../utils/memoUtils';
 import { memoGoogleDriveService } from '../utils/memoDriveService';
+import { handleCorporateImageError, normalizeCorporateImageUrl } from '../utils';
 import { getInternalMemoLink } from '../utils/appLinks';
 import {
   saveInternalMemoToFirestore,
@@ -1755,10 +1756,11 @@ export const InternalMemoManager: React.FC<InternalMemoManagerProps> = ({
 
                     <div className="w-full bg-stone-100 rounded-lg overflow-hidden border border-stone-200/80 p-2 flex flex-col items-center justify-center gap-1">
                       <img
-                        src={currentMemo.companyHeaderUrl || OFFICIAL_KOP_SURAT_IMAGE_URL}
+                        src={normalizeCorporateImageUrl(currentMemo.companyHeaderUrl) || OFFICIAL_KOP_SURAT_IMAGE_URL}
                         alt={`Kop Surat - ${formatMemoDocumentTitle(currentMemo)}`}
                         className="w-full h-auto max-h-16 object-contain"
                         referrerPolicy="no-referrer"
+                        onError={(e) => handleCorporateImageError(e.currentTarget, OFFICIAL_KOP_SURAT_IMAGE_URL)}
                       />
                       <div className="text-[10px] text-stone-500 font-mono text-center truncate max-w-full px-2">
                         Nama Dokumen: <strong className="text-stone-700">{formatMemoDocumentTitle(currentMemo)}</strong>
