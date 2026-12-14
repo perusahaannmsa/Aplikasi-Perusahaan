@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Submission, ActivityLog, AgendaCategory, AgendaPriority } from '../types';
-import { formatRupiah, formatDateIndonesian, isPettyCashSubmission, getPettyCashCustodian, isInvoiceSubmission, sortSubmissionsDescending } from '../utils';
+import { formatRupiah, formatDateIndonesian, isPettyCashSubmission, getPettyCashCustodian, isInvoiceSubmission, sortSubmissionsDescending, resolveVoucherCompanyMeta } from '../utils';
 import { getVoucherShareLink } from '../utils/appLinks';
 import { Search, Eye, Edit2, Trash2, Calendar, CalendarDays, MapPin, DollarSign, Plus, Copy, RefreshCw, Cloud, CloudUpload, FileText, Database, History, FileSpreadsheet, CheckCircle, AlertCircle, Printer, Check, ExternalLink, Coins, User, Bell, ChevronDown, Sparkles, Share2, Send, MoreVertical, Receipt, Building2, X, AlertTriangle, Info, Layers, Filter, CreditCard, Star, Download, RotateCcw, SlidersHorizontal, EyeOff, ArrowLeftRight, Loader2 } from 'lucide-react';
 import { loadActivityLogsFromFirestore, isFirebaseConfigured, triggerGoogleDriveAutoRefresh } from '../firebase';
@@ -6280,6 +6280,8 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
         const shareSlug = cleanSlug(shareModalSub.jenisPengajuan);
         const isLunas = (shareModalSub.status || '').toLowerCase() === 'lunas' || shareModalSub.dibayarkanDengan === 'Cek/Transfer';
 
+        const companyMeta = resolveVoucherCompanyMeta(shareModalSub, { companyId: activeCompanyId });
+
         const shareParams = new URLSearchParams();
         shareParams.set('id', shareModalSub.id);
         if (shareModalSub.kode) shareParams.set('kode', shareModalSub.kode);
@@ -6289,6 +6291,15 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
         if (shareModalSub.tanggal) shareParams.set('tanggal', shareModalSub.tanggal);
         if (shareModalSub.status) shareParams.set('status', shareModalSub.status);
         if (shareModalSub.dibayarkanDengan) shareParams.set('bayar', shareModalSub.dibayarkanDengan);
+        if (companyMeta.companyId) shareParams.set('companyId', companyMeta.companyId);
+        if (companyMeta.name) shareParams.set('companyName', companyMeta.name);
+        if (
+          companyMeta.logoUrl &&
+          !companyMeta.logoUrl.startsWith('data:') &&
+          companyMeta.logoUrl.length <= 1000
+        ) {
+          shareParams.set('companyLogoUrl', companyMeta.logoUrl);
+        }
         if (shareModalSub.items && shareModalSub.items.length > 0) {
           try {
             shareParams.set('items', JSON.stringify(shareModalSub.items.slice(0, 10)));
@@ -6302,7 +6313,11 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
           kepada: shareModalSub.dibayarkanKepada,
           tanggal: shareModalSub.tanggal,
           status: shareModalSub.status,
-          bayar: shareModalSub.dibayarkanDengan
+          bayar: shareModalSub.dibayarkanDengan,
+          companyId: companyMeta.companyId,
+          companyName: companyMeta.name,
+          companyLogoUrl: companyMeta.logoUrl,
+          v: shareModalSub.updatedAt
         });
         const shareImageUrl = `/api/share-image?${shareParams.toString()}`;
 
@@ -6321,7 +6336,7 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
           .join('\n');
 
         const waText = `🧾 *BUKTI PENGELUARAN KAS / BANK (VOUCHER)*\n` +
-          `*PT NUSANTARA MINERAL SUKSES ABADI*\n` +
+          `*${companyMeta.name.toUpperCase()}*\n` +
           `─────────────────────────────\n` +
           `• *No. Voucher:* ${shareModalSub.kode}\n` +
           `• *Dibayarkan Kepada:* ${shareModalSub.dibayarkanKepada}\n` +

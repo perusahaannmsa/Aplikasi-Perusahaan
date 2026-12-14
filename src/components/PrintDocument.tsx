@@ -8,10 +8,11 @@ import {
   isPettyCashSubmission, 
   isCicilanSubmission,
   getStandardDriveFolderName,
-  getLegacyDriveFolderName
+  getLegacyDriveFolderName,
+  resolveVoucherCompanyMeta
 } from '../utils';
 import { getVoucherShareLink } from '../utils/appLinks';
-import { NusantaraLogo } from './NusantaraLogo';
+import { NusantaraLogo, VOUCHER_LOGO_IMG_CLASS } from './NusantaraLogo';
 import { Printer, ArrowLeft, Layers, FileText, CheckCircle, Cloud, Loader2, Lock, ShieldAlert, RefreshCw, Share2, Copy, Check, Send, Edit2, Trash, Trash2, RotateCw, Coins, ExternalLink, QrCode, Upload, AlertTriangle, FileSpreadsheet, Receipt } from 'lucide-react';
 import { getStoredGoogleDriveToken, ensureValidDriveToken, googleDriveLogin, saveSubmissionToFirestore, getAllConnectedDriveTokens, getConnectedDrives, ensureGoogleDriveFileSharing, triggerGoogleDriveAutoRefresh, invalidateDriveToken, getMasterDriveEmail, maskLockedAccountLabel } from '../firebase';
 import { SppdSheetContent } from './PrintSppdDocument';
@@ -43,8 +44,20 @@ export const VoucherOnlineQr: React.FC<{
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const cleanSlug = (submission.jenisPengajuan || 'transaksi').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
   const grandTotal = (submission.items || []).reduce((sum, item) => sum + (item.total || 0), 0);
-  const versionKey = submission.updatedAt ? encodeURIComponent(submission.updatedAt) : '';
-  const targetUrl = `${origin}/shared-view?id=${encodeURIComponent(submission.id)}&kode=${encodeURIComponent(submission.kode || '')}&transaksi=${encodeURIComponent(cleanSlug)}&nominal=${grandTotal}${versionKey ? `&v=${versionKey}` : ''}`;
+  const companyMeta = resolveVoucherCompanyMeta(submission);
+  const targetUrl = getVoucherShareLink(
+    submission.id,
+    {
+      kode: submission.kode || '',
+      transaksi: cleanSlug,
+      nominal: grandTotal,
+      companyId: companyMeta.companyId,
+      companyName: companyMeta.name,
+      companyLogoUrl: companyMeta.logoUrl,
+      v: submission.updatedAt
+    },
+    { origin }
+  );
 
   useEffect(() => {
     let isMounted = true;
@@ -735,7 +748,7 @@ export const CicilanSheetContent: React.FC<{
           
           {/* 1. Header (Corporate Logo + Code + Date + QR) */}
           <div className="flex justify-between items-start border-b-[2px] border-black pb-2.5">
-            <NusantaraLogo size={isUltraDense || isDense ? "sm" : "md"} imgClassName={isUltraDense ? "h-20 w-auto max-w-[230px] -my-1" : isDense ? "h-24 w-auto max-w-[260px] -my-1.5" : "h-28 w-auto max-w-[280px] -my-1.5"} className="items-start text-left" companyName={userProfile?.companyName} logoUrl={effectiveLogoUrl} />
+            <NusantaraLogo size="md" imgClassName={VOUCHER_LOGO_IMG_CLASS} className="items-start text-left" companyName={resolveVoucherCompanyMeta(submission, userProfile).name} logoUrl={effectiveLogoUrl} />
             <div className="flex items-start gap-2.5">
               <div className="text-right">
                 <div className="inline-block border-[1.5px] border-black px-2.5 py-0.5 bg-stone-50 text-xs font-mono font-bold text-stone-900 rounded-xs">
@@ -1046,12 +1059,16 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
     };
   }, [submission, isSppdSubmission]);
 
-  // Dynamic company identity & logo URL: prefers voucher level, then active company profile
+  // Dynamic company identity & logo URL: prefers voucher level, then saved company registry / active company profile
   const activeCompanyId = useMemo(
     () => normalizeSignerCompanyId(submission.companyId, userProfile?.companyId),
     [submission.companyId, userProfile?.companyId]
   );
-  const effectiveLogoUrl = submission.companyLogoUrl || userProfile?.companyDetails?.logoUrl || userProfile?.companyLogoUrl;
+  const voucherCompanyMeta = useMemo(
+    () => resolveVoucherCompanyMeta(submission, userProfile),
+    [submission, userProfile]
+  );
+  const effectiveLogoUrl = voucherCompanyMeta.logoUrl;
 
   const [printLayoutMode, setPrintLayoutMode] = useState<'standard' | 'compact_70' | 'eco_1page'>('standard');
   const [signatureTableStyle, setSignatureTableStyle] = useState<'table' | 'line'>(() =>
@@ -3345,6 +3362,15 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
         if (submission.tanggal) shareParams.set('tanggal', submission.tanggal);
         if (submission.status) shareParams.set('status', submission.status);
         if (submission.dibayarkanDengan) shareParams.set('bayar', submission.dibayarkanDengan);
+        if (voucherCompanyMeta.companyId) shareParams.set('companyId', voucherCompanyMeta.companyId);
+        if (voucherCompanyMeta.name) shareParams.set('companyName', voucherCompanyMeta.name);
+        if (
+          voucherCompanyMeta.logoUrl &&
+          !voucherCompanyMeta.logoUrl.startsWith('data:') &&
+          voucherCompanyMeta.logoUrl.length <= 1000
+        ) {
+          shareParams.set('companyLogoUrl', voucherCompanyMeta.logoUrl);
+        }
         if (submission.items && submission.items.length > 0) {
           try {
             shareParams.set('items', JSON.stringify(submission.items.slice(0, 10)));
@@ -3358,7 +3384,11 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
           kepada: submission.dibayarkanKepada,
           tanggal: submission.tanggal,
           status: submission.status,
-          bayar: submission.dibayarkanDengan
+          bayar: submission.dibayarkanDengan,
+          companyId: voucherCompanyMeta.companyId,
+          companyName: voucherCompanyMeta.name,
+          companyLogoUrl: voucherCompanyMeta.logoUrl,
+          v: submission.updatedAt
         });
         const shareImageUrl = `/api/share-image?${shareParams.toString()}`;
 
@@ -3377,7 +3407,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
           .join('\n');
 
         const waText = `🧾 *BUKTI PENGELUARAN KAS / BANK (VOUCHER)*\n` +
-          `*PT NUSANTARA MINERAL SUKSES ABADI*\n` +
+          `*${voucherCompanyMeta.name.toUpperCase()}*\n` +
           `─────────────────────────────\n` +
           `• *No. Voucher:* ${submission.kode}\n` +
           `• *Dibayarkan Kepada:* ${submission.dibayarkanKepada}\n` +
@@ -3585,8 +3615,8 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                   {/* Top Content: Header, Meta, Table & Terbilang */}
                   <div className="flex-1 flex flex-col justify-start">
                     {/* Header Block Left (Logo) & Right (Code & Tanggal) */}
-                    <div className={`flex justify-between items-start ${isUltraDenseF1 ? 'mb-2' : isDenseF1 ? 'mb-3' : isFewItems ? 'mb-5' : 'mb-4'}`}>
-                      <NusantaraLogo size={isUltraDenseF1 ? 'sm' : 'md'} imgClassName={isUltraDenseF1 ? 'h-24 w-auto max-w-[260px] -mt-1.5 -mb-1' : isDenseF1 ? 'h-[112px] w-auto max-w-[290px] -mt-2 -mb-1.5' : 'h-32 w-auto max-w-[320px] -mt-2.5 -mb-2'} className="items-start text-left" companyName={userProfile?.companyName} logoUrl={effectiveLogoUrl} />
+                    <div className={`flex justify-between items-start ${isUltraDenseF1 ? 'mb-3' : isDenseF1 ? 'mb-3' : isFewItems ? 'mb-5' : 'mb-4'}`}>
+                      <NusantaraLogo size="md" imgClassName={VOUCHER_LOGO_IMG_CLASS} className="items-start text-left" companyName={voucherCompanyMeta.name} logoUrl={effectiveLogoUrl} />
 
                       <div className="flex items-start gap-2.5 sm:gap-3.5 pt-0.5">
                         <div className="flex flex-col items-end">
@@ -3732,8 +3762,8 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
               {/* Top Half (50%): F1 Box */}
               <div className="w-full border-[1.5px] border-black p-4 bg-white text-xs sm:text-sm flex-1 flex flex-col justify-between box-border overflow-hidden">
                 <div>
-                  <div className="flex justify-between items-start mb-2">
-                    <NusantaraLogo size="md" imgClassName="h-[108px] w-auto max-w-[280px] -mt-2 -mb-1.5" className="items-start text-left" companyName={userProfile?.companyName} logoUrl={effectiveLogoUrl} />
+                  <div className="flex justify-between items-start mb-3">
+                    <NusantaraLogo size="md" imgClassName={VOUCHER_LOGO_IMG_CLASS} className="items-start text-left" companyName={voucherCompanyMeta.name} logoUrl={effectiveLogoUrl} />
                     <div className="flex items-start gap-2.5">
                       <div className="flex flex-col items-end">
                         <div className="border border-black px-3 py-1 font-bold text-xs text-black bg-stone-50 mb-1 font-mono">
@@ -3860,8 +3890,8 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                 {/* Top Content: Header, Meta & Table */}
                 <div className="flex-1 flex flex-col justify-start">
                   {/* Header Area */}
-                  <div className={`flex justify-between items-start ${isUltraDenseF2 ? 'mb-2' : isDenseF2 ? 'mb-3' : isFewItemsF2 ? 'mb-6' : 'mb-5'}`}>
-                    <NusantaraLogo size={isUltraDenseF2 ? 'sm' : 'md'} imgClassName={isUltraDenseF2 ? 'h-24 w-auto max-w-[260px] -mt-1.5 -mb-1' : 'h-32 w-auto max-w-[320px] -mt-2.5 -mb-2'} className="items-start text-left" companyName={userProfile?.companyName} logoUrl={effectiveLogoUrl} />
+                  <div className={`flex justify-between items-start ${isUltraDenseF2 ? 'mb-3' : isDenseF2 ? 'mb-3' : isFewItemsF2 ? 'mb-6' : 'mb-5'}`}>
+                    <NusantaraLogo size="md" imgClassName={VOUCHER_LOGO_IMG_CLASS} className="items-start text-left" companyName={voucherCompanyMeta.name} logoUrl={effectiveLogoUrl} />
                   </div>
 
                   {/* Document Title Block */}
@@ -3971,8 +4001,8 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
               {/* Top Half (50%): F2 Box */}
               <div className="w-full border-[1.5px] border-black p-4 bg-white text-xs sm:text-sm flex-1 flex flex-col justify-between box-border overflow-hidden">
                 <div>
-                  <div className="flex justify-between items-start mb-2">
-                    <NusantaraLogo size="md" imgClassName="h-[108px] w-auto max-w-[280px] -mt-2 -mb-1.5" className="items-start text-left" companyName={userProfile?.companyName} logoUrl={effectiveLogoUrl} />
+                  <div className="flex justify-between items-start mb-3">
+                    <NusantaraLogo size="md" imgClassName={VOUCHER_LOGO_IMG_CLASS} className="items-start text-left" companyName={voucherCompanyMeta.name} logoUrl={effectiveLogoUrl} />
                     <div className="flex flex-col items-end">
                       <div className="border border-black px-3 py-1 font-bold text-xs text-black bg-stone-50 mb-1 font-mono">
                         {submission.kode}
@@ -4078,8 +4108,8 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
               {/* Top Half (50%): F1 (BUKTI PENGELUARAN KAS / BANK) */}
               <div className="w-full border-[1.5px] border-black p-4 bg-white text-xs sm:text-sm flex-1 flex flex-col justify-between box-border overflow-hidden">
                 <div>
-                  <div className="flex justify-between items-start mb-2">
-                    <NusantaraLogo size="md" imgClassName="h-[108px] w-auto max-w-[280px] -mt-2 -mb-1.5" className="items-start text-left" companyName={userProfile?.companyName} logoUrl={effectiveLogoUrl} />
+                  <div className="flex justify-between items-start mb-3">
+                    <NusantaraLogo size="md" imgClassName={VOUCHER_LOGO_IMG_CLASS} className="items-start text-left" companyName={voucherCompanyMeta.name} logoUrl={effectiveLogoUrl} />
                     <div className="flex items-start gap-2.5">
                       <div className="flex flex-col items-end">
                         <div className="border border-black px-3 py-1 font-bold text-xs text-black bg-stone-50 mb-1 font-mono">
@@ -4180,8 +4210,8 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
               {showF2 ? (
                 <div className="w-full border-[1.5px] border-black p-4 bg-white text-xs sm:text-sm flex-1 flex flex-col justify-between box-border overflow-hidden">
                   <div>
-                    <div className="flex justify-between items-start mb-2">
-                      <NusantaraLogo size="md" imgClassName="h-[108px] w-auto max-w-[280px] -mt-2 -mb-1.5" className="items-start text-left" companyName={userProfile?.companyName} logoUrl={effectiveLogoUrl} />
+                    <div className="flex justify-between items-start mb-3">
+                      <NusantaraLogo size="md" imgClassName={VOUCHER_LOGO_IMG_CLASS} className="items-start text-left" companyName={voucherCompanyMeta.name} logoUrl={effectiveLogoUrl} />
                       <div className="flex flex-col items-end">
                         <div className="border border-black px-3 py-1 font-bold text-xs text-black bg-stone-50 mb-1 font-mono">
                           {submission.kode}
@@ -4332,7 +4362,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                   
                   {/* Header */}
                   <div className="flex justify-between items-start mb-6 border-b border-black pb-4">
-                    <NusantaraLogo size="md" imgClassName="h-[108px] w-auto max-w-[280px] -mt-2 -mb-1.5" className="items-start text-left" companyName={userProfile?.companyName} logoUrl={effectiveLogoUrl} />
+                    <NusantaraLogo size="md" imgClassName={VOUCHER_LOGO_IMG_CLASS} className="items-start text-left" companyName={voucherCompanyMeta.name} logoUrl={effectiveLogoUrl} />
                     <div className="text-right">
                       <div className="text-xs font-mono font-bold text-stone-700">REF / VOUCHER: {submission.kode}</div>
                       <div className="text-xs text-stone-600 mt-1">TANGGAL: {formatDateIndonesian(submission.tanggal)}</div>

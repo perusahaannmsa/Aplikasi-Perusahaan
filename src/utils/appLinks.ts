@@ -58,6 +58,10 @@ export function getVoucherShareLink(
     tanggal?: string;
     status?: string;
     bayar?: string;
+    companyId?: string;
+    companyName?: string;
+    companyLogoUrl?: string;
+    v?: string;
   },
   options?: { origin?: string }
 ): string {
@@ -71,6 +75,16 @@ export function getVoucherShareLink(
   if (meta?.tanggal) params.set('tanggal', meta.tanggal);
   if (meta?.status) params.set('status', meta.status);
   if (meta?.bayar) params.set('bayar', meta.bayar);
+  if (meta?.companyId) params.set('companyId', meta.companyId);
+  if (meta?.companyName) params.set('companyName', meta.companyName);
+  if (
+    meta?.companyLogoUrl &&
+    !meta.companyLogoUrl.startsWith('data:') &&
+    meta.companyLogoUrl.length <= 1000
+  ) {
+    params.set('companyLogoUrl', meta.companyLogoUrl);
+  }
+  if (meta?.v) params.set('v', meta.v);
   return `${origin}/shared-view?${params.toString()}`;
 }
 

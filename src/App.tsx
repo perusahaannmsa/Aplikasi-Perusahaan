@@ -75,7 +75,10 @@ import {
   filterOutAutoDjpBupotAgendaItems,
   syncSpecialTransactionToAgenda,
   removeSpecialTransactionFromAgenda,
-  formatDateIndonesian
+  formatDateIndonesian,
+  resolveVoucherCompanyMeta,
+  handleCorporateImageError,
+  DEFAULT_NMSA_LOGO_URL
 } from './utils';
 import { areNamesSimilar, toTitleCase } from './utils/nameConsolidation';
 import { deleteSubmissionDriveFolder } from './utils/googleDriveCleaner';
@@ -2334,6 +2337,47 @@ export default function App() {
 
     const resolveSubmission = async () => {
       const cleanTargetId = String(sharedId).toLowerCase().trim();
+      const sp = new URLSearchParams(window.location.search);
+
+      const finalizeSharedSubmission = async (sub: Submission): Promise<Submission> => {
+        const paramCompId = (sp.get('companyId') || '').trim().toLowerCase();
+        const paramCompName = (sp.get('companyName') || '').trim();
+        const paramCompLogo = (sp.get('companyLogoUrl') || '').trim();
+
+        let next: Submission = {
+          ...sub,
+          companyId: sub.companyId || paramCompId || undefined,
+          companyName: sub.companyName || paramCompName || undefined,
+          companyLogoUrl: sub.companyLogoUrl || paramCompLogo || undefined,
+        };
+
+        const inferredId = (
+          next.companyId ||
+          ((next.kode || '').toUpperCase().includes('/NH/') || (next.kode || '').toUpperCase().includes('-NH') ? 'nh' : '')
+        ).toLowerCase().trim();
+
+        if (!next.companyLogoUrl && inferredId && inferredId !== 'nmsa') {
+          try {
+            const compProf = await getCompanyProfileFromFirestore(inferredId);
+            if (compProf) {
+              next = {
+                ...next,
+                companyId: next.companyId || compProf.id || inferredId,
+                companyName: next.companyName || compProf.fullName || compProf.name,
+                companyLogoUrl: compProf.logoUrl || next.companyLogoUrl,
+              };
+            }
+          } catch {}
+        }
+
+        const resolvedMeta = resolveVoucherCompanyMeta(next);
+        return {
+          ...next,
+          companyId: next.companyId || resolvedMeta.companyId,
+          companyName: next.companyName || resolvedMeta.name,
+          companyLogoUrl: next.companyLogoUrl || resolvedMeta.logoUrl,
+        };
+      };
 
       // Tier 1: Check memory submissions state
       const memoryMatch = submissions.find(s => 
@@ -2341,7 +2385,7 @@ export default function App() {
         String(s.kode).toLowerCase().trim() === cleanTargetId
       );
       if (memoryMatch) {
-        setSharedSubmission(memoryMatch);
+        setSharedSubmission(await finalizeSharedSubmission(memoryMatch));
         setIsLoadingShared(false);
         return;
       }
@@ -2350,7 +2394,7 @@ export default function App() {
       try {
         const firestoreSub = await getSubmissionFromFirestore(sharedId);
         if (firestoreSub) {
-          setSharedSubmission(firestoreSub);
+          setSharedSubmission(await finalizeSharedSubmission(firestoreSub));
           setIsLoadingShared(false);
           return;
         }
@@ -2364,7 +2408,7 @@ export default function App() {
         if (apiRes.ok) {
           const apiData = await apiRes.json();
           if (apiData?.submission) {
-            setSharedSubmission(apiData.submission);
+            setSharedSubmission(await finalizeSharedSubmission(apiData.submission));
             setIsLoadingShared(false);
             return;
           }
@@ -2383,7 +2427,7 @@ export default function App() {
             String(s.kode).toLowerCase().trim() === cleanTargetId
           );
           if (stateSub) {
-            setSharedSubmission(stateSub);
+            setSharedSubmission(await finalizeSharedSubmission(stateSub));
             setIsLoadingShared(false);
             return;
           }
@@ -2393,11 +2437,13 @@ export default function App() {
       // Tier 6: High-Resilience URL Parameter Fallback
       // When shared via link containing ?id=...&kode=...&transaksi=...&nominal=..., synthesize official voucher
       try {
-        const sp = new URLSearchParams(window.location.search);
         const transaksiParam = sp.get('transaksi');
         const nominalParam = sp.get('nominal');
         const kodeParam = sp.get('kode');
         const idParam = sp.get('id') || sharedId;
+        const companyIdParam = (sp.get('companyId') || '').trim().toLowerCase() || undefined;
+        const companyNameParam = (sp.get('companyName') || '').trim() || undefined;
+        const companyLogoParam = (sp.get('companyLogoUrl') || '').trim() || undefined;
 
         if (transaksiParam || nominalParam || kodeParam || idParam) {
           const rawNom = Number(nominalParam) || 0;
@@ -2411,8 +2457,18 @@ export default function App() {
             ? idParam.toUpperCase() 
             : `VCR-${numericId ? numericId.slice(-6) : Date.now().toString().slice(-6)}`);
 
+          const seedFallbackMeta = resolveVoucherCompanyMeta({
+            companyId: companyIdParam,
+            companyName: companyNameParam,
+            companyLogoUrl: companyLogoParam,
+            kode: generatedCode
+          });
+
           const fallbackSubmission: Submission = {
             id: idParam || `sub-${Date.now()}`,
+            companyId: seedFallbackMeta.companyId,
+            companyName: seedFallbackMeta.name,
+            companyLogoUrl: seedFallbackMeta.logoUrl,
             kode: generatedCode,
             tanggal: sp.get('tanggal') || new Date().toISOString().split('T')[0],
             jenisPengajuan: formattedJenis,
@@ -2462,10 +2518,10 @@ export default function App() {
               ];
             })(),
             status: (sp.get('status') as any) || 'Lunas',
-            notes: 'Dokumen transaksi resmi PT Nusantara Mineral Sukses Abadi.'
+            notes: `Dokumen transaksi resmi ${seedFallbackMeta.name}.`
           };
 
-          setSharedSubmission(fallbackSubmission);
+          setSharedSubmission(await finalizeSharedSubmission(fallbackSubmission));
           setIsLoadingShared(false);
           return;
         }
@@ -4644,24 +4700,34 @@ export default function App() {
   );
 
   if (isSharedViewRoute) {
+    const sharedCompanyMeta = resolveVoucherCompanyMeta(
+      sharedSubmission || {
+        companyId: searchParams.get('companyId') || undefined,
+        companyName: searchParams.get('companyName') || undefined,
+        companyLogoUrl: searchParams.get('companyLogoUrl') || undefined,
+        kode: searchParams.get('kode') || undefined,
+      }
+    );
+
     return (
       <div id="app-root" className={`min-h-screen bg-stone-50 text-stone-850 flex flex-col antialiased ${displayRootClasses}`}>
-        {/* Public Header bar with brand styling & explicit Print/PDF actions */}
+        {/* Public Header bar with dynamic company brand styling & explicit Print/PDF actions */}
         <header className="bg-stone-900 border-b border-stone-800 sticky top-0 z-50 shadow-md print:hidden">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <img 
-                src="https://i.postimg.cc/h4xHWqwV/Gemini-Generated-Image-2xaj9v2xaj9v2xaj.png" 
-                alt="Logo NMSA" 
-                className="h-8 w-auto object-contain bg-white rounded-lg p-0.5" 
-                crossOrigin="anonymous"
+                src={sharedCompanyMeta.logoUrl} 
+                alt={`Logo ${sharedCompanyMeta.name}`} 
+                className="h-10 w-auto object-contain bg-white rounded-lg p-0.5 shrink-0" 
+                referrerPolicy="no-referrer"
+                onError={(e) => handleCorporateImageError(e.currentTarget, DEFAULT_NMSA_LOGO_URL)}
               />
               <div className="text-white">
                 <span className="font-mono text-[9px] uppercase tracking-widest text-amber-400 font-bold block leading-none mb-1">
                   Portal Transaksi &amp; Voucher Publik
                 </span>
                 <h1 className="text-xs sm:text-sm font-black tracking-tight leading-none text-white">
-                  PT Nusantara Mineral Sukses Abadi
+                  {sharedCompanyMeta.name}
                 </h1>
               </div>
             </div>
@@ -4734,11 +4800,15 @@ export default function App() {
               <PrintDocument
                 submission={sharedSubmission}
                 userProfile={{
-                  companyName: 'PT Nusantara Mineral Sukses Abadi',
+                  companyId: sharedCompanyMeta.companyId,
+                  companyName: sharedCompanyMeta.name,
+                  companyLogoUrl: sharedCompanyMeta.logoUrl,
                   companyDetails: {
-                    name: 'PT Nusantara Mineral Sukses Abadi',
-                    fullName: 'PT. Nusantara Mineral Sukses Abadi',
-                    displayName: 'Invoice-NMSA'
+                    id: sharedCompanyMeta.companyId,
+                    name: sharedCompanyMeta.name,
+                    fullName: sharedCompanyMeta.name,
+                    displayName: sharedCompanyMeta.name,
+                    logoUrl: sharedCompanyMeta.logoUrl
                   }
                 }}
                 initialTab="both"

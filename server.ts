@@ -5097,6 +5097,23 @@ app.get("/api/share-image", async (req, res) => {
     const rawDate = (sub?.tanggal || req.query.tanggal || new Date().toISOString().split("T")[0]).toString();
     const tanggal = formatIndoDateServer(rawDate);
     const dibayarkanDengan = (sub?.dibayarkanDengan || req.query.bayar || "Cek/Transfer").toString();
+    const companyIdHint = String(sub?.companyId || req.query.companyId || "").trim().toLowerCase();
+    const isNhShare = companyIdHint === "nh" || /\/NH\/|-NH|NH-/i.test(kode);
+    const companyDisplayName = String(
+      sub?.companyName ||
+      req.query.companyName ||
+      (isNhShare ? "PT. NUSANTARA HALID" : "PT NUSANTARA MINERAL SUKSES ABADI")
+    ).trim().toUpperCase();
+    const companyMonogram = isNhShare
+      ? "NH"
+      : companyDisplayName
+          .replace(/^PT\.?\s+/i, "")
+          .split(/\s+/)
+          .filter(Boolean)
+          .slice(0, 2)
+          .map((w: string) => w[0])
+          .join("")
+          .slice(0, 2) || "N";
 
     // Parse items list
     let itemsList: Array<{ item: string; total: number; volume?: string }> = [];
@@ -5202,11 +5219,11 @@ app.get("/api/share-image", async (req, res) => {
       <g transform="translate(55, 38)">
         <!-- Emblem Logo -->
         <rect x="0" y="0" width="56" height="56" rx="12" fill="#D97706" fill-opacity="0.12" stroke="#D97706" stroke-width="1.5" />
-        <text x="28" y="38" font-family="Liberation Sans, sans-serif" font-size="30" font-weight="bold" fill="#B45309" text-anchor="middle">N</text>
+        <text x="28" y="38" font-family="Liberation Sans, sans-serif" font-size="${companyMonogram.length > 1 ? 22 : 30}" font-weight="bold" fill="#B45309" text-anchor="middle">${escapeXml(companyMonogram)}</text>
 
         <!-- Company Name & Category -->
-        <text x="70" y="24" font-family="Liberation Sans, sans-serif" font-size="20" font-weight="bold" fill="#0F172A" letter-spacing="1">PT NUSANTARA MINERAL SUKSES ABADI</text>
-        <text x="70" y="46" font-family="Liberation Sans, sans-serif" font-size="12" font-weight="600" fill="#64748B" letter-spacing="0.5">GENERAL TRADING, NICKEL ORE MINING &amp; MINERALS INDUSTRY</text>
+        <text x="70" y="24" font-family="Liberation Sans, sans-serif" font-size="20" font-weight="bold" fill="#0F172A" letter-spacing="1">${escapeXml(companyDisplayName)}</text>
+        <text x="70" y="46" font-family="Liberation Sans, sans-serif" font-size="12" font-weight="600" fill="#64748B" letter-spacing="0.5">${isNhShare ? "WISMA NH BUILDING LT. 1 • JAKARTA SELATAN" : "GENERAL TRADING, NICKEL ORE MINING &amp; MINERALS INDUSTRY"}</text>
       </g>
 
       <!-- Top Right Meta & Status -->
@@ -5345,7 +5362,15 @@ app.get(["/shared-view*", "/voucher/:id*"], async (req, res, next) => {
     const rawDate = (sub?.tanggal || req.query.tanggal || new Date().toISOString().split("T")[0]).toString();
     const tanggal = formatIndoDateServer(rawDate);
 
-    const pageTitle = `Voucher ${kode}: ${jenis} (${nominalStr}) | PT. Nusantara Mineral Sukses Abadi`;
+    const companyIdHint = String(sub?.companyId || req.query.companyId || "").trim().toLowerCase();
+    const isNhShare = companyIdHint === "nh" || /\/NH\/|-NH|NH-/i.test(kode);
+    const resolvedCompanyName = String(
+      sub?.companyName ||
+      req.query.companyName ||
+      (isNhShare ? "PT. Nusantara Halid" : "PT. Nusantara Mineral Sukses Abadi")
+    ).trim();
+
+    const pageTitle = `Voucher ${kode}: ${jenis} (${nominalStr}) | ${resolvedCompanyName}`;
     const pageDesc = `BUKTI PENGELUARAN KAS / BANK • No. Voucher: ${kode} • Dibayarkan Kepada: ${kepada || '-'} • Tanggal: ${tanggal} • Total: ${nominalStr}. Klik untuk melihat rincian isi transaksi & bukti bayar resmi.`;
     const host = req.get("host") || "localhost:3000";
     const protocol = (req.headers["x-forwarded-proto"] as string) || req.protocol || "http";
@@ -5358,6 +5383,8 @@ app.get(["/shared-view*", "/voucher/:id*"], async (req, res, next) => {
     if (rawDate) imgParams.set("tanggal", rawDate);
     if (jenis) imgParams.set("transaksi", jenis);
     if (rawNominal) imgParams.set("nominal", String(rawNominal));
+    if (companyIdHint) imgParams.set("companyId", companyIdHint);
+    if (resolvedCompanyName) imgParams.set("companyName", resolvedCompanyName);
     if (req.query.status || sub?.status) imgParams.set("status", String(req.query.status || sub?.status || "LUNAS"));
     if (req.query.bayar || sub?.dibayarkanDengan) imgParams.set("bayar", String(req.query.bayar || sub?.dibayarkanDengan || "Cek/Transfer"));
     if (sub?.items) {

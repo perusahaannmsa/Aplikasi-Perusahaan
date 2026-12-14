@@ -13,6 +13,9 @@ interface LogoProps {
   logoUrl?: string;
 }
 
+export const VOUCHER_LOGO_IMG_CLASS =
+  'h-32 w-auto max-w-[380px] -mt-2.5 -mb-2 shrink-0 object-contain object-left';
+
 export const NusantaraLogo: React.FC<LogoProps> = ({ 
   className = '', 
   imgClassName,
@@ -35,11 +38,11 @@ export const NusantaraLogo: React.FC<LogoProps> = ({
   const effectiveLogoUrl = normalizedCustom || DEFAULT_NMSA_LOGO_URL;
 
   return (
-    <div className={`flex items-center select-none ${className}`}>
+    <div className={`flex items-center shrink-0 select-none ${className}`}>
       <img
         src={effectiveLogoUrl}
         alt={companyName || 'PT Nusantara Mineral Sukses Abadi'}
-        className={`company-logo-img ${dimClass} object-contain`}
+        className={`company-logo-img ${dimClass} object-contain object-left shrink-0`}
         style={{ imageRendering: '-webkit-optimize-contrast' }}
         referrerPolicy="no-referrer"
         onError={(e) => handleCorporateImageError(e.currentTarget, DEFAULT_NMSA_LOGO_URL)}

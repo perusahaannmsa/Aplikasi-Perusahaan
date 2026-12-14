@@ -20,8 +20,9 @@ import {
   formatRupiah,
   isVendorOrCompanyMatch,
   numberToTerbilang,
+  resolveVoucherCompanyMeta,
 } from '../utils';
-import { NusantaraLogo } from './NusantaraLogo';
+import { NusantaraLogo, VOUCHER_LOGO_IMG_CLASS } from './NusantaraLogo';
 import { VoucherOnlineQr } from './PrintDocument';
 import { F1SignaturesBlock } from './F1SignaturesBlock';
 import {
@@ -663,10 +664,8 @@ export const CoretaxVoucherViewerModal: React.FC<CoretaxVoucherViewerModalProps>
               sub.companyId,
               userProfile?.companyId
             );
-            const effectiveLogoUrl =
-              sub.companyLogoUrl ||
-              userProfile?.companyDetails?.logoUrl ||
-              userProfile?.companyLogoUrl;
+            const voucherCompanyMeta = resolveVoucherCompanyMeta(sub, userProfile);
+            const effectiveLogoUrl = voucherCompanyMeta.logoUrl;
             const f1Signers = resolveF1SignersForSubmission(sub, {
               companyId: activeCompanyId,
               userProfile,
@@ -955,9 +954,10 @@ export const CoretaxVoucherViewerModal: React.FC<CoretaxVoucherViewerModalProps>
                       {/* Header F1 */}
                       <div className="flex justify-between items-start gap-3 mb-4">
                         <NusantaraLogo
-                          size="sm"
+                          size="md"
+                          imgClassName={VOUCHER_LOGO_IMG_CLASS}
                           className="items-start text-left"
-                          companyName={userProfile?.companyName}
+                          companyName={voucherCompanyMeta.name}
                           logoUrl={effectiveLogoUrl}
                         />
                         <div className="flex items-start gap-2.5">

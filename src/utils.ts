@@ -155,7 +155,7 @@ export interface ResolvedCompanyHeaderMeta {
 }
 
 export const DEFAULT_NMSA_LOGO_URL = 'https://i.postimg.cc/h4xHWqwV/Gemini-Generated-Image-2xaj9v2xaj9v2xaj.png';
-export const DEFAULT_NH_LOGO_URL = 'https://i.postimg.cc/TwQfrv6j/Screenshot-2026-12-14-104845.png';
+export const DEFAULT_NH_LOGO_URL = 'https://i.postimg.cc/T2CnPKZL/Logo-NH-New.jpg';
 const DEFAULT_NMSA_KOP_URL = '/kop-surat-nmsa-full.png';
 
 const CORPORATE_IMAGE_REMAP_RULES: Array<{
@@ -175,8 +175,13 @@ const CORPORATE_IMAGE_REMAP_RULES: Array<{
   },
   {
     primaryUrl: DEFAULT_NH_LOGO_URL,
-    fallbackUrls: ['https://i.ibb.co.com/gFHNJ1JD/LOGO-NH.png'],
-    matchesLegacy: (u) => /ibb\.co/i.test(u) && /gFHNJ1JD|LOGO-NH/i.test(u),
+    fallbackUrls: [
+      'https://i.postimg.cc/TwQfrv6j/Screenshot-2026-12-14-104845.png',
+      'https://i.ibb.co.com/gFHNJ1JD/LOGO-NH.png',
+    ],
+    matchesLegacy: (u) =>
+      (/ibb\.co/i.test(u) && /gFHNJ1JD|LOGO-NH/i.test(u)) ||
+      /TwQfrv6j\/Screenshot-2026-12-14-104845/i.test(u),
   },
   {
     primaryUrl: 'https://i.postimg.cc/cLQhMMKH/Kop-Surat-NMSA.png',
@@ -434,6 +439,143 @@ export function resolveCompanyHeaderMeta(submissionOrCompany?: any): ResolvedCom
   };
 }
 
+export interface ResolvedVoucherCompanyMeta {
+  companyId: string;
+  name: string;
+  logoUrl: string;
+  isNh: boolean;
+  isNmsa: boolean;
+}
+
+export function resolveVoucherCompanyMeta(
+  submissionOrCompany?: any,
+  userProfile?: any
+): ResolvedVoucherCompanyMeta {
+  let savedCompanies: any[] = [];
+  let activeIdStorage = '';
+  let activeNameStorage = '';
+  let activeLogoStorage = '';
+
+  if (typeof window !== 'undefined') {
+    try {
+      const rawSaved = localStorage.getItem('NUSANTARA_SAVED_COMPANIES');
+      if (rawSaved) {
+        const parsed = JSON.parse(rawSaved);
+        if (Array.isArray(parsed)) savedCompanies = parsed;
+      }
+    } catch {}
+    try {
+      activeIdStorage = (localStorage.getItem('NUSANTARA_ACTIVE_COMPANY_ID') || '').trim().toLowerCase();
+      activeNameStorage = (localStorage.getItem('NUSANTARA_ACTIVE_COMPANY_NAME') || '').trim();
+      activeLogoStorage = (localStorage.getItem('NUSANTARA_ACTIVE_COMPANY_LOGO_URL') || '').trim();
+    } catch {}
+  }
+
+  const subId = (submissionOrCompany?.companyId || '').toString().toLowerCase().trim();
+  const subName = (submissionOrCompany?.companyName || submissionOrCompany?.fullName || submissionOrCompany?.name || '')
+    .toString()
+    .trim();
+  const codeHint = (
+    submissionOrCompany?.kode ||
+    submissionOrCompany?.nomorMemo ||
+    submissionOrCompany?.nomorPinjaman ||
+    submissionOrCompany?.noSppd ||
+    ''
+  )
+    .toString()
+    .toUpperCase();
+
+  let resolvedId = subId;
+  if (!resolvedId && codeHint) {
+    if (codeHint.includes('/NH/') || codeHint.includes('-NH') || codeHint.includes('NH-')) {
+      resolvedId = 'nh';
+    } else if (codeHint.includes('IM-ANH') || codeHint.includes('/ANH/')) {
+      resolvedId = 'anh';
+    }
+  }
+  if (!resolvedId) {
+    resolvedId = (userProfile?.companyId || activeIdStorage || 'nmsa').toString().toLowerCase().trim();
+  }
+
+  const matchedSaved = savedCompanies.find((c: any) => {
+    const cid = (c?.id || c?.code || '').toString().toLowerCase().trim();
+    const cname = (c?.name || c?.fullName || '').toString().toLowerCase().trim();
+    return (cid && cid === resolvedId) || (subName && cname && cname === subName.toLowerCase());
+  });
+
+  const profileCompId = (userProfile?.companyId || '').toString().toLowerCase().trim();
+  const profileMatches =
+    Boolean(userProfile) && (profileCompId === resolvedId || (!subId && !codeHint && !profileCompId));
+
+  const effectiveName = (
+    subName ||
+    matchedSaved?.fullName ||
+    matchedSaved?.name ||
+    (profileMatches ? (userProfile?.companyDetails?.fullName || userProfile?.companyDetails?.name || userProfile?.companyName) : '') ||
+    (resolvedId === activeIdStorage ? activeNameStorage : '') ||
+    ''
+  ).trim();
+
+  const lowerId = resolvedId.toLowerCase();
+  const lowerName = effectiveName.toLowerCase();
+
+  const isNh =
+    lowerId === 'nh' ||
+    (lowerId.includes('halid') && !lowerId.includes('agro')) ||
+    (lowerName.includes('nusantara halid') && !lowerName.includes('agro'));
+
+  const isAnh = lowerId === 'anh' || lowerName.includes('agro nusantara halid');
+
+  const isNmsa =
+    !isNh &&
+    !isAnh &&
+    (lowerId === 'nmsa' || lowerName.includes('mineral sukses abadi') || (!lowerId && !lowerName));
+
+  let resolvedLogo = normalizeCorporateImageUrl(
+    submissionOrCompany?.companyLogoUrl || submissionOrCompany?.logoUrl || ''
+  );
+
+  if (!resolvedLogo && matchedSaved?.logoUrl) {
+    resolvedLogo = normalizeCorporateImageUrl(String(matchedSaved.logoUrl));
+  }
+  if (!resolvedLogo && profileMatches) {
+    resolvedLogo = normalizeCorporateImageUrl(userProfile?.companyDetails?.logoUrl || userProfile?.companyLogoUrl || '');
+  }
+  if (!resolvedLogo && resolvedId === activeIdStorage && activeLogoStorage) {
+    resolvedLogo = normalizeCorporateImageUrl(activeLogoStorage);
+  }
+
+  if (resolvedLogo === DEFAULT_NMSA_KOP_URL) {
+    resolvedLogo = '';
+  }
+
+  if (!resolvedLogo) {
+    if (isNh) {
+      resolvedLogo = DEFAULT_NH_LOGO_URL;
+    } else if (isNmsa) {
+      resolvedLogo = DEFAULT_NMSA_LOGO_URL;
+    }
+  }
+
+  const finalName =
+    effectiveName ||
+    (isNh
+      ? 'PT. Nusantara Halid'
+      : isAnh
+      ? 'PT. Agro Nusantara Halid'
+      : isNmsa
+      ? 'PT Nusantara Mineral Sukses Abadi'
+      : resolvedId.toUpperCase());
+
+  return {
+    companyId: resolvedId || 'nmsa',
+    name: finalName,
+    logoUrl: resolvedLogo || DEFAULT_NMSA_LOGO_URL,
+    isNh,
+    isNmsa,
+  };
+}
+
 const cachedCorporateLogoBytesMap = new Map<string, Uint8Array>();
 const cachedCorporateLogoDataUrlMap = new Map<string, string>();
 
@@ -661,27 +803,28 @@ async function drawCorporateHeader(
 
       if (logoImg) {
         const aspect = logoImg.width / Math.max(1, logoImg.height);
-        const maxBoxH = 68;
-        let targetW = Math.min(maxW, 260);
-        let targetH = targetW / aspect;
-        if (targetH > maxBoxH) {
-          targetH = maxBoxH;
-          targetW = targetH * aspect;
+        const lockedHeight = 68;
+        const maxBannerWidth = Math.max(maxW, 280);
+        let targetH = lockedHeight;
+        let targetW = targetH * aspect;
+        if (targetW > maxBannerWidth) {
+          targetW = maxBannerWidth;
+          targetH = targetW / aspect;
         }
 
         // If the uploaded image is a wide kop-surat banner (e.g. NMSA or LOGO-NH banner), render banner cleanly
-        if (aspect >= 2.0) {
+        if (aspect >= 1.8) {
           page.drawImage(logoImg, {
             x,
-            y: y + 14 - targetH,
+            y: y + 18 - targetH,
             width: targetW,
             height: targetH,
           });
           return;
         }
 
-        // If the logo is a compact/square emblem, draw logo prominently on left + company typography beside it
-        const iconH = Math.min(66, targetH);
+        // If the logo is a compact/square emblem, draw logo at locked 68pt height + company typography beside it
+        const iconH = lockedHeight;
         const iconW = iconH * aspect;
         page.drawImage(logoImg, {
           x,
@@ -691,30 +834,21 @@ async function drawCorporateHeader(
         });
 
         const textX = x + iconW + 8;
-        page.drawText(cleanSingleLine(meta.name), {
-          x: textX,
-          y: y - 10,
-          size: 11,
-          font: fontBold,
-          color: rgb(15 / 255, 23 / 255, 42 / 255),
-        });
+        const maxTextWidth = Math.max(80, 355 - textX);
+        const drawTruncatedText = (txt: string, drawY: number, size: number, fontObj: any, col: any) => {
+          let line = cleanSingleLine(txt);
+          while (line.length > 3 && fontObj.widthOfTextAtSize(line, size) > maxTextWidth) {
+            line = line.slice(0, -4).trim() + '...';
+          }
+          page.drawText(line, { x: textX, y: drawY, size, font: fontObj, color: col });
+        };
+
+        drawTruncatedText(meta.name, y - 10, 10.5, fontBold, rgb(15 / 255, 23 / 255, 42 / 255));
         if (meta.subtitle) {
-          page.drawText(cleanSingleLine(meta.subtitle), {
-            x: textX,
-            y: y - 21,
-            size: 7.2,
-            font: fontBold,
-            color: rgb(71 / 255, 85 / 255, 105 / 255),
-          });
+          drawTruncatedText(meta.subtitle, y - 21, 7.0, fontBold, rgb(71 / 255, 85 / 255, 105 / 255));
         }
         if (meta.address) {
-          page.drawText(cleanSingleLine(meta.address), {
-            x: textX,
-            y: y - 31,
-            size: 6.5,
-            font: fontRegular,
-            color: rgb(100 / 255, 116 / 255, 139 / 255),
-          });
+          drawTruncatedText(meta.address, y - 31, 6.4, fontRegular, rgb(100 / 255, 116 / 255, 139 / 255));
         }
         return;
       }
@@ -819,9 +953,24 @@ export async function generateF1PdfBytes(
     : 'https://ais-dev-plekddulaqivufl6olm5y6-493574025735.asia-southeast1.run.app';
   const cleanSlug = (submission.jenisPengajuan || 'transaksi')
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-  const versionKey = submission.updatedAt ? encodeURIComponent(submission.updatedAt) : '';
-  const shareUrl = `${origin}/shared-view?id=${encodeURIComponent(submission.id || '')}&kode=${encodeURIComponent(submission.kode || '')}&transaksi=${encodeURIComponent(cleanSlug)}&nominal=${grandTotal}${versionKey ? `&v=${versionKey}` : ''}`;
+    .replace(/[^a-z0-9]+/g, '-');
+  const voucherCompanyMeta = resolveVoucherCompanyMeta(submission);
+  const qrParams = new URLSearchParams();
+  qrParams.set('id', String(submission.id || ''));
+  qrParams.set('kode', String(submission.kode || ''));
+  qrParams.set('transaksi', cleanSlug);
+  qrParams.set('nominal', String(grandTotal));
+  if (voucherCompanyMeta.companyId) qrParams.set('companyId', voucherCompanyMeta.companyId);
+  if (voucherCompanyMeta.name) qrParams.set('companyName', voucherCompanyMeta.name);
+  if (
+    voucherCompanyMeta.logoUrl &&
+    !voucherCompanyMeta.logoUrl.startsWith('data:') &&
+    voucherCompanyMeta.logoUrl.length <= 1000
+  ) {
+    qrParams.set('companyLogoUrl', voucherCompanyMeta.logoUrl);
+  }
+  if (submission.updatedAt) qrParams.set('v', String(submission.updatedAt));
+  const shareUrl = `${origin}/shared-view?${qrParams.toString()}`;
   
   const qrBytes = await getQrCodePngBytes(shareUrl, 150);
   if (qrBytes) {
