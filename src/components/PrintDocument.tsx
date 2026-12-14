@@ -735,7 +735,7 @@ export const CicilanSheetContent: React.FC<{
           
           {/* 1. Header (Corporate Logo + Code + Date + QR) */}
           <div className="flex justify-between items-start border-b-[2px] border-black pb-2.5">
-            <NusantaraLogo size={isUltraDense || isDense ? "sm" : "md"} imgClassName={isUltraDense ? "h-16 w-auto max-w-[200px]" : isDense ? "h-[74px] w-auto max-w-[220px]" : "h-[84px] w-auto max-w-[240px]"} className="items-start text-left" companyName={userProfile?.companyName} logoUrl={effectiveLogoUrl} />
+            <NusantaraLogo size={isUltraDense || isDense ? "sm" : "md"} imgClassName={isUltraDense ? "h-20 w-auto max-w-[230px] -my-1" : isDense ? "h-24 w-auto max-w-[260px] -my-1.5" : "h-28 w-auto max-w-[280px] -my-1.5"} className="items-start text-left" companyName={userProfile?.companyName} logoUrl={effectiveLogoUrl} />
             <div className="flex items-start gap-2.5">
               <div className="text-right">
                 <div className="inline-block border-[1.5px] border-black px-2.5 py-0.5 bg-stone-50 text-xs font-mono font-bold text-stone-900 rounded-xs">
@@ -3586,7 +3586,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                   <div className="flex-1 flex flex-col justify-start">
                     {/* Header Block Left (Logo) & Right (Code & Tanggal) */}
                     <div className={`flex justify-between items-start ${isUltraDenseF1 ? 'mb-2' : isDenseF1 ? 'mb-3' : isFewItems ? 'mb-5' : 'mb-4'}`}>
-                      <NusantaraLogo size={isUltraDenseF1 ? 'sm' : 'md'} imgClassName={isUltraDenseF1 ? 'h-20 w-auto max-w-[240px]' : isDenseF1 ? 'h-[88px] w-auto max-w-[260px]' : 'h-24 w-auto max-w-[280px]'} className="items-start text-left" companyName={userProfile?.companyName} logoUrl={effectiveLogoUrl} />
+                      <NusantaraLogo size={isUltraDenseF1 ? 'sm' : 'md'} imgClassName={isUltraDenseF1 ? 'h-24 w-auto max-w-[260px] -mt-1.5 -mb-1' : isDenseF1 ? 'h-[112px] w-auto max-w-[290px] -mt-2 -mb-1.5' : 'h-32 w-auto max-w-[320px] -mt-2.5 -mb-2'} className="items-start text-left" companyName={userProfile?.companyName} logoUrl={effectiveLogoUrl} />
 
                       <div className="flex items-start gap-2.5 sm:gap-3.5 pt-0.5">
                         <div className="flex flex-col items-end">
@@ -3733,7 +3733,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
               <div className="w-full border-[1.5px] border-black p-4 bg-white text-xs sm:text-sm flex-1 flex flex-col justify-between box-border overflow-hidden">
                 <div>
                   <div className="flex justify-between items-start mb-2">
-                    <NusantaraLogo size="md" imgClassName="h-[84px] w-auto max-w-[250px]" className="items-start text-left" companyName={userProfile?.companyName} logoUrl={effectiveLogoUrl} />
+                    <NusantaraLogo size="md" imgClassName="h-[108px] w-auto max-w-[280px] -mt-2 -mb-1.5" className="items-start text-left" companyName={userProfile?.companyName} logoUrl={effectiveLogoUrl} />
                     <div className="flex items-start gap-2.5">
                       <div className="flex flex-col items-end">
                         <div className="border border-black px-3 py-1 font-bold text-xs text-black bg-stone-50 mb-1 font-mono">
@@ -3861,7 +3861,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                 <div className="flex-1 flex flex-col justify-start">
                   {/* Header Area */}
                   <div className={`flex justify-between items-start ${isUltraDenseF2 ? 'mb-2' : isDenseF2 ? 'mb-3' : isFewItemsF2 ? 'mb-6' : 'mb-5'}`}>
-                    <NusantaraLogo size={isUltraDenseF2 ? 'sm' : 'md'} imgClassName={isUltraDenseF2 ? 'h-20 w-auto max-w-[240px]' : 'h-24 w-auto max-w-[280px]'} className="items-start text-left" companyName={userProfile?.companyName} logoUrl={effectiveLogoUrl} />
+                    <NusantaraLogo size={isUltraDenseF2 ? 'sm' : 'md'} imgClassName={isUltraDenseF2 ? 'h-24 w-auto max-w-[260px] -mt-1.5 -mb-1' : 'h-32 w-auto max-w-[320px] -mt-2.5 -mb-2'} className="items-start text-left" companyName={userProfile?.companyName} logoUrl={effectiveLogoUrl} />
                   </div>
 
                   {/* Document Title Block */}
@@ -3972,7 +3972,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
               <div className="w-full border-[1.5px] border-black p-4 bg-white text-xs sm:text-sm flex-1 flex flex-col justify-between box-border overflow-hidden">
                 <div>
                   <div className="flex justify-between items-start mb-2">
-                    <NusantaraLogo size="md" imgClassName="h-[84px] w-auto max-w-[250px]" className="items-start text-left" companyName={userProfile?.companyName} logoUrl={effectiveLogoUrl} />
+                    <NusantaraLogo size="md" imgClassName="h-[108px] w-auto max-w-[280px] -mt-2 -mb-1.5" className="items-start text-left" companyName={userProfile?.companyName} logoUrl={effectiveLogoUrl} />
                     <div className="flex flex-col items-end">
                       <div className="border border-black px-3 py-1 font-bold text-xs text-black bg-stone-50 mb-1 font-mono">
                         {submission.kode}
@@ -4079,7 +4079,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
               <div className="w-full border-[1.5px] border-black p-4 bg-white text-xs sm:text-sm flex-1 flex flex-col justify-between box-border overflow-hidden">
                 <div>
                   <div className="flex justify-between items-start mb-2">
-                    <NusantaraLogo size="md" imgClassName="h-[84px] w-auto max-w-[250px]" className="items-start text-left" companyName={userProfile?.companyName} logoUrl={effectiveLogoUrl} />
+                    <NusantaraLogo size="md" imgClassName="h-[108px] w-auto max-w-[280px] -mt-2 -mb-1.5" className="items-start text-left" companyName={userProfile?.companyName} logoUrl={effectiveLogoUrl} />
                     <div className="flex items-start gap-2.5">
                       <div className="flex flex-col items-end">
                         <div className="border border-black px-3 py-1 font-bold text-xs text-black bg-stone-50 mb-1 font-mono">
@@ -4181,7 +4181,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                 <div className="w-full border-[1.5px] border-black p-4 bg-white text-xs sm:text-sm flex-1 flex flex-col justify-between box-border overflow-hidden">
                   <div>
                     <div className="flex justify-between items-start mb-2">
-                      <NusantaraLogo size="md" imgClassName="h-[84px] w-auto max-w-[250px]" className="items-start text-left" companyName={userProfile?.companyName} logoUrl={effectiveLogoUrl} />
+                      <NusantaraLogo size="md" imgClassName="h-[108px] w-auto max-w-[280px] -mt-2 -mb-1.5" className="items-start text-left" companyName={userProfile?.companyName} logoUrl={effectiveLogoUrl} />
                       <div className="flex flex-col items-end">
                         <div className="border border-black px-3 py-1 font-bold text-xs text-black bg-stone-50 mb-1 font-mono">
                           {submission.kode}
@@ -4332,7 +4332,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                   
                   {/* Header */}
                   <div className="flex justify-between items-start mb-6 border-b border-black pb-4">
-                    <NusantaraLogo size="md" imgClassName="h-[84px] w-auto max-w-[250px]" className="items-start text-left" companyName={userProfile?.companyName} logoUrl={effectiveLogoUrl} />
+                    <NusantaraLogo size="md" imgClassName="h-[108px] w-auto max-w-[280px] -mt-2 -mb-1.5" className="items-start text-left" companyName={userProfile?.companyName} logoUrl={effectiveLogoUrl} />
                     <div className="text-right">
                       <div className="text-xs font-mono font-bold text-stone-700">REF / VOUCHER: {submission.kode}</div>
                       <div className="text-xs text-stone-600 mt-1">TANGGAL: {formatDateIndonesian(submission.tanggal)}</div>

@@ -661,8 +661,8 @@ async function drawCorporateHeader(
 
       if (logoImg) {
         const aspect = logoImg.width / Math.max(1, logoImg.height);
-        const maxBoxH = 58;
-        let targetW = Math.min(maxW, 240);
+        const maxBoxH = 68;
+        let targetW = Math.min(maxW, 260);
         let targetH = targetW / aspect;
         if (targetH > maxBoxH) {
           targetH = maxBoxH;
@@ -673,19 +673,19 @@ async function drawCorporateHeader(
         if (aspect >= 2.0) {
           page.drawImage(logoImg, {
             x,
-            y: y + 10 - targetH,
+            y: y + 14 - targetH,
             width: targetW,
             height: targetH,
           });
           return;
         }
 
-        // If the logo is a compact/square emblem, draw logo taller than QR barcode (~13:11) on left + company typography beside it
-        const iconH = Math.min(56, targetH);
+        // If the logo is a compact/square emblem, draw logo prominently on left + company typography beside it
+        const iconH = Math.min(66, targetH);
         const iconW = iconH * aspect;
         page.drawImage(logoImg, {
           x,
-          y: y + 10 - iconH,
+          y: y + 18 - iconH,
           width: iconW,
           height: iconH,
         });
