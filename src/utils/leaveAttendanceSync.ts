@@ -1,102 +1,9 @@
 import { AttendanceRecord, EmployeeLeaveLetter, Worker } from '../types';
 import { normalizePersonName } from './loanUtils';
+import { getHolidayDetails } from './holidayUtils';
 
 export const DEFAULT_ANNUAL_LEAVE_QUOTA = 12;
 export const STORAGE_KEY_ATTENDANCE_RECORDS = 'absensi_uang_makan_records';
-
-// Fixed annual recurring Indonesian holidays (MM-DD)
-const FIXED_ANNUAL_HOLIDAYS: Record<string, string> = {
-  '01-01': 'Tahun Baru Masehi',
-  '05-01': 'Hari Buruh Internasional',
-  '06-01': 'Hari Lahir Pancasila',
-  '08-17': 'Hari Kemerdekaan Republik Indonesia',
-  '12-25': 'Hari Raya Natal',
-};
-
-// Multi-year Indonesian national holidays (2026–2030), aligned with AbsensiHarianNmsa.tsx
-const NATIONAL_HOLIDAYS: Record<string, string> = {
-  // 2026
-  '2026-01-01': 'Tahun Baru 2026 Masehi',
-  '2026-01-29': 'Tahun Baru Imlek 2577 Kongzili',
-  '2026-02-15': 'Isra Mikraj Nabi Muhammad SAW',
-  '2026-03-11': 'Hari Suci Nyepi Tahun Baru Saka 1948',
-  '2026-03-20': 'Wafat Yesus Kristus & Hari Raya Idul Fitri 1447 Hijriah',
-  '2026-03-21': 'Hari Raya Idul Fitri 1447 Hijriah',
-  '2026-03-22': 'Hari Raya Idul Fitri 1447 Hijriah',
-  '2026-04-03': 'Wafat Yesus Kristus',
-  '2026-05-01': 'Hari Buruh Internasional',
-  '2026-05-14': 'Kenaikan Yesus Kristus',
-  '2026-05-27': 'Hari Raya Waisak 2570 BE',
-  '2026-05-28': 'Hari Raya Idul Adha 1447 Hijriah',
-  '2026-06-01': 'Hari Lahir Pancasila',
-  '2026-06-16': 'Tahun Baru Islam 1448 Hijriah',
-  '2026-08-17': 'Hari Kemerdekaan Republik Indonesia',
-  '2026-08-25': 'Maulid Nabi Muhammad SAW',
-  '2026-12-25': 'Hari Raya Natal',
-  // 2027
-  '2027-01-01': 'Tahun Baru 2027 Masehi',
-  '2027-02-06': 'Isra Mikraj Nabi Muhammad SAW',
-  '2027-02-17': 'Tahun Baru Imlek 2578 Kongzili',
-  '2027-03-11': 'Hari Suci Nyepi Tahun Baru Saka 1949',
-  '2027-03-26': 'Wafat Yesus Kristus',
-  '2027-03-28': 'Kenaikan Yesus Kristus',
-  '2027-04-09': 'Hari Raya Idul Fitri 1448 Hijriah',
-  '2027-04-10': 'Hari Raya Idul Fitri 1448 Hijriah',
-  '2027-05-01': 'Hari Buruh Internasional',
-  '2027-05-20': 'Hari Raya Waisak 2571 BE',
-  '2027-05-27': 'Kenaikan Yesus Kristus',
-  '2027-06-01': 'Hari Lahir Pancasila',
-  '2027-06-16': 'Hari Raya Idul Adha 1448 Hijriah',
-  '2027-07-06': 'Tahun Baru Islam 1449 Hijriah',
-  '2027-08-17': 'Hari Kemerdekaan Republik Indonesia',
-  '2027-09-15': 'Maulid Nabi Muhammad SAW',
-  '2027-12-25': 'Hari Raya Natal',
-  // 2028
-  '2028-01-01': 'Tahun Baru 2028 Masehi',
-  '2028-01-26': 'Tahun Baru Imlek 2579 Kongzili',
-  '2028-02-23': 'Isra Mikraj Nabi Muhammad SAW',
-  '2028-02-28': 'Hari Raya Idul Fitri 1449 Hijriah',
-  '2028-02-29': 'Hari Raya Idul Fitri 1449 Hijriah',
-  '2028-03-17': 'Hari Suci Nyepi Tahun Baru Saka 1950',
-  '2028-04-14': 'Wafat Yesus Kristus',
-  '2028-05-01': 'Hari Buruh Internasional',
-  '2028-05-09': 'Hari Raya Waisak 2572 BE',
-  '2028-05-25': 'Kenaikan Yesus Kristus',
-  '2028-06-01': 'Hari Lahir Pancasila',
-  '2028-06-05': 'Hari Raya Idul Adha 1449 Hijriah',
-  '2028-06-25': 'Tahun Baru Islam 1450 Hijriah',
-  '2028-08-17': 'Hari Kemerdekaan Republik Indonesia',
-  '2028-09-03': 'Maulid Nabi Muhammad SAW',
-  '2028-12-25': 'Hari Raya Natal',
-  // 2029
-  '2029-01-01': 'Tahun Baru 2029 Masehi',
-  '2029-02-13': 'Tahun Baru Imlek 2580 Kongzili',
-  '2029-02-16': 'Hari Raya Idul Fitri 1450 Hijriah',
-  '2029-02-17': 'Hari Raya Idul Fitri 1450 Hijriah',
-  '2029-03-15': 'Hari Suci Nyepi Tahun Baru Saka 1951',
-  '2029-03-30': 'Wafat Yesus Kristus',
-  '2029-05-01': 'Hari Buruh Internasional',
-  '2029-05-10': 'Kenaikan Yesus Kristus',
-  '2029-05-25': 'Hari Raya Idul Adha 1450 Hijriah',
-  '2029-05-27': 'Hari Raya Waisak 2573 BE',
-  '2029-06-01': 'Hari Lahir Pancasila',
-  '2029-06-14': 'Tahun Baru Islam 1451 Hijriah',
-  '2029-08-17': 'Hari Kemerdekaan Republik Indonesia',
-  '2029-08-23': 'Maulid Nabi Muhammad SAW',
-  '2029-12-25': 'Hari Raya Natal',
-  // 2030
-  '2030-01-01': 'Tahun Baru 2030 Masehi',
-  '2030-02-02': 'Tahun Baru Imlek 2581 Kongzili',
-  '2030-02-05': 'Hari Raya Idul Fitri 1451 Hijriah',
-  '2030-02-06': 'Hari Raya Idul Fitri 1451 Hijriah',
-  '2030-03-05': 'Hari Suci Nyepi Tahun Baru Saka 1952',
-  '2030-04-19': 'Wafat Yesus Kristus',
-  '2030-05-01': 'Hari Buruh Internasional',
-  '2030-05-30': 'Kenaikan Yesus Kristus',
-  '2030-06-01': 'Hari Lahir Pancasila',
-  '2030-08-17': 'Hari Kemerdekaan Republik Indonesia',
-  '2030-12-25': 'Hari Raya Natal',
-};
 
 export interface LeaveSignerColumn {
   key: 'pemohon' | 'mengetahui1' | 'mengetahui2' | 'menyetujui';
@@ -110,6 +17,8 @@ export interface UnexcusedAbsenceSummary {
   absenTanpaKeteranganDates: string[];
   manualCutiAbsenDays: number;
   manualCutiAbsenDates: string[];
+  unfilledDays: number;
+  unfilledDates: string[];
   totalTrackedCompanyDaysInYear: number;
   matchedWorkerId?: string;
 }
@@ -123,6 +32,8 @@ export interface AnnualLeaveSummary {
   absenTanpaKeteranganDates: string[];
   manualCutiAbsenDays: number;
   manualCutiAbsenDates: string[];
+  unfilledDays: number;
+  unfilledDates: string[];
   requestDays: number;
   rawRemaining: number;
   clampedRemaining: number;
@@ -144,15 +55,12 @@ export const getJakartaTodayIso = (): string => {
   return new Date().toISOString().slice(0, 10);
 };
 
+export const getHolidayName = (dateYmd: string): string | null => {
+  return getHolidayDetails(dateYmd).holidayName;
+};
+
 export const isHolidayOrWeekend = (dateYmd: string): boolean => {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateYmd)) return false;
-  const [y, m, d] = dateYmd.split('-').map(Number);
-  const dt = new Date(y, m - 1, d);
-  const day = dt.getDay();
-  if (day === 0 || day === 6) return true;
-  if (NATIONAL_HOLIDAYS[dateYmd]) return true;
-  if (FIXED_ANNUAL_HOLIDAYS[dateYmd.slice(5)]) return true;
-  return false;
+  return getHolidayDetails(dateYmd).isRedDate;
 };
 
 export const countWorkingDaysMonFri = (startIso?: string, endIso?: string): number => {
@@ -383,6 +291,8 @@ export const computeUnexcusedAbsencesForYear = (params: {
       absenTanpaKeteranganDates: [],
       manualCutiAbsenDays: 0,
       manualCutiAbsenDates: [],
+      unfilledDays: 0,
+      unfilledDates: [],
       totalTrackedCompanyDaysInYear: 0,
     };
   }
@@ -427,6 +337,8 @@ export const computeUnexcusedAbsencesForYear = (params: {
       absenTanpaKeteranganDates: [],
       manualCutiAbsenDays: 0,
       manualCutiAbsenDates: [],
+      unfilledDays: 0,
+      unfilledDates: [],
       totalTrackedCompanyDaysInYear: companyActiveDates.size,
     };
   }
@@ -455,6 +367,7 @@ export const computeUnexcusedAbsencesForYear = (params: {
 
   const absenTanpaKeteranganDates: string[] = [];
   const manualCutiAbsenDates: string[] = [];
+  const unfilledDates: string[] = [];
   const deactivatedDate = worker?.deactivatedDate && /^\d{4}-\d{2}-\d{2}$/.test(worker.deactivatedDate)
     ? worker.deactivatedDate
     : null;
@@ -487,9 +400,10 @@ export const computeUnexcusedAbsencesForYear = (params: {
         return;
       }
 
-      // Hanya hitung hari kosong tanpa tanda hadir/izin/sakit jika karyawan sudah mulai tercatat absensinya
+      // Tanggal kosong (belum diisi oleh admin) TIDAK otomatis memotong jatah cuti tahunan,
+      // agar saldo cuti tidak menjadi minus karena absen harian belum lengkap.
       if (workerEarliestInYear && d >= workerEarliestInYear && companyActiveDates.has(d)) {
-        absenTanpaKeteranganDates.push(d);
+        unfilledDates.push(d);
       }
     });
 
@@ -498,6 +412,8 @@ export const computeUnexcusedAbsencesForYear = (params: {
     absenTanpaKeteranganDates,
     manualCutiAbsenDays: manualCutiAbsenDates.length,
     manualCutiAbsenDates,
+    unfilledDays: unfilledDates.length,
+    unfilledDates,
     totalTrackedCompanyDaysInYear: companyActiveDates.size,
     matchedWorkerId: matchedRecord.workerId,
   };
@@ -583,6 +499,8 @@ export const computeAnnualLeaveSummary = (params: {
     absenTanpaKeteranganDates: attendanceDeduction.absenTanpaKeteranganDates,
     manualCutiAbsenDays: attendanceDeduction.manualCutiAbsenDays,
     manualCutiAbsenDates: attendanceDeduction.manualCutiAbsenDates,
+    unfilledDays: attendanceDeduction.unfilledDays,
+    unfilledDates: attendanceDeduction.unfilledDates,
     requestDays: safeRequestDays,
     rawRemaining,
     clampedRemaining,

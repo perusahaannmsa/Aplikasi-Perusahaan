@@ -93,6 +93,7 @@ export default defineConfig(() => {
         ignored: [
           '**/auth_info_baileys/**',
           '**/data-store.json',
+          '**/holidays-cache.json',
           '**/wa_session_backup.json',
           '**/tmp/**',
         ],

@@ -3188,6 +3188,7 @@ const computeServerLeaveBalance = (state: any, workerId: string, workerName: str
 
   const absenTanpaKeteranganDates: string[] = [];
   const manualCutiAbsenDates: string[] = [];
+  const unfilledDates: string[] = [];
   if (matchedAtt) {
     const workerDates: string[] = [
       ...Object.entries(matchedAtt.attendance || {})
@@ -3238,7 +3239,7 @@ const computeServerLeaveBalance = (state: any, workerId: string, workerName: str
           return;
         }
         if (earliest && d >= earliest && companyActiveDates.has(d)) {
-          absenTanpaKeteranganDates.push(d);
+          unfilledDates.push(d);
         }
       });
   }
@@ -3258,6 +3259,8 @@ const computeServerLeaveBalance = (state: any, workerId: string, workerName: str
     absenTanpaKeteranganDates,
     manualCutiAbsenDays: manualCutiAbsenDates.length,
     manualCutiAbsenDates,
+    unfilledDays: unfilledDates.length,
+    unfilledDates,
     remainingBeforeRequest,
   };
 };
@@ -5234,11 +5237,26 @@ function getJakartaDayOfWeek(dateStr: string): number {
   return d.getDay();
 }
 
-// Memory cache for Indonesian Holidays
-let indonesianHolidaysCache: Record<string, { holiday: boolean; name: string }> | null = null;
-let lastHolidaysFetchTime = 0;
+// Persistent & memory cache for Indonesian Holidays (rolling 2-year ahead auto-detection)
+const HOLIDAYS_CACHE_FILE = process.env.VERCEL
+  ? path.join("/tmp", "holidays-cache.json")
+  : path.join(process.cwd(), "holidays-cache.json");
 
-// Fallback list of major national holidays in Indonesia (Multi-Year 2026-2032 & perpetual fixed dates)
+const HOLIDAY_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // Refresh every 30 days automatically (or immediately when a future year is missing)
+
+interface ServerHolidaysCache {
+  holidays: Record<string, string>; // YYYY-MM-DD -> Indonesian name
+  fetchedAt: number;
+  fetchedAtIso: string;
+  coveredYears: number[];
+  officialYears: number[];
+  sources: string[];
+}
+
+let serverHolidaysCache: ServerHolidaysCache | null = null;
+let holidaysFetchInFlight: Promise<ServerHolidaysCache> | null = null;
+
+// Fallback list of major national holidays in Indonesia (Multi-Year 2025-2030 & perpetual fixed dates)
 const FIXED_ANNUAL_HOLIDAYS: Record<string, string> = {
   "01-01": "Tahun Baru Masehi",
   "05-01": "Hari Buruh Internasional",
@@ -5247,43 +5265,90 @@ const FIXED_ANNUAL_HOLIDAYS: Record<string, string> = {
   "12-25": "Hari Raya Natal",
 };
 
+const OFFICIAL_BUILTIN_YEARS = new Set([2025, 2026, 2027]);
+
 const FALLBACK_HOLIDAYS: Record<string, string> = {
-  // 2026
+  // 2025 (SKB 3 Menteri Resmi)
+  "2025-01-01": "Tahun Baru 2025 Masehi",
+  "2025-01-27": "Isra Mikraj Nabi Muhammad SAW",
+  "2025-01-28": "Cuti Bersama Tahun Baru Imlek 2576 Kongzili",
+  "2025-01-29": "Tahun Baru Imlek 2576 Kongzili",
+  "2025-03-28": "Cuti Bersama Hari Suci Nyepi (Tahun Baru Saka 1947)",
+  "2025-03-29": "Hari Suci Nyepi (Tahun Baru Saka 1947)",
+  "2025-03-31": "Hari Raya Idul Fitri 1446 Hijriah",
+  "2025-04-01": "Hari Raya Idul Fitri 1446 Hijriah",
+  "2025-04-02": "Cuti Bersama Hari Raya Idul Fitri 1446 H",
+  "2025-04-03": "Cuti Bersama Hari Raya Idul Fitri 1446 H",
+  "2025-04-04": "Cuti Bersama Hari Raya Idul Fitri 1446 H",
+  "2025-04-07": "Cuti Bersama Hari Raya Idul Fitri 1446 H",
+  "2025-04-18": "Wafat Yesus Kristus",
+  "2025-04-20": "Kebangkitan Yesus Kristus (Paskah)",
+  "2025-05-01": "Hari Buruh Internasional",
+  "2025-05-12": "Hari Raya Waisak 2569 BE",
+  "2025-05-13": "Cuti Bersama Hari Raya Waisak 2569 BE",
+  "2025-05-29": "Kenaikan Yesus Kristus",
+  "2025-05-30": "Cuti Bersama Kenaikan Yesus Kristus",
+  "2025-06-01": "Hari Lahir Pancasila",
+  "2025-06-06": "Hari Raya Idul Adha 1446 Hijriah",
+  "2025-06-09": "Cuti Bersama Hari Raya Idul Adha 1446 H",
+  "2025-06-27": "Tahun Baru Islam 1447 Hijriah",
+  "2025-08-17": "Proklamasi Kemerdekaan RI Ke-80",
+  "2025-09-05": "Maulid Nabi Muhammad SAW",
+  "2025-12-25": "Kelahiran Yesus Kristus (Hari Raya Natal)",
+  "2025-12-26": "Cuti Bersama Kelahiran Yesus Kristus (Natal)",
+  // 2026 (SKB 3 Menteri Resmi)
   "2026-01-01": "Tahun Baru 2026 Masehi",
-  "2026-01-29": "Tahun Baru Imlek 2577 Kongzili",
-  "2026-02-15": "Isra Mikraj Nabi Muhammad SAW",
-  "2026-03-11": "Hari Suci Nyepi Tahun Baru Saka 1948",
-  "2026-03-20": "Wafat Yesus Kristus & Hari Raya Idul Fitri 1447 Hijriah",
-  "2026-03-21": "Hari Raya Idul Fitri 1447 Hijriah",
-  "2026-03-22": "Hari Raya Idul Fitri 1447 Hijriah",
-  "2026-04-03": "Wafat Yesus Kristus",
+  "2026-01-16": "Isra Mikraj Nabi Muhammad SAW",
+  "2026-02-16": "Cuti Bersama Tahun Baru Imlek 2577 Kongzili",
+  "2026-02-17": "Tahun Baru Imlek 2577 Kongzili",
+  "2026-03-18": "Cuti Bersama Hari Suci Nyepi (Tahun Baru Saka 1948)",
+  "2026-03-19": "Hari Suci Nyepi (Tahun Baru Saka 1948)",
+  "2026-03-20": "Cuti Bersama Hari Raya Idulfitri 1447 Hijriah",
+  "2026-03-21": "Hari Raya Idulfitri 1447 Hijriah",
+  "2026-03-22": "Hari Raya Idulfitri 1447 Hijriah",
+  "2026-03-23": "Cuti Bersama Hari Raya Idulfitri 1447 Hijriah",
+  "2026-03-24": "Cuti Bersama Hari Raya Idulfitri 1447 Hijriah",
+  "2026-04-03": "Wafat Yesus Kristus (Jumat Agung)",
+  "2026-04-05": "Kebangkitan Yesus Kristus (Paskah)",
   "2026-05-01": "Hari Buruh Internasional",
   "2026-05-14": "Kenaikan Yesus Kristus",
-  "2026-05-27": "Hari Raya Waisak 2570 BE",
-  "2026-05-28": "Hari Raya Idul Adha 1447 Hijriah",
+  "2026-05-15": "Cuti Bersama Kenaikan Yesus Kristus",
+  "2026-05-27": "Hari Raya Iduladha 1447 Hijriah",
+  "2026-05-28": "Cuti Bersama Hari Raya Iduladha 1447 Hijriah",
+  "2026-05-31": "Hari Raya Waisak 2570 BE",
   "2026-06-01": "Hari Lahir Pancasila",
-  "2026-06-16": "Tahun Baru Islam 1448 Hijriah",
-  "2026-08-17": "Hari Kemerdekaan Republik Indonesia",
+  "2026-06-16": "Tahun Baru Islam 1 Muharam 1448 Hijriah",
+  "2026-08-17": "Proklamasi Kemerdekaan RI Ke-81",
   "2026-08-25": "Maulid Nabi Muhammad SAW",
-  "2026-12-25": "Hari Raya Natal",
-  // 2027
+  "2026-12-24": "Cuti Bersama Kelahiran Yesus Kristus (Natal)",
+  "2026-12-25": "Kelahiran Yesus Kristus (Hari Raya Natal)",
+  // 2027 (SKB 3 Menteri Resmi)
   "2027-01-01": "Tahun Baru 2027 Masehi",
-  "2027-02-06": "Isra Mikraj Nabi Muhammad SAW",
-  "2027-02-17": "Tahun Baru Imlek 2578 Kongzili",
-  "2027-03-11": "Hari Suci Nyepi Tahun Baru Saka 1949",
+  "2027-01-05": "Isra Mikraj Nabi Muhammad SAW 1448 H",
+  "2027-02-05": "Cuti Bersama Tahun Baru Imlek 2578 Kongzili",
+  "2027-02-06": "Tahun Baru Imlek 2578 Kongzili",
+  "2027-03-08": "Hari Suci Nyepi (Tahun Baru Saka 1949)",
+  "2027-03-09": "Cuti Bersama Hari Raya Idulfitri 1448 H",
+  "2027-03-10": "Hari Raya Idulfitri 1448 Hijriah",
+  "2027-03-11": "Hari Raya Idulfitri 1448 Hijriah",
+  "2027-03-12": "Cuti Bersama Hari Raya Idulfitri 1448 H",
+  "2027-03-15": "Cuti Bersama Hari Raya Idulfitri 1448 H",
+  "2027-03-25": "Cuti Bersama Wafat Yesus Kristus",
   "2027-03-26": "Wafat Yesus Kristus",
-  "2027-03-28": "Kenaikan Yesus Kristus",
-  "2027-04-09": "Hari Raya Idul Fitri 1448 Hijriah",
-  "2027-04-10": "Hari Raya Idul Fitri 1448 Hijriah",
+  "2027-03-28": "Kebangkitan Yesus Kristus (Paskah)",
   "2027-05-01": "Hari Buruh Internasional",
+  "2027-05-06": "Kenaikan Yesus Kristus",
+  "2027-05-17": "Hari Raya Iduladha 1448 Hijriah",
+  "2027-05-18": "Cuti Bersama Hari Raya Iduladha 1448 H",
+  "2027-05-19": "Cuti Bersama Hari Raya Waisak 2571 BE",
   "2027-05-20": "Hari Raya Waisak 2571 BE",
-  "2027-05-27": "Kenaikan Yesus Kristus",
   "2027-06-01": "Hari Lahir Pancasila",
-  "2027-06-16": "Hari Raya Idul Adha 1448 Hijriah",
-  "2027-07-06": "Tahun Baru Islam 1449 Hijriah",
-  "2027-08-17": "Hari Kemerdekaan Republik Indonesia",
-  "2027-09-15": "Maulid Nabi Muhammad SAW",
-  "2027-12-25": "Hari Raya Natal",
+  "2027-06-06": "Tahun Baru Islam 1 Muharam 1449 H",
+  "2027-08-15": "Maulid Nabi Muhammad SAW",
+  "2027-08-17": "Proklamasi Kemerdekaan RI Ke-82",
+  "2027-12-24": "Cuti Bersama Kelahiran Yesus Kristus (Natal)",
+  "2027-12-25": "Kelahiran Yesus Kristus (Hari Raya Natal)",
+  "2027-12-26": "Isra Mikraj Nabi Muhammad SAW 1449 H",
   // 2028
   "2028-01-01": "Tahun Baru 2028 Masehi",
   "2028-01-26": "Tahun Baru Imlek 2579 Kongzili",
@@ -5331,29 +5396,302 @@ const FALLBACK_HOLIDAYS: Record<string, string> = {
   "2030-12-25": "Hari Raya Natal",
 };
 
-async function fetchIndonesianHolidays(): Promise<Record<string, { holiday: boolean; name: string }>> {
-  const now = Date.now();
-  // Cache holidays for 24 hours to prevent spamming GitHub Raw API
-  if (indonesianHolidaysCache && (now - lastHolidaysFetchTime < 24 * 60 * 60 * 1000)) {
-    return indonesianHolidaysCache;
+function normalizeHolidayDateKey(rawKey: string): string | null {
+  const clean = String(rawKey || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) return clean;
+  if (/^\d{8}$/.test(clean)) {
+    return `${clean.slice(0, 4)}-${clean.slice(4, 6)}-${clean.slice(6, 8)}`;
   }
+  const m = clean.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (m) {
+    return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
+  }
+  return null;
+}
+
+function getJakartaCurrentYear(): number {
+  const ds = getJakartaDateStr();
+  const y = Number(ds.slice(0, 4));
+  return Number.isFinite(y) && y >= 2020 ? y : new Date().getFullYear();
+}
+
+function loadServerHolidaysCacheFromDisk(): ServerHolidaysCache | null {
+  if (serverHolidaysCache) return serverHolidaysCache;
   try {
-    console.log("Fetching Indonesian national holidays from GitHub Raw...");
-    const res = await fetch("https://raw.githubusercontent.com/guangrei/Json-Indonesia-holidays/master/calendar.json", {
-      headers: { "User-Agent": "PTNusantaraMineralSuksesAbadi/1.0" }
-    });
-    if (res.ok) {
-      const data = await res.json();
-      indonesianHolidaysCache = data;
-      lastHolidaysFetchTime = now;
-      console.log(`Fetched ${Object.keys(data).length} holiday definitions successfully.`);
-      return data;
+    if (fs.existsSync(HOLIDAYS_CACHE_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(HOLIDAYS_CACHE_FILE, "utf-8"));
+      if (parsed && typeof parsed.holidays === "object" && parsed.holidays !== null) {
+        serverHolidaysCache = {
+          holidays: parsed.holidays,
+          fetchedAt: Number(parsed.fetchedAt || 0),
+          fetchedAtIso: String(parsed.fetchedAtIso || ""),
+          coveredYears: Array.isArray(parsed.coveredYears) ? parsed.coveredYears.map(Number).filter(Number.isFinite) : [],
+          officialYears: Array.isArray(parsed.officialYears) ? parsed.officialYears.map(Number).filter(Number.isFinite) : [],
+          sources: Array.isArray(parsed.sources) ? parsed.sources.map(String) : [],
+        };
+        return serverHolidaysCache;
+      }
     }
   } catch (err) {
-    console.error("Failed to fetch holidays dynamically, using fallback map:", err);
+    console.warn("Unable to read holidays-cache.json:", err);
   }
-  return indonesianHolidaysCache || {};
+  return null;
 }
+
+function saveServerHolidaysCacheToDisk(cache: ServerHolidaysCache): void {
+  serverHolidaysCache = cache;
+  try {
+    fs.writeFileSync(HOLIDAYS_CACHE_FILE, JSON.stringify(cache, null, 2), "utf-8");
+  } catch (err) {
+    console.warn("Unable to write holidays-cache.json:", err);
+  }
+}
+
+async function fetchJsonWithTimeout(url: string, timeoutMs = 6000): Promise<any | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: { "User-Agent": "PTNusantaraMineralSuksesAbadi/1.0" },
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function parseGuangreiCalendar(raw: any): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== "object") return out;
+  for (const [k, v] of Object.entries(raw)) {
+    const ymd = normalizeHolidayDateKey(k);
+    if (!ymd || !v || typeof v !== "object") continue;
+    const entry = v as any;
+    const isHolidayFlag = entry.holiday === true || entry.is_national_holiday === true;
+    const summaryRaw = Array.isArray(entry.summary)
+      ? entry.summary.filter(Boolean).join(" / ")
+      : typeof entry.summary === "string"
+      ? entry.summary
+      : typeof entry.name === "string"
+      ? entry.name
+      : "";
+    const cleanName = String(summaryRaw || "").trim();
+    if (!cleanName) continue;
+    const isCuti = cleanName.toLowerCase().includes("cuti bersama");
+    if (isHolidayFlag || isCuti) {
+      out[ymd] = cleanName;
+    }
+  }
+  return out;
+}
+
+function parseHolidayArrayApi(raw: any): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!Array.isArray(raw)) return out;
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const ymd = normalizeHolidayDateKey(item.holiday_date || item.date || "");
+    const cleanName = String(item.holiday_name || item.name || item.description || "").trim();
+    if (!ymd || !cleanName) continue;
+    const isCuti = cleanName.toLowerCase().includes("cuti bersama");
+    const isNat = item.is_national_holiday !== false;
+    if (isNat || isCuti) {
+      out[ymd] = cleanName;
+    }
+  }
+  return out;
+}
+
+async function fetchIndonesianHolidays(options?: {
+  force?: boolean;
+  fromYear?: number;
+  toYear?: number;
+}): Promise<ServerHolidaysCache> {
+  const now = Date.now();
+  const currentYear = getJakartaCurrentYear();
+  const startYear = Math.min(options?.fromYear || currentYear, currentYear);
+  const endYear = Math.max(options?.toYear || currentYear + 2, currentYear + 2);
+  const requiredYears: number[] = [];
+  for (let y = startYear; y <= endYear; y++) requiredYears.push(y);
+
+  const existing = loadServerHolidaysCacheFromDisk();
+  const isFresh =
+    existing &&
+    now - existing.fetchedAt < HOLIDAY_CACHE_TTL_MS &&
+    requiredYears.every((y) => existing.coveredYears.includes(y));
+
+  if (!options?.force && isFresh && existing) {
+    return existing;
+  }
+
+  if (holidaysFetchInFlight) {
+    return holidaysFetchInFlight;
+  }
+
+  holidaysFetchInFlight = (async () => {
+    const mergedOnline: Record<string, string> = { ...(existing?.holidays || {}) };
+    const sources: string[] = [];
+    const officialYearCount = new Map<number, number>();
+
+    const recordHoliday = (ymd: string, name: string) => {
+      const y = Number(ymd.slice(0, 4));
+      if (!Number.isFinite(y)) return;
+      mergedOnline[ymd] = name;
+      officialYearCount.set(y, (officialYearCount.get(y) || 0) + 1);
+    };
+
+    // 1. Primary source: GitHub guangrei/Json-Indonesia-holidays (covers multi-year + Cuti Bersama)
+    const guangreiRaw = await fetchJsonWithTimeout(
+      "https://raw.githubusercontent.com/guangrei/Json-Indonesia-holidays/master/calendar.json",
+      7000
+    );
+    if (guangreiRaw) {
+      const parsed = parseGuangreiCalendar(guangreiRaw);
+      const count = Object.keys(parsed).length;
+      if (count > 0) {
+        Object.entries(parsed).forEach(([ymd, name]) => recordHoliday(ymd, name));
+        sources.push("github-indonesia-holidays");
+      }
+    }
+
+    // 2. Per-year rolling window sources for currentYear .. currentYear + 2 (and any requested year)
+    const targetYears = new Set<number>([...requiredYears, currentYear + 1, currentYear + 2]);
+    let usedApiHarilibur = false;
+    let usedLiburDeno = false;
+
+    for (const year of Array.from(targetYears).sort((a, b) => a - b)) {
+      if (year < 2020 || year > 2045) continue;
+      // Only query api-harilibur / libur.deno.dev when year has < 8 entries or force refresh
+      const needYearFetch = Boolean(options?.force) || (officialYearCount.get(year) || 0) < 8;
+      if (!needYearFetch) continue;
+
+      const apiRaw = await fetchJsonWithTimeout(
+        `https://api-harilibur.vercel.app/api?year=${year}`,
+        6000
+      );
+      const parsedApi = parseHolidayArrayApi(apiRaw);
+      if (Object.keys(parsedApi).length > 0) {
+        Object.entries(parsedApi).forEach(([ymd, name]) => recordHoliday(ymd, name));
+        usedApiHarilibur = true;
+      }
+
+      if ((officialYearCount.get(year) || 0) < 8) {
+        const denoRaw = await fetchJsonWithTimeout(
+          `https://libur.deno.dev/api?year=${year}`,
+          6000
+        );
+        const parsedDeno = parseHolidayArrayApi(denoRaw);
+        if (Object.keys(parsedDeno).length > 0) {
+          Object.entries(parsedDeno).forEach(([ymd, name]) => {
+            if (!mergedOnline[ymd]) recordHoliday(ymd, name);
+          });
+          usedLiburDeno = true;
+        }
+      }
+    }
+
+    if (usedApiHarilibur) sources.push("api-harilibur");
+    if (usedLiburDeno) sources.push("libur-deno");
+
+    // Recompute years that actually have >= 8 national/cuti entries from online sources
+    const yearTotals = new Map<number, number>();
+    Object.keys(mergedOnline).forEach((ymd) => {
+      const y = Number(ymd.slice(0, 4));
+      if (Number.isFinite(y)) yearTotals.set(y, (yearTotals.get(y) || 0) + 1);
+    });
+
+    const officialYears = Array.from(yearTotals.entries())
+      .filter(([, count]) => count >= 8)
+      .map(([y]) => y)
+      .sort((a, b) => a - b);
+
+    const coveredYearsSet = new Set<number>([...officialYears, ...OFFICIAL_BUILTIN_YEARS, ...requiredYears]);
+    const finalSources = sources.length > 0 ? sources : existing?.sources || ["builtin-skb"];
+
+    const updated: ServerHolidaysCache = {
+      holidays: mergedOnline,
+      fetchedAt: sources.length > 0 ? now : existing?.fetchedAt || now,
+      fetchedAtIso: sources.length > 0 ? new Date(now).toISOString() : existing?.fetchedAtIso || new Date(now).toISOString(),
+      coveredYears: Array.from(coveredYearsSet).sort((a, b) => a - b),
+      officialYears: Array.from(new Set([...officialYears, ...OFFICIAL_BUILTIN_YEARS])).sort((a, b) => a - b),
+      sources: finalSources,
+    };
+
+    if (sources.length > 0 || !existing) {
+      saveServerHolidaysCacheToDisk(updated);
+      console.log(
+        `[Holidays] Auto-sync complete: ${Object.keys(updated.holidays).length} dates | official years: ${updated.officialYears.join(", ")} | sources: ${updated.sources.join(", ")}`
+      );
+    }
+
+    return updated;
+  })()
+    .catch((err) => {
+      console.error("[Holidays] Failed to fetch dynamically, using fallback:", err);
+      return (
+        existing || {
+          holidays: {},
+          fetchedAt: now,
+          fetchedAtIso: new Date(now).toISOString(),
+          coveredYears: Array.from(OFFICIAL_BUILTIN_YEARS).sort((a, b) => a - b),
+          officialYears: Array.from(OFFICIAL_BUILTIN_YEARS).sort((a, b) => a - b),
+          sources: ["builtin-skb"],
+        }
+      );
+    })
+    .finally(() => {
+      holidaysFetchInFlight = null;
+    });
+
+  return holidaysFetchInFlight;
+}
+
+function buildMergedHolidaysPayload(
+  cache: ServerHolidaysCache,
+  fromYear: number,
+  toYear: number
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  const addEntry = (ymd: string, name: string, sourcePriority: "builtin" | "online") => {
+    const y = Number(ymd.slice(0, 4));
+    if (!Number.isFinite(y) || y < fromYear || y > toYear) return;
+    if (OFFICIAL_BUILTIN_YEARS.has(y)) {
+      // Keep official SKB 3 Menteri wording for 2025-2027, while letting online add newly announced dates
+      if (sourcePriority === "builtin" || !result[ymd]) {
+        result[ymd] = name;
+      }
+    } else {
+      // For future years (2028+), prefer live online SKB data over static estimates
+      if (sourcePriority === "online" || !result[ymd]) {
+        result[ymd] = name;
+      }
+    }
+  };
+
+  Object.entries(FALLBACK_HOLIDAYS).forEach(([ymd, name]) => addEntry(ymd, name, "builtin"));
+  Object.entries(cache.holidays || {}).forEach(([ymd, name]) => addEntry(ymd, name, "online"));
+
+  for (let y = fromYear; y <= toYear; y++) {
+    Object.entries(FIXED_ANNUAL_HOLIDAYS).forEach(([mmdd, name]) => {
+      const ymd = `${y}-${mmdd}`;
+      if (!result[ymd]) result[ymd] = name;
+    });
+  }
+
+  return result;
+}
+
+// Kick off non-blocking background warm-up and gentle daily rolling check (actual network fetch only if > 30 days old or new year enters the 2-year window)
+setTimeout(() => {
+  fetchIndonesianHolidays().catch(() => {});
+}, 3000);
+setInterval(() => {
+  fetchIndonesianHolidays().catch(() => {});
+}, 24 * 60 * 60 * 1000);
 
 // Returns { isBlocked: boolean; reason: string | null }
 async function checkIsHolidayOrWeekend(dateStr: string): Promise<{ isBlocked: boolean; reason: string | null }> {
@@ -5365,25 +5703,95 @@ async function checkIsHolidayOrWeekend(dateStr: string): Promise<{ isBlocked: bo
     return { isBlocked: true, reason: "Hari Sabtu (Akhir Pekan)" };
   }
 
-  // Check online calendar API
-  const holidays = await fetchIndonesianHolidays();
-  if (holidays[dateStr] && holidays[dateStr].holiday) {
-    return { isBlocked: true, reason: `Hari Libur Nasional: ${holidays[dateStr].name}` };
+  const normalizedDate = normalizeHolidayDateKey(dateStr) || dateStr;
+  const targetYear = Number(normalizedDate.slice(0, 4));
+  const isOfficialYear = OFFICIAL_BUILTIN_YEARS.has(targetYear);
+
+  // Check verified built-in SKB 3 Menteri first for 2025-2027
+  if (isOfficialYear && FALLBACK_HOLIDAYS[normalizedDate]) {
+    return { isBlocked: true, reason: `Hari Libur Nasional: ${FALLBACK_HOLIDAYS[normalizedDate]}` };
   }
 
-  // Check static multi-year map
-  if (FALLBACK_HOLIDAYS[dateStr]) {
-    return { isBlocked: true, reason: `Hari Libur Nasional: ${FALLBACK_HOLIDAYS[dateStr]}` };
+  // Check dynamically auto-synced online calendar (covers rolling 2+ years ahead)
+  const cache = await fetchIndonesianHolidays({
+    fromYear: Number.isFinite(targetYear) ? targetYear : undefined,
+    toYear: Number.isFinite(targetYear) ? targetYear : undefined,
+  });
+  if (cache.holidays[normalizedDate]) {
+    return { isBlocked: true, reason: `Hari Libur Nasional: ${cache.holidays[normalizedDate]}` };
   }
 
-  // Check fixed annual recurring holidays (MM-DD for endless future years: 2026, 2027, 2028, 2029, 2030, etc.)
-  const monthDay = dateStr.slice(5); // "MM-DD"
+  // Check static multi-year fallback map
+  if (FALLBACK_HOLIDAYS[normalizedDate]) {
+    return { isBlocked: true, reason: `Hari Libur Nasional: ${FALLBACK_HOLIDAYS[normalizedDate]}` };
+  }
+
+  // Check fixed annual recurring holidays (MM-DD for endless future years)
+  const monthDay = normalizedDate.slice(5);
   if (FIXED_ANNUAL_HOLIDAYS[monthDay]) {
     return { isBlocked: true, reason: `Hari Libur Nasional: ${FIXED_ANNUAL_HOLIDAYS[monthDay]}` };
   }
 
   return { isBlocked: false, reason: null };
 }
+
+// GET /api/holidays (Returns auto-synced Indonesian holidays for rolling 2-year ahead window or requested range)
+app.get("/api/holidays", async (req, res) => {
+  try {
+    const currentYear = getJakartaCurrentYear();
+    const rawFrom = Number(req.query.from);
+    const rawTo = Number(req.query.to);
+    const force = req.query.force === "1" || req.query.force === "true";
+
+    const fromYear = Number.isFinite(rawFrom) && rawFrom >= 2020 && rawFrom <= 2045 ? Math.floor(rawFrom) : currentYear - 1;
+    const toYear = Number.isFinite(rawTo) && rawTo >= fromYear && rawTo <= 2045 ? Math.floor(rawTo) : currentYear + 2;
+
+    const cache = await fetchIndonesianHolidays({ force, fromYear, toYear });
+    const holidays = buildMergedHolidaysPayload(cache, fromYear, toYear);
+
+    // Filter online-detected official years (>= 8 entries in raw cache)
+    const onlineYearCounts: Record<number, number> = {};
+    Object.keys(cache.holidays || {}).forEach((ymd) => {
+      const y = Number(ymd.slice(0, 4));
+      if (Number.isFinite(y)) onlineYearCounts[y] = (onlineYearCounts[y] || 0) + 1;
+    });
+    const onlineOfficialYears = Object.entries(onlineYearCounts)
+      .filter(([, count]) => count >= 8)
+      .map(([y]) => Number(y))
+      .sort((a, b) => a - b);
+
+    res.json({
+      holidays,
+      rawOnlineHolidays: cache.holidays,
+      fetchedAt: cache.fetchedAtIso,
+      nextAutoCheckAt: new Date(cache.fetchedAt + HOLIDAY_CACHE_TTL_MS).toISOString(),
+      rollingWindow: { startYear: currentYear, endYear: currentYear + 2 },
+      coveredYears: cache.coveredYears,
+      officialYears: cache.officialYears,
+      onlineOfficialYears,
+      sources: cache.sources,
+      totalDates: Object.keys(holidays).length,
+    });
+  } catch (err: any) {
+    console.error("/api/holidays error:", err);
+    res.status(500).json({ error: "Gagal memuat daftar hari libur nasional." });
+  }
+});
+
+// GET /api/holidays/status (Lightweight status check without forcing upstream fetch)
+app.get("/api/holidays/status", (_req, res) => {
+  const currentYear = getJakartaCurrentYear();
+  const cache = loadServerHolidaysCacheFromDisk();
+  res.json({
+    fetchedAt: cache?.fetchedAtIso || null,
+    nextAutoCheckAt: cache ? new Date(cache.fetchedAt + HOLIDAY_CACHE_TTL_MS).toISOString() : null,
+    rollingWindow: { startYear: currentYear, endYear: currentYear + 2 },
+    coveredYears: cache?.coveredYears || Array.from(OFFICIAL_BUILTIN_YEARS),
+    officialYears: cache?.officialYears || Array.from(OFFICIAL_BUILTIN_YEARS),
+    sources: cache?.sources || ["builtin-skb"],
+    totalCachedOnlineDates: Object.keys(cache?.holidays || {}).length,
+  });
+});
 
 // GET /api/check-holiday (Check if a given date YYYY-MM-DD is holiday or weekend)
 app.get("/api/check-holiday", async (req, res) => {

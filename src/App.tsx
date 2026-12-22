@@ -1758,6 +1758,18 @@ export default function App() {
     } else if (view === 'list') {
       // Realtime Firestore listener + reconciliation keep 'submissions' automatically synchronized across all devices
     } else if (view === 'absen' || view === 'pinjaman' || view === 'cuti') {
+      // Cache-first: only auto-fetch attendance from Firestore if local cache is completely empty
+      let hasCachedAtt = false;
+      try {
+        const cachedRaw = localStorage.getItem('absensi_uang_makan_records');
+        if (cachedRaw) {
+          const parsed = JSON.parse(cachedRaw);
+          hasCachedAtt = Array.isArray(parsed) && parsed.length > 0;
+        }
+      } catch (_) {}
+      if (hasCachedAtt) {
+        return;
+      }
       Promise.all([
         loadAttendanceFromFirestore().catch(() => null),
         loadWorkersFromFirestore().catch(() => [])

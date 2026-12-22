@@ -88,13 +88,15 @@ import { INITIAL_WORKERS, INDONESIAN_DAYS, COMMON_CATEGORIES } from "../constant
 import { triggerExcelDownload } from "../lib/excelGenerator";
 import { triggerAttendanceExcelDownload, printWeeklyReportPDF, generateAttendanceExcelBlob, isWorkerIncludedForWeek } from "../lib/attendanceSheetGenerator";
 import { getOrCreateFolder, getOrCreateNestedFolder, uploadFileToDrive, exportAttendanceToGoogleSheet } from "../lib/googleWorkspaceAbsen";
-import { initAuth, googleSignIn, googleSignOut, getFreshGoogleToken, saveGoogleToken, saveAttendanceToFirestore, loadAttendanceFromFirestore, subscribeToAttendanceFromFirestore, clearLegacyAbsenRecordsForDates, loadWorkersFromFirestore, saveWorkerToFirestore, saveWorkerToFirestoreWithStatus, deleteWorkerFromFirestore, deleteWorkerFromFirestoreWithStatus, syncWorkerIdChangesToFirestoreWithStatus, type WorkerFirestoreWriteResult, saveWorkersListToFirestore, subscribeToWorkersMasterFromFirestore, mergeWorkerListsSafely, getDeletedWorkerIds, saveDeletedWorkerIds, addDeletedWorkerId, removeDeletedWorkerId, hasAbsenAuthUser, saveDriveBackupSettingsToFirestore, loadDriveBackupSettingsFromFirestore } from "../lib/firebaseAbsen";
+import { initAuth, googleSignIn, googleSignOut, getFreshGoogleToken, saveGoogleToken, saveAttendanceToFirestore, loadAttendanceFromFirestore, subscribeToAttendanceFromFirestore, clearLegacyAbsenRecordsForDates, hasLocalAttendanceCache, getAttendanceLastSyncAt, loadWorkersFromFirestore, saveWorkerToFirestore, saveWorkerToFirestoreWithStatus, deleteWorkerFromFirestore, deleteWorkerFromFirestoreWithStatus, syncWorkerIdChangesToFirestoreWithStatus, type WorkerFirestoreWriteResult, saveWorkersListToFirestore, subscribeToWorkersMasterFromFirestore, mergeWorkerListsSafely, getDeletedWorkerIds, saveDeletedWorkerIds, addDeletedWorkerId, removeDeletedWorkerId, hasAbsenAuthUser, saveDriveBackupSettingsToFirestore, loadDriveBackupSettingsFromFirestore } from "../lib/firebaseAbsen";
 import { saveSubmissionToFirestore, saveAbsenDataToFirestore, ensureValidDriveToken, getActiveGoogleDriveAccount, getConnectedDrives, getStoredGoogleDriveToken, getMasterDriveEmail, executeDriveApiWithAutoRefresh, getOrRenewDriveToken, triggerGoogleDriveAutoRefresh, isFirestoreQuotaExceeded, markFirestoreQuotaExceeded, isFirestorePermissionDenied, markFirestorePermissionDenied, isFirestorePermissionError, getFirestoreQuotaMetrics, FirestoreQuotaMetrics, LOCKED_MASTER_DRIVE_EMAIL } from "../firebase";
 import { googleDriveAutoBackup, BackupSyncLog, DriveAutoBackupSettings } from "../utils/googleDriveAutoBackup";
 import { SignaturePad } from "./SignaturePad";
 import { OnlineSignatureModal } from "./OnlineSignatureModal";
 import { SelfSigningPortal } from "./SelfSigningPortal";
 import { CopyAttendanceModal } from "./CopyAttendanceModal";
+import { EmployeeActivityView, type EditableCellStatus } from "./EmployeeActivityView";
+import { getHolidayDetails, subscribeHolidayUpdates, syncFutureHolidaysFromServer } from "../utils/holidayUtils";
 import { getDynamicReminderMessage } from "../utils/reminderMessageGenerator";
 import { apiFetch } from "../utils/backendApi";
 import { useWhatsAppBaileys, sendViaBaileys, triggerBaileysReminder } from "../utils/whatsappBaileys";
@@ -702,22 +704,11 @@ const FALLBACK_HOLIDAYS_CLIENT: Record<string, string> = {
 };
 
 export function checkIsHolidayOrWeekendClient(dateYMD: string): { isHoliday: boolean; reason: string | null } {
-  const parts = dateYMD.split("-").map(Number);
-  if (parts.length === 3) {
-    const d = new Date(parts[0], parts[1] - 1, parts[2]);
-    const day = d.getDay();
-    if (day === 0) return { isHoliday: true, reason: "Hari Minggu (Akhir Pekan)" };
-    if (day === 6) return { isHoliday: true, reason: "Hari Sabtu (Akhir Pekan)" };
-  }
-  if (FALLBACK_HOLIDAYS_CLIENT[dateYMD]) {
-    return { isHoliday: true, reason: `Hari Libur Nasional: ${FALLBACK_HOLIDAYS_CLIENT[dateYMD]}` };
-  }
-  // Check recurring fixed annual holidays for infinite future years
-  const monthDay = dateYMD.slice(5);
-  if (FIXED_ANNUAL_HOLIDAYS_CLIENT[monthDay]) {
-    return { isHoliday: true, reason: `Hari Libur Nasional: ${FIXED_ANNUAL_HOLIDAYS_CLIENT[monthDay]}` };
-  }
-  return { isHoliday: false, reason: null };
+  const detail = getHolidayDetails(dateYMD);
+  return {
+    isHoliday: detail.isRedDate,
+    reason: detail.reason,
+  };
 }
 
 // Dynamic templates for "Holiday / Tanggal Merah" notification (20+ Unique variants per day & per employee)
@@ -1643,20 +1634,36 @@ export function AbsensiHarianNmsa({
   // View Lock state: Selalu mengunci tampilan, scroll, dan layout agar stabil tidak refresh saat input manual
   const isViewLocked = true;
 
-  const [activeTab, setActiveTabInternal] = useState<"absen" | "workers" | "dashboard" | "pettycash" | "bot_reminder">(() => {
+  const [activeTab, setActiveTabInternal] = useState<"absen" | "keaktifan" | "workers" | "dashboard" | "pettycash" | "bot_reminder">(() => {
     try {
       const saved = sessionStorage.getItem("nmsa_absen_active_tab");
-      if (saved && ["absen", "workers", "dashboard", "pettycash", "bot_reminder"].includes(saved)) {
+      if (saved && ["absen", "keaktifan", "workers", "dashboard", "pettycash", "bot_reminder"].includes(saved)) {
         return saved as any;
       }
     } catch (e) {}
     return "absen";
   });
 
-  const setActiveTab = (tab: "absen" | "workers" | "dashboard" | "pettycash" | "bot_reminder") => {
+  const setActiveTab = (tab: "absen" | "keaktifan" | "workers" | "dashboard" | "pettycash" | "bot_reminder") => {
     setActiveTabInternal(tab);
     try { sessionStorage.setItem("nmsa_absen_active_tab", tab); } catch (e) {}
   };
+  const [activityCloudSyncing, setActivityCloudSyncing] = useState(false);
+  const [activityLastSyncAt, setActivityLastSyncAt] = useState<string | null>(() => getAttendanceLastSyncAt());
+  const [, setHolidaySyncVersion] = useState(0);
+
+  useEffect(() => {
+    const unsubscribe = subscribeHolidayUpdates(() => {
+      setHolidaySyncVersion((v) => v + 1);
+    });
+    return unsubscribe;
+  }, []);
+
+  const selectedCalendarYear = selectedDate.getFullYear();
+
+  useEffect(() => {
+    syncFutureHolidaysFromServer({ targetYear: selectedCalendarYear }).catch(() => {});
+  }, [selectedCalendarYear]);
 
   // State notifikasi banner pemulihan data Firebase (tanpa window.confirm/alert yang diblokir iframe)
   const [restoreBanner, setRestoreBanner] = useState<{
@@ -2953,11 +2960,19 @@ export function AbsensiHarianNmsa({
     }
   };
 
-  // 1. Load shared state directly from Firestore & server on mount
+  // 1. Load shared state on mount — strictly CACHE-FIRST for Firestore to conserve read quota
   useEffect(() => {
-    fetchSharedState();
+    const cacheWarm = hasLocalAttendanceCache();
+    fetchSharedState(cacheWarm);
 
-    // Directly query Firestore on mount to sync master workers, attendance, and weekly reports immediately
+    // If local attendance cache already exists, DO NOT hit Firestore on every open/reload/app update.
+    // Users can explicitly click "Sinkron Cloud" anytime to pull remote updates.
+    if (cacheWarm) {
+      setInitialFetchDone(true);
+      return;
+    }
+
+    // Fresh device / empty cache: query Firestore once to hydrate workers, attendance, and weekly reports
     (async () => {
       try {
         const [fbData, discreteWorkers] = await Promise.all([
@@ -3112,8 +3127,24 @@ export function AbsensiHarianNmsa({
     return () => clearTimeout(fallbackTimer);
   }, []);
 
-  // 1b. ⚡ REAL-TIME INSTANT SYNC (Komputer ⇄ HP) via Cloud Firestore onSnapshot
+  // 1b. Realtime sync listener — only attach on mount when local cache is empty to avoid
+  // repeated Firestore reads on every app open/update when cached data is already present.
   useEffect(() => {
+    const handleExternalWorkersSync = (e: any) => {
+      const synced = e?.detail?.workers;
+      if (Array.isArray(synced) && synced.length > 0) {
+        const deletedIds = getDeletedWorkerIds();
+        setWorkers((prevW) => mergeWorkerListsSafely(synced, prevW, deletedIds));
+      }
+    };
+    window.addEventListener("nmsa-workers-updated", handleExternalWorkersSync);
+
+    if (hasLocalAttendanceCache()) {
+      return () => {
+        window.removeEventListener("nmsa-workers-updated", handleExternalWorkersSync);
+      };
+    }
+
     const unsub = subscribeToAttendanceFromFirestore((cloudData) => {
       if (cloudData.attendanceRecords && cloudData.attendanceRecords.length > 0) {
         const deletedIds = getDeletedWorkerIds();
@@ -3196,15 +3227,6 @@ export function AbsensiHarianNmsa({
         return cleaned;
       });
     });
-
-    const handleExternalWorkersSync = (e: any) => {
-      const synced = e?.detail?.workers;
-      if (Array.isArray(synced) && synced.length > 0) {
-        const deletedIds = getDeletedWorkerIds();
-        setWorkers((prevW) => mergeWorkerListsSafely(synced, prevW, deletedIds));
-      }
-    };
-    window.addEventListener("nmsa-workers-updated", handleExternalWorkersSync);
 
     return () => {
       unsub();
@@ -7958,7 +7980,7 @@ export function AbsensiHarianNmsa({
           </div>
 
           <div className="flex items-center gap-2">
-            {/* 2 MAIN TABS: ABSEN UANG MAKAN & KELOLA KARYAWAN */}
+            {/* 3 MAIN TABS: ABSEN UANG MAKAN, KEAKTIFAN KARYAWAN & KELOLA KARYAWAN */}
             <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200 w-full sm:w-auto overflow-x-auto">
               <button
                 onClick={() => setActiveTab("absen")}
@@ -7970,6 +7992,18 @@ export function AbsensiHarianNmsa({
               >
                 <Calendar className="w-3.5 h-3.5 text-emerald-600" />
                 <span>Absen Uang Makan</span>
+              </button>
+
+              <button
+                onClick={() => setActiveTab("keaktifan")}
+                className={`flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold transition duration-150 cursor-pointer whitespace-nowrap ${
+                  activeTab === "keaktifan"
+                    ? "bg-white text-slate-900 shadow-xs font-bold"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <BarChart3 className="w-3.5 h-3.5 text-indigo-600" />
+                <span>Keaktifan Karyawan</span>
               </button>
 
               <button
@@ -9255,6 +9289,45 @@ export function AbsensiHarianNmsa({
                 </div>
               </div>
 
+              {/* Peringatan Libur Nasional & Cuti Bersama Minggu Ini */}
+              {(() => {
+                const weekHolidays = weekDates
+                  .map((d) => getHolidayDetails(d))
+                  .filter((info) => info.isNationalHoliday || info.isCutiBersama);
+                if (weekHolidays.length === 0) return null;
+                return (
+                  <div className="px-6 py-3 bg-rose-50 border-b border-rose-200 flex flex-col sm:flex-row sm:items-center gap-2 text-xs">
+                    <div className="flex items-center gap-1.5 font-bold text-rose-800 shrink-0">
+                      <Calendar className="w-4 h-4 text-rose-600" />
+                      <span>Tanggal Merah Minggu Ini:</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {weekHolidays.map((info) => (
+                        <span
+                          key={info.dateYMD}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold ${
+                            info.isCutiBersama
+                              ? "bg-orange-50 border-orange-200 text-orange-800"
+                              : "bg-white border-rose-300 text-rose-700"
+                          }`}
+                        >
+                          <span className="font-bold">
+                            {info.dayName}, {info.dateYMD.slice(8, 10)}/{info.dateYMD.slice(5, 7)}
+                          </span>
+                          <span className="opacity-60">•</span>
+                          <span>{info.holidayName}</span>
+                          {info.isCutiBersama && (
+                            <span className="ml-0.5 text-[9px] uppercase font-bold px-1 py-0.5 rounded bg-orange-200/70 text-orange-900">
+                              Cuti Bersama
+                            </span>
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* TABLE COMPONENT */}
               <div className="overflow-x-auto" ref={tableContainerRef}>
                 <table className="w-full text-left border-collapse">
@@ -9262,16 +9335,47 @@ export function AbsensiHarianNmsa({
                     <tr className="bg-slate-50 border-b border-slate-200 text-slate-700 text-xs font-semibold uppercase tracking-wider">
                       <th className="py-3.5 px-4 w-12 text-center">No.</th>
                       <th className="py-3.5 px-4">Karyawan / Jabatan</th>
-                      {weekDates.map((dateStr, idx) => {
-                        const dayNameEn = new Date(dateStr).toLocaleDateString("en-US", { weekday: "long" }) as keyof typeof INDONESIAN_DAYS;
-                        const dayNameId = INDONESIAN_DAYS[dayNameEn] || dayNameEn;
+                      {weekDates.map((dateStr) => {
+                        const hInfo = getHolidayDetails(dateStr);
+                        const dayNameId = hInfo.dayName || dateStr;
                         const splitted = dateStr.split("-");
                         const dateFormatted = `${splitted[2]}/${splitted[1]}`;
+                        const isRed = hInfo.isRedDate;
 
                         return (
-                          <th key={dateStr} className="py-3.5 px-3 text-center min-w-[90px]">
-                            <div>{dayNameId}</div>
-                            <div className="text-[10px] text-slate-500 tracking-tight normal-case font-normal mt-0.5">{dateFormatted}</div>
+                          <th
+                            key={dateStr}
+                            title={hInfo.reason || hInfo.formattedDateIndonesian}
+                            className={`py-3.5 px-2.5 text-center min-w-[96px] ${
+                              hInfo.isNationalHoliday
+                                ? "bg-rose-100 text-rose-800 border-x border-rose-200"
+                                : hInfo.isCutiBersama
+                                ? "bg-rose-50 text-rose-700 border-x border-rose-200"
+                                : hInfo.isWeekend
+                                ? "bg-red-50/70 text-red-600"
+                                : ""
+                            }`}
+                          >
+                            <div className={isRed ? "font-extrabold text-rose-700" : ""}>{dayNameId}</div>
+                            <div
+                              className={`text-[10px] tracking-tight normal-case mt-0.5 ${
+                                isRed ? "text-rose-600 font-bold" : "text-slate-500 font-normal"
+                              }`}
+                            >
+                              {dateFormatted}
+                            </div>
+                            {(hInfo.isNationalHoliday || hInfo.isCutiBersama) && (
+                              <div
+                                className={`mt-1 mx-auto max-w-[94px] truncate rounded px-1.5 py-0.5 text-[9px] font-bold normal-case tracking-normal ${
+                                  hInfo.isNationalHoliday
+                                    ? "bg-rose-600 text-white"
+                                    : "bg-orange-100 text-orange-800 border border-orange-300"
+                                }`}
+                                title={hInfo.holidayName || hInfo.shortLabel || ""}
+                              >
+                                {hInfo.isCutiBersama ? "Cuti Bersama" : hInfo.holidayName}
+                              </div>
+                            )}
                             <div className="mt-1.5 flex justify-center gap-1">
                               <button 
                                 onClick={() => handleToggleAllForDay(dateStr, true)}
@@ -9334,11 +9438,19 @@ export function AbsensiHarianNmsa({
                                const isChecked = rec ? rec.attendance[dateStr] : false;
                                const cStatus = rec?.customStatus?.[dateStr];
                                const reasonText = rec?.reasons?.[dateStr];
+                               const hInfo = getHolidayDetails(dateStr);
+                               const holidayTdCls = hInfo.isNationalHoliday
+                                 ? "bg-rose-50/75"
+                                 : hInfo.isCutiBersama
+                                 ? "bg-orange-50/55"
+                                 : hInfo.isWeekend
+                                 ? "bg-red-50/40"
+                                 : "";
 
                                if (cStatus) {
                                  if (cStatus === "Sakit") {
                                    return (
-                                     <td key={dateStr} className="py-4 px-3 text-center">
+                                     <td key={dateStr} className={`py-4 px-3 text-center ${holidayTdCls}`}>
                                        <button
                                          onClick={() => setManageStatusModal({
                                            workerId: worker.id,
@@ -9356,7 +9468,7 @@ export function AbsensiHarianNmsa({
                                    );
                                  } else if (cStatus === "Izin") {
                                    return (
-                                     <td key={dateStr} className="py-4 px-3 text-center">
+                                     <td key={dateStr} className={`py-4 px-3 text-center ${holidayTdCls}`}>
                                        <button
                                          onClick={() => setManageStatusModal({
                                            workerId: worker.id,
@@ -9374,7 +9486,7 @@ export function AbsensiHarianNmsa({
                                    );
                                  } else if (cStatus === "Cuti") {
                                    return (
-                                     <td key={dateStr} className="py-4 px-3 text-center">
+                                     <td key={dateStr} className={`py-4 px-3 text-center ${holidayTdCls}`}>
                                        <button
                                          onClick={() => setManageStatusModal({
                                            workerId: worker.id,
@@ -9392,7 +9504,7 @@ export function AbsensiHarianNmsa({
                                    );
                                  } else if (cStatus === "Absen" || cStatus === "Alpa") {
                                    return (
-                                     <td key={dateStr} className="py-4 px-3 text-center">
+                                     <td key={dateStr} className={`py-4 px-3 text-center ${holidayTdCls}`}>
                                        <button
                                          onClick={() => setManageStatusModal({
                                            workerId: worker.id,
@@ -9411,7 +9523,7 @@ export function AbsensiHarianNmsa({
                                  } else {
                                    // Meeting
                                    return (
-                                     <td key={dateStr} className="py-4 px-3 text-center">
+                                     <td key={dateStr} className={`py-4 px-3 text-center ${holidayTdCls}`}>
                                        <button
                                          onClick={() => setManageStatusModal({
                                            workerId: worker.id,
@@ -9431,7 +9543,7 @@ export function AbsensiHarianNmsa({
                                }
 
                                return (
-                                 <td key={dateStr} className="py-4 px-3 text-center">
+                                 <td key={dateStr} className={`py-4 px-3 text-center ${holidayTdCls}`}>
                                    <div className="relative inline-flex items-center justify-center group">
                                      <button
                                        type="button"
@@ -9449,9 +9561,11 @@ export function AbsensiHarianNmsa({
                                        className={`w-8 h-8 rounded-xl border flex items-center justify-center transition cursor-pointer ${
                                          isChecked
                                            ? "bg-emerald-600 border-transparent text-white shadow-xs hover:bg-emerald-700"
+                                           : hInfo.isRedDate
+                                           ? "border-rose-300 hover:border-rose-400 bg-white/90 text-rose-300 hover:text-rose-500"
                                            : "border-slate-300 hover:border-slate-400 bg-white text-slate-300 hover:text-slate-500"
                                        }`}
-                                       title={`${isChecked ? 'Hadir' : 'Absen'} (Klik langsung untuk ubah Hadir/Absen, klik kanan atau titik opsi untuk Sakit/Izin/Meeting)`}
+                                       title={`${isChecked ? 'Hadir' : hInfo.isRedDate ? (hInfo.reason || 'Tanggal Merah') : 'Absen'} (Klik langsung untuk ubah Hadir/Absen, klik kanan atau titik opsi untuk Sakit/Izin/Cuti/Meeting)`}
                                      >
                                        <svg className="w-5.5 h-5.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="3">
                                          <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
@@ -11465,6 +11579,168 @@ export function AbsensiHarianNmsa({
         )}
 
           </div>
+        )}
+
+        {/* TAB KEAKTIFAN KARYAWAN: REKAP 1 BULAN & 1 TAHUN */}
+        {activeTab === "keaktifan" && (
+          <EmployeeActivityView
+            workers={workers}
+            attendanceRecords={attendanceRecords}
+            isSyncingCloud={activityCloudSyncing}
+            lastSyncedAt={activityLastSyncAt}
+            onManualSyncCloud={async () => {
+              setActivityCloudSyncing(true);
+              try {
+                const [fbData, discreteWorkers] = await Promise.all([
+                  loadAttendanceFromFirestore().catch(() => null),
+                  loadWorkersFromFirestore().catch(() => [] as Worker[]),
+                ]);
+                const deletedIds = getDeletedWorkerIds();
+                if (discreteWorkers.length > 0 || (fbData?.workers && fbData.workers.length > 0)) {
+                  const mergedWorkers = mergeWorkerListsSafely(
+                    discreteWorkers,
+                    fbData?.workers || workers,
+                    deletedIds
+                  );
+                  setWorkers(mergedWorkers);
+                  try {
+                    localStorage.setItem("karyawan_uang_makan", JSON.stringify(mergedWorkers));
+                    localStorage.setItem("workers_v1", JSON.stringify(mergedWorkers));
+                  } catch (_) {}
+                  window.dispatchEvent(new CustomEvent("nmsa-workers-updated", { detail: { workers: mergedWorkers } }));
+                }
+                if (fbData?.attendanceRecords && fbData.attendanceRecords.length > 0) {
+                  const merged = mergeAttendanceRecordsAuthoritatively(
+                    attendanceRecords || [],
+                    fbData.attendanceRecords,
+                    {
+                      localMods: localRecordModificationsRef.current,
+                      localImmunityMs: 15000,
+                      authoritativeCloud: true,
+                      deletedWorkerIds: deletedIds,
+                    }
+                  );
+                  setAttendanceRecords(merged);
+                  try {
+                    localStorage.setItem("absensi_uang_makan_records", JSON.stringify(merged));
+                  } catch (_) {}
+                  window.dispatchEvent(
+                    new CustomEvent("nmsa-attendance-updated", { detail: { attendanceRecords: merged } })
+                  );
+                  setActivityLastSyncAt(getAttendanceLastSyncAt() || new Date().toISOString());
+                  setRestoreBanner({
+                    type: "success",
+                    message: `Data absensi berhasil disinkronkan dari Firestore (${merged.length} karyawan).`,
+                  });
+                } else {
+                  setRestoreBanner({
+                    type: "error",
+                    message: "Tidak ada data absensi baru dari Firestore (menggunakan cache lokal).",
+                  });
+                }
+              } finally {
+                setActivityCloudSyncing(false);
+              }
+            }}
+            onUpdateCellStatus={(workerId: string, dateYmd: string, status: EditableCellStatus, reason?: string) => {
+              const now = Date.now();
+              lastUserInteractionTimeRef.current = now;
+              localRecordModificationsRef.current.set(`${workerId}_${dateYmd}`, {
+                timestamp: now,
+                workerId,
+                date: dateYmd,
+                isPresent: status === "Hadir",
+                customStatus: status !== "Hadir" && status !== "CLEAR" ? (status as any) : undefined,
+              });
+
+              const exists = attendanceRecords.some((r) => r.workerId === workerId);
+              const baseList = exists
+                ? attendanceRecords
+                : [
+                    ...attendanceRecords,
+                    {
+                      workerId,
+                      dailyAllowance: globalAllowance,
+                      attendance: {},
+                      customStatus: {},
+                      reasons: {},
+                      dateUpdatedAt: {},
+                    },
+                  ];
+
+              const updated = baseList.map((r) => {
+                if (r.workerId !== workerId) return r;
+                const newAtt = { ...(r.attendance || {}) };
+                const newCs = { ...(r.customStatus || {}) };
+                const newReasons = { ...(r.reasons || {}) };
+                const newTs = { ...(r.dateUpdatedAt || {}), [dateYmd]: now };
+
+                if (status === "Hadir") {
+                  newAtt[dateYmd] = true;
+                  delete newCs[dateYmd];
+                  if (reason) newReasons[dateYmd] = reason;
+                  else delete newReasons[dateYmd];
+                } else if (status === "CLEAR") {
+                  delete newAtt[dateYmd];
+                  delete newCs[dateYmd];
+                  delete newReasons[dateYmd];
+                } else if (status === "Absen") {
+                  delete newAtt[dateYmd];
+                  newCs[dateYmd] = "Absen";
+                  newReasons[dateYmd] = reason || "Absen tanpa keterangan";
+                } else {
+                  delete newAtt[dateYmd];
+                  newCs[dateYmd] = status;
+                  newReasons[dateYmd] = reason || "Diatur manual oleh admin";
+                }
+                return {
+                  ...r,
+                  attendance: newAtt,
+                  customStatus: newCs,
+                  reasons: newReasons,
+                  dateUpdatedAt: newTs,
+                };
+              });
+
+              const syncedReports = syncWeeklyReportsWithAttendance(
+                weeklyReports,
+                updated,
+                [dateYmd],
+                globalAllowance
+              );
+              if (syncedReports !== weeklyReports) {
+                setWeeklyReports(syncedReports);
+              }
+              try {
+                localStorage.setItem("absensi_uang_makan_records", JSON.stringify(updated));
+              } catch (_) {}
+              setAttendanceRecords(updated);
+              window.dispatchEvent(
+                new CustomEvent("nmsa-attendance-updated", { detail: { attendanceRecords: updated } })
+              );
+              saveAttendanceToFirestore(updated, workers, syncedReports)
+                .then((ok) => {
+                  if (ok) setActivityLastSyncAt(getAttendanceLastSyncAt() || new Date().toISOString());
+                })
+                .catch(() => {});
+              if (status !== "Hadir") {
+                clearLegacyAbsenRecordsForDates([{ workerId, date: dateYmd }]).catch(() => {});
+              }
+              syncStateToServer(
+                workers,
+                updated,
+                syncedReports,
+                pettyCashReports,
+                attendancePin,
+                signatures,
+                pettyCashHolders,
+                attendanceLogs,
+                waMethod,
+                autoReminderHour,
+                [dateYmd]
+              );
+            }}
+          />
         )}
 
         {/* TAB 3: WORKERS LIST & DEFAULTS MANAGER */}
@@ -13646,7 +13922,7 @@ export function AbsensiHarianNmsa({
                   <div className="space-y-2 pt-2 border-t border-slate-100">
                      <span className="text-[10px] uppercase font-bold tracking-wider text-slate-400 mb-1 block">Ubah Status Menjadi</span>
                      {(() => {
-                       const handleApplyStatus = (statusType: "Hadir" | "Absen" | "Sakit" | "Izin" | "Cuti" | "Meeting") => {
+                       const handleApplyStatus = (statusType: "Hadir" | "Absen" | "Sakit" | "Izin" | "Cuti" | "Meeting" | "CLEAR") => {
                          const now = Date.now();
                          lastUserInteractionTimeRef.current = now;
                          const dateToChange = manageStatusModal.date;
@@ -13656,7 +13932,7 @@ export function AbsensiHarianNmsa({
                            workerId: targetWorkerId,
                            date: dateToChange,
                            isPresent: statusType === "Hadir",
-                           customStatus: statusType !== "Hadir" && statusType !== "Absen" ? (statusType as any) : undefined,
+                           customStatus: statusType !== "Hadir" && statusType !== "CLEAR" ? (statusType as any) : undefined,
                          });
                          const updated = attendanceRecords.map((r) => {
                            if (r.workerId === targetWorkerId) {
@@ -13669,10 +13945,14 @@ export function AbsensiHarianNmsa({
                                newAtt[dateToChange] = true;
                                delete newCustomStatus[dateToChange];
                                delete newReasons[dateToChange];
-                             } else if (statusType === "Absen") {
+                             } else if (statusType === "CLEAR") {
                                delete newAtt[dateToChange];
                                delete newCustomStatus[dateToChange];
                                delete newReasons[dateToChange];
+                             } else if (statusType === "Absen") {
+                               delete newAtt[dateToChange];
+                               newCustomStatus[dateToChange] = "Absen";
+                               newReasons[dateToChange] = "Absen tanpa keterangan";
                              } else {
                                delete newAtt[dateToChange];
                                newCustomStatus[dateToChange] = statusType as any;
@@ -13690,6 +13970,7 @@ export function AbsensiHarianNmsa({
                            localStorage.setItem("absensi_uang_makan_records", JSON.stringify(updated));
                          } catch (e) {}
                          setAttendanceRecords(updated);
+                         window.dispatchEvent(new CustomEvent("nmsa-attendance-updated", { detail: { attendanceRecords: updated } }));
                          setManageStatusModal(null);
                          saveAttendanceToFirestore(updated, workers, syncedReports).catch(e => console.warn(e));
                          if (statusType !== "Hadir") {
@@ -13711,48 +13992,57 @@ export function AbsensiHarianNmsa({
                        };
 
                        return (
-                         <div className="grid grid-cols-2 gap-2">
+                         <div className="space-y-2">
+                           <div className="grid grid-cols-2 gap-2">
+                             <button
+                               type="button"
+                               onClick={() => handleApplyStatus("Hadir")}
+                               className="w-full bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold py-2.5 rounded-xl transition cursor-pointer shadow-xs"
+                             >
+                               Hadir
+                             </button>
+                             <button
+                               type="button"
+                               onClick={() => handleApplyStatus("Absen")}
+                               className="w-full bg-rose-500 hover:bg-rose-600 text-white text-xs font-bold py-2.5 rounded-xl transition cursor-pointer shadow-xs"
+                             >
+                               Absen / Alpa (A)
+                             </button>
+                             <button
+                               type="button"
+                               onClick={() => handleApplyStatus("Sakit")}
+                               className="w-full bg-amber-400 hover:bg-amber-500 text-slate-900 text-xs font-bold py-2.5 rounded-xl transition cursor-pointer shadow-xs"
+                             >
+                               Sakit (S)
+                             </button>
+                             <button
+                               type="button"
+                               onClick={() => handleApplyStatus("Izin")}
+                               className="w-full bg-emerald-300 hover:bg-emerald-400 text-emerald-900 text-xs font-bold py-2.5 rounded-xl transition cursor-pointer shadow-xs"
+                             >
+                               Izin (I)
+                             </button>
+                             <button
+                               type="button"
+                               onClick={() => handleApplyStatus("Cuti")}
+                               className="w-full bg-purple-500 hover:bg-purple-600 text-white text-xs font-bold py-2.5 rounded-xl transition cursor-pointer shadow-xs"
+                             >
+                               Cuti (C)
+                             </button>
+                             <button
+                               type="button"
+                               onClick={() => handleApplyStatus("Meeting")}
+                               className="w-full bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold py-2.5 rounded-xl transition cursor-pointer shadow-xs"
+                             >
+                               Meeting di Luar
+                             </button>
+                           </div>
                            <button
                              type="button"
-                             onClick={() => handleApplyStatus("Hadir")}
-                             className="w-full bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold py-2.5 rounded-xl transition cursor-pointer shadow-xs"
+                             onClick={() => handleApplyStatus("CLEAR")}
+                             className="w-full bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold py-2 rounded-xl transition cursor-pointer border border-slate-200"
                            >
-                             Hadir
-                           </button>
-                           <button
-                             type="button"
-                             onClick={() => handleApplyStatus("Absen")}
-                             className="w-full bg-slate-300 hover:bg-slate-400 text-slate-800 text-xs font-bold py-2.5 rounded-xl transition cursor-pointer"
-                           >
-                             Absen
-                           </button>
-                           <button
-                             type="button"
-                             onClick={() => handleApplyStatus("Sakit")}
-                             className="w-full bg-amber-400 hover:bg-amber-500 text-slate-900 text-xs font-bold py-2.5 rounded-xl transition cursor-pointer shadow-xs"
-                           >
-                             Sakit (S)
-                           </button>
-                           <button
-                             type="button"
-                             onClick={() => handleApplyStatus("Izin")}
-                             className="w-full bg-emerald-300 hover:bg-emerald-400 text-emerald-900 text-xs font-bold py-2.5 rounded-xl transition cursor-pointer shadow-xs"
-                           >
-                             Izin (I)
-                           </button>
-                           <button
-                             type="button"
-                             onClick={() => handleApplyStatus("Cuti")}
-                             className="w-full bg-purple-500 hover:bg-purple-600 text-white text-xs font-bold py-2.5 rounded-xl transition cursor-pointer shadow-xs"
-                           >
-                             Cuti (C)
-                           </button>
-                           <button
-                             type="button"
-                             onClick={() => handleApplyStatus("Meeting")}
-                             className="w-full bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold py-2.5 rounded-xl transition cursor-pointer shadow-xs"
-                           >
-                             Meeting di Luar
+                             Kosongkan / Belum Diisi (Tidak Potong Cuti)
                            </button>
                          </div>
                        );

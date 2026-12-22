@@ -10,5 +10,6 @@ dev-dist/
 public/assets/aistudio/
 attached_assets/
 data-store.json
+holidays-cache.json
 auth_info_baileys/
 wa_session_backup.json

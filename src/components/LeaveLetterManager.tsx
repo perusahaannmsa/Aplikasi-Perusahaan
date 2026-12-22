@@ -590,13 +590,17 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
           saveLeaveLettersToFirestore(loaded).catch(() => {});
         }
         if (showNotice) {
-          const pending = loaded.filter((l) => l.status === 'Menunggu Persetujuan').length;
+          const pending = loaded.filter((l) => !l.isBlankTemplate && l.status === 'Menunggu Persetujuan').length;
           showToast(
             pending > 0
               ? `Ditemukan ${pending} pengajuan cuti menunggu persetujuan admin.`
-              : 'Daftar pengajuan cuti sudah paling baru.'
+              : loaded.length > 0
+              ? `Tidak ada pengajuan baru menunggu persetujuan (${loaded.length} surat tersimpan di tab Semua).`
+              : 'Belum ada pengajuan cuti tersimpan.'
           );
         }
+      } else if (showNotice) {
+        showToast('Gagal memeriksa pengajuan baru. Periksa koneksi internet atau server.');
       }
     } finally {
       setIsCheckingNewRequests(false);
@@ -619,17 +623,24 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
       })
       .catch(() => {});
 
-    // Read local attendance immediately and refresh once from Firestore
+    // Cache-first: use local attendance cache immediately without hitting Firestore on every mount
     const localAtt = getLocalAttendanceRecords();
     if (localAtt.length > 0) {
       setAttendanceRecords(localAtt);
+    } else {
+      loadAttendanceFromFirestore()
+        .then((res) => {
+          if (!active || !res?.attendanceRecords?.length) return;
+          setAttendanceRecords(res.attendanceRecords);
+          try {
+            localStorage.setItem(
+              'absensi_uang_makan_records',
+              JSON.stringify(res.attendanceRecords)
+            );
+          } catch (_) {}
+        })
+        .catch(() => {});
     }
-    loadAttendanceFromFirestore()
-      .then((res) => {
-        if (!active || !res?.attendanceRecords?.length) return;
-        setAttendanceRecords(res.attendanceRecords);
-      })
-      .catch(() => {});
 
     const unsub = subscribeToLeaveLettersFromFirestore((cloudLetters, cloudDelIds) => {
       if (!active) return;
@@ -1537,6 +1548,12 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                     </div>
                   )}
 
+                  {annualLeaveStats.unfilledDays > 0 && (
+                    <div className="text-[11px] text-stone-600 bg-stone-50 border border-stone-200 rounded-lg px-2.5 py-1.5">
+                      Catatan: Ada <strong>{annualLeaveStats.unfilledDays} hari kerja</strong> yang masih kosong di Absensi Harian (tidak otomatis memotong jatah cuti). Anda dapat melengkapinya di menu <strong>Keaktifan Karyawan</strong>.
+                    </div>
+                  )}
+
                   {annualLeaveStats.rawRemaining < 0 && (
                     <div className="flex items-center gap-1.5 text-[11px] text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5 font-medium">
                       <AlertTriangle size={13} className="shrink-0" />
@@ -1989,14 +2006,25 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
           </div>
 
           {filteredHistory.length === 0 ? (
-            <div className="py-12 text-center border border-dashed border-stone-200 rounded-2xl bg-stone-50/50">
-              <CalendarCheck size={32} className="mx-auto text-stone-300 mb-2" />
-              <p className="text-sm font-semibold text-stone-700">
-                Tidak ada surat cuti pada filter ini
-              </p>
-              <p className="text-xs text-stone-500 mt-1">
-                Pengajuan mandiri dari karyawan akan otomatis muncul di filter Menunggu Persetujuan.
-              </p>
+            <div className="py-12 text-center border border-dashed border-stone-200 rounded-2xl bg-stone-50/50 space-y-2.5">
+              <CalendarCheck size={32} className="mx-auto text-stone-300" />
+              <div>
+                <p className="text-sm font-semibold text-stone-700">
+                  Tidak ada surat cuti pada filter ini
+                </p>
+                <p className="text-xs text-stone-500 mt-1">
+                  Pengajuan mandiri dari karyawan akan otomatis muncul di filter Menunggu Persetujuan.
+                </p>
+              </div>
+              {historyFilter !== 'all' && letters.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setHistoryFilter('all')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-semibold transition-colors"
+                >
+                  Lihat Semua ({letters.length})
+                </button>
+              )}
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">

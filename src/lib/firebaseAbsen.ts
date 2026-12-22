@@ -256,11 +256,126 @@ export const clearLegacyAbsenRecordsForDates = async (
   );
 };
 
-// Direct, instant sync to Cloud Firebase Firestore for attendance
-export const saveAttendanceToFirestore = async (
+export const ATTENDANCE_CACHE_KEY = "absensi_uang_makan_records";
+export const ATTENDANCE_LAST_SYNC_KEY = "nmsa_attendance_last_sync_at_v1";
+const ATTENDANCE_LAST_HASH_KEY = "nmsa_attendance_last_write_hash_v1";
+let memoryLastAttendanceHash: string | null = null;
+
+export const hasLocalAttendanceCache = (): boolean => {
+  if (typeof window === "undefined") return false;
+  try {
+    const raw = localStorage.getItem(ATTENDANCE_CACHE_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length > 0;
+  } catch {
+    return false;
+  }
+};
+
+export const getAttendanceLastSyncAt = (): string | null => {
+  if (typeof window === "undefined") return null;
+  try {
+    return localStorage.getItem(ATTENDANCE_LAST_SYNC_KEY);
+  } catch {
+    return null;
+  }
+};
+
+export const markAttendanceSyncedAt = (iso?: string): void => {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(ATTENDANCE_LAST_SYNC_KEY, iso || new Date().toISOString());
+  } catch {}
+};
+
+// Fast deterministic string hash (djb2-style dual hash) to avoid redundant identical Firestore writes
+const hashPayloadString = (str: string): string => {
+  let h1 = 5381;
+  let h2 = 52711;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    h1 = (h1 * 33) ^ c;
+    h2 = (h2 * 33) ^ (c + i);
+  }
+  return `${str.length}_${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}`;
+};
+
+export const computeAttendanceWriteFingerprint = (
   records: any[],
   workersList: any[],
   weeklyReportsList?: any[]
+): string => {
+  const normRecs = (records || [])
+    .filter((r) => r && r.workerId)
+    .map((r) => {
+      const attKeys = Object.keys(r.attendance || {})
+        .filter((d) => r.attendance[d] === true)
+        .sort();
+      const csPairs = Object.entries(r.customStatus || {})
+        .filter(([, v]) => Boolean(v))
+        .sort(([a], [b]) => a.localeCompare(b));
+      const rsPairs = Object.entries(r.reasons || {})
+        .filter(([, v]) => Boolean(v))
+        .sort(([a], [b]) => a.localeCompare(b));
+      return [String(r.workerId), Number(r.dailyAllowance || 0), attKeys, csPairs, rsPairs];
+    })
+    .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+
+  const normWorkers = (workersList || [])
+    .filter((w) => w && w.id)
+    .map((w) => [
+      String(w.id),
+      String(w.name || ""),
+      String(w.role || ""),
+      String(w.division || ""),
+      w.isActive !== false ? 1 : 0,
+      String(w.workerCategory || ""),
+      String(w.deactivatedDate || ""),
+    ])
+    .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+
+  const normReps =
+    weeklyReportsList !== undefined
+      ? (weeklyReportsList || [])
+          .filter(Boolean)
+          .map((rep) => [
+            String(rep.id || ""),
+            String(rep.weekStartDate || ""),
+            String(rep.weekEndDate || ""),
+            Number(rep.totalAllowance || rep.totalAmount || 0),
+          ])
+          .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+      : null;
+
+  return hashPayloadString(JSON.stringify({ r: normRecs, w: normWorkers, p: normReps }));
+};
+
+const getStoredLastAttendanceHash = (): string | null => {
+  if (memoryLastAttendanceHash) return memoryLastAttendanceHash;
+  if (typeof window === "undefined") return null;
+  try {
+    memoryLastAttendanceHash = localStorage.getItem(ATTENDANCE_LAST_HASH_KEY);
+    return memoryLastAttendanceHash;
+  } catch {
+    return null;
+  }
+};
+
+export const setStoredLastAttendanceHash = (hash: string): void => {
+  memoryLastAttendanceHash = hash;
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(ATTENDANCE_LAST_HASH_KEY, hash);
+  } catch {}
+};
+
+// Direct, instant sync to Cloud Firebase Firestore for attendance (hash-deduplicated to save quota)
+export const saveAttendanceToFirestore = async (
+  records: any[],
+  workersList: any[],
+  weeklyReportsList?: any[],
+  options?: { forceWrite?: boolean }
 ): Promise<boolean> => {
   const activeDb = getSharedFirestoreDb() || db;
   if (
@@ -322,6 +437,11 @@ export const saveAttendanceToFirestore = async (
       };
     });
 
+    const nextHash = computeAttendanceWriteFingerprint(cleanedRecords, workersList, weeklyReportsList);
+    if (!options?.forceWrite && getStoredLastAttendanceHash() === nextHash) {
+      return true; // Skip redundant Firestore write when attendance payload has zero changes
+    }
+
     const payload: Record<string, any> = {
       attendanceRecords: cleanDataForFirestore(cleanedRecords),
       workers: cleanDataForFirestore(workersList),
@@ -344,6 +464,8 @@ export const saveAttendanceToFirestore = async (
       'Simpan absensi ke Firestore'
     );
 
+    setStoredLastAttendanceHash(nextHash);
+    markAttendanceSyncedAt(timestamp);
     recordFirestoreWrites(1);
     return true;
 
@@ -369,7 +491,10 @@ export const saveAttendanceToFirestore = async (
 };
 
 // Direct load/restore from Cloud Firebase Firestore
-export const loadAttendanceFromFirestore = async (): Promise<{
+// By default skips expensive full-collection absen_records scan to conserve Firestore read quota.
+export const loadAttendanceFromFirestore = async (options?: {
+  includeLegacyCollection?: boolean;
+}): Promise<{
   attendanceRecords: any[];
   workers: any[];
   weeklyReports: any[];
@@ -535,10 +660,11 @@ export const loadAttendanceFromFirestore = async (): Promise<{
       }
     }
 
-    // 2. Also check absen_records collection ONLY when newer than master dateUpdatedAt
-    if (!isFirestorePermissionDenied()) {
+    // 2. Check legacy absen_records collection ONLY when explicitly requested (saves N doc reads!)
+    if (options?.includeLegacyCollection === true && !isFirestorePermissionDenied()) {
       try {
         const snap = await getDocs(collection(activeDb, "absen_records"));
+        recordFirestoreReads(Math.max(1, snap.size));
         if (!snap.empty) {
           snap.forEach((d) => {
             const ab = d.data();
@@ -599,12 +725,17 @@ export const loadAttendanceFromFirestore = async (): Promise<{
     });
 
     const consolidatedRecords = Array.from(workerMap.values());
+    const consolidatedReports = Array.from(repMap.values());
+    setStoredLastAttendanceHash(
+      computeAttendanceWriteFingerprint(consolidatedRecords, wrks, consolidatedReports)
+    );
+    markAttendanceSyncedAt();
     console.log(`[Firebase] Consolidated ${consolidatedRecords.length} workers with total attendance history. Latest active date: ${latestActiveDate}`);
 
     return {
       attendanceRecords: consolidatedRecords,
       workers: wrks,
-      weeklyReports: Array.from(repMap.values()),
+      weeklyReports: consolidatedReports,
       latestActiveDate
     };
   } catch (err: any) {

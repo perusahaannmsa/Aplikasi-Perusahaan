@@ -388,13 +388,16 @@ export default async function handler(req: any, res: any) {
         );
         const absenDates: string[] = [];
         const manualCutiDates: string[] = [];
+        const unfilledDates: string[] = [];
         if (mAtt) {
           const isExc = (t: string) =>
             ["sakit", "izin", "ijin", "cuti", "meeting", "dinas", "sppd", "libur", "wfh"].some((k) =>
               String(t || "").toLowerCase().includes(k)
             );
-          const isAbs = (t: string) =>
-            ["absen", "alpa", "alpha", "mangkir"].includes(String(t || "").trim().toLowerCase());
+          const isAbs = (t: string) => {
+            const s = String(t || "").trim().toLowerCase();
+            return s === "absen" || s === "alpa" || s === "alpha" || s === "mangkir" || s.includes("tanpa keterangan");
+          };
           const wDates = [
             ...Object.keys(mAtt.attendance || {}).filter((d) => mAtt.attendance[d] === true),
             ...Object.keys(mAtt.customStatus || {}),
@@ -402,7 +405,11 @@ export default async function handler(req: any, res: any) {
             .filter((d) => d.startsWith(`${year}-`))
             .sort();
           const earliest = wDates[0] || null;
-          Array.from(activeDates)
+          const candidate = new Set<string>(activeDates);
+          Object.entries(mAtt.customStatus || {}).forEach(([d, v]) => {
+            if (v && d.startsWith(`${year}-`) && d <= todayIso && !isOff(d)) candidate.add(d);
+          });
+          Array.from(candidate)
             .sort()
             .forEach((d) => {
               if (covered.has(d) || mAtt.attendance?.[d] === true) return;
@@ -413,7 +420,11 @@ export default async function handler(req: any, res: any) {
                 return;
               }
               if (isExc(cRaw) || isExc(rRaw)) return;
-              if (isAbs(cRaw) || (earliest && d >= earliest)) absenDates.push(d);
+              if (isAbs(cRaw)) {
+                absenDates.push(d);
+                return;
+              }
+              if (earliest && d >= earliest && activeDates.has(d)) unfilledDates.push(d);
             });
         }
         return {
@@ -425,6 +436,8 @@ export default async function handler(req: any, res: any) {
           absenTanpaKeteranganDates: absenDates,
           manualCutiAbsenDays: manualCutiDates.length,
           manualCutiAbsenDates: manualCutiDates,
+          unfilledDays: unfilledDates.length,
+          unfilledDates,
           remainingBeforeRequest: 12 - usedLeaveDays - absenDates.length - manualCutiDates.length,
         };
       };

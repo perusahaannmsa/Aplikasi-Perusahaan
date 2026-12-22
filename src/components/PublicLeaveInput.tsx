@@ -8,6 +8,13 @@ import {
 } from '../utils/leaveAttendanceSync';
 import { formatDateDdMmYyyy } from './LeaveLetterDocument';
 import { getPublicLeaveFormLink } from '../utils/appLinks';
+import { apiFetch } from '../utils/backendApi';
+import {
+  hasAuthenticatedFirebaseUser,
+  loadLeaveLettersFromFirestore,
+  saveLeaveLettersToFirestore,
+  mergeLeaveLettersSafely,
+} from '../firebase';
 import {
   CalendarCheck,
   Calendar,
@@ -40,6 +47,7 @@ interface PublicLeaveBalance {
   absenTanpaKeteranganDates: string[];
   manualCutiAbsenDays: number;
   manualCutiAbsenDates: string[];
+  unfilledDays?: number;
   remainingBeforeRequest: number;
 }
 
@@ -85,7 +93,7 @@ export const PublicLeaveInput: React.FC<PublicLeaveInputProps> = ({ onBackToHome
   useEffect(() => {
     let active = true;
     setIsLoadingWorkers(true);
-    fetch('/api/public/leave-bootstrap')
+    apiFetch('/api/public/leave-bootstrap')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!active || !data) return;
@@ -119,7 +127,7 @@ export const PublicLeaveInput: React.FC<PublicLeaveInputProps> = ({ onBackToHome
     });
     if (selectedWorkerId) params.set('workerId', selectedWorkerId);
 
-    fetch(`/api/public/leave-balance?${params.toString()}`)
+    apiFetch(`/api/public/leave-balance?${params.toString()}`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!active || !data?.success) return;
@@ -136,6 +144,7 @@ export const PublicLeaveInput: React.FC<PublicLeaveInputProps> = ({ onBackToHome
           manualCutiAbsenDates: Array.isArray(data.manualCutiAbsenDates)
             ? data.manualCutiAbsenDates
             : [],
+          unfilledDays: Number(data.unfilledDays) || 0,
           remainingBeforeRequest:
             typeof data.remainingBeforeRequest === 'number'
               ? data.remainingBeforeRequest
@@ -223,7 +232,7 @@ export const PublicLeaveInput: React.FC<PublicLeaveInputProps> = ({ onBackToHome
 
     setIsSubmitting(true);
     try {
-      const res = await fetch('/api/public/leave-request', {
+      const res = await apiFetch('/api/public/leave-request', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -242,6 +251,14 @@ export const PublicLeaveInput: React.FC<PublicLeaveInputProps> = ({ onBackToHome
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success || !data?.letter) {
         throw new Error(data?.error || 'Server tidak dapat menyimpan pengajuan saat ini.');
+      }
+      // If submitting from a browser/device with an active Firebase session, mirror immediately to Firestore
+      if (hasAuthenticatedFirebaseUser()) {
+        try {
+          const existing = (await loadLeaveLettersFromFirestore().catch(() => [])) || [];
+          const merged = mergeLeaveLettersSafely([existing, [data.letter]], []);
+          await saveLeaveLettersToFirestore(merged);
+        } catch (_) {}
       }
       setSubmittedLetter(data.letter);
     } catch (err: any) {
