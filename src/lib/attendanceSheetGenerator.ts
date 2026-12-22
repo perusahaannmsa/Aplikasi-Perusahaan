@@ -2,6 +2,33 @@ import * as XLSX from "@e965/xlsx";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { AttendanceRecord, Worker, WeeklyReport } from "../types";
+import { getHolidayDetails, HolidayDetailInfo } from "../utils/holidayUtils";
+
+function formatDayMonthSlash(dateStr: string): string {
+  const parts = String(dateStr || "").split("-");
+  if (parts.length !== 3) return dateStr;
+  return `${parts[2]}/${parts[1]}`;
+}
+
+function escapeHtml(value: string): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function truncateLabel(text: string, maxLen: number): string {
+  const clean = String(text || "").trim();
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, Math.max(1, maxLen - 3)).trim()}...`;
+}
+
+function getHolidayShortBadge(info: HolidayDetailInfo): string {
+  if (info.isCutiBersama) return "Cuti Bersama";
+  return info.holidayName || info.shortLabel || "Libur Nasional";
+}
 
 function formatLocalYYYYMMDD(date: Date): string {
   const year = date.getFullYear();
@@ -68,6 +95,10 @@ export function generateWeeklyReportHTML(
 ): string {
   const dates = getSafeDates(report.weekStartDate);
   const dayNames = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat"];
+  const dayHolidayInfos = dates.map((d) => getHolidayDetails(d));
+  const weekHolidays = dayHolidayInfos.filter(
+    (info) => info.isNationalHoliday || info.isCutiBersama
+  );
   const activeHoWorkers = workers.filter((w) =>
     isWorkerIncludedForWeek(w, report.weekStartDate, dates, report.records)
   );
@@ -97,30 +128,115 @@ export function generateWeeklyReportHTML(
     return sum + (presentDaysForThisWeek * r.dailyAllowance);
   }, 0);
 
+  const holidayBannerHtml = weekHolidays.length > 0
+    ? `
+        <div class="holiday-banner">
+          <div class="holiday-banner-title">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#e11d48" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink: 0;">
+              <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
+              <line x1="16" y1="2" x2="16" y2="6"></line>
+              <line x1="8" y1="2" x2="8" y2="6"></line>
+              <line x1="3" y1="10" x2="21" y2="10"></line>
+            </svg>
+            <span>Tanggal Merah Minggu Ini:</span>
+          </div>
+          <div class="holiday-banner-list">
+            ${weekHolidays.map((info) => {
+              const dateDM = formatDayMonthSlash(info.dateYMD);
+              const nameEsc = escapeHtml(info.holidayName || info.shortLabel || (info.isCutiBersama ? "Cuti Bersama" : "Libur Nasional"));
+              if (info.isCutiBersama) {
+                return `
+                  <span class="holiday-pill holiday-pill-cuti">
+                    <strong>${escapeHtml(info.dayName)}, ${dateDM}</strong>
+                    <span class="holiday-dot">&bull;</span>
+                    <span>${nameEsc}</span>
+                    <span class="holiday-pill-tag">CUTI BERSAMA</span>
+                  </span>
+                `;
+              }
+              return `
+                <span class="holiday-pill holiday-pill-national">
+                  <strong>${escapeHtml(info.dayName)}, ${dateDM}</strong>
+                  <span class="holiday-dot">&bull;</span>
+                  <span>${nameEsc}</span>
+                </span>
+              `;
+            }).join("")}
+          </div>
+        </div>
+      `
+    : "";
+
+  const dayHeaderCells = dates.map((dateStr, idx) => {
+    const hInfo = dayHolidayInfos[idx];
+    const dayLabel = hInfo.dayName || dayNames[idx] || dateStr;
+    const dateDM = formatDayMonthSlash(dateStr);
+    const isRed = hInfo.isRedDate;
+
+    let thStyle = "width: 52px;";
+    if (hInfo.isNationalHoliday) {
+      thStyle += " background-color: #ffe4e6; color: #9f1239; border-left: 1px solid #fecdd3; border-right: 1px solid #fecdd3;";
+    } else if (hInfo.isCutiBersama) {
+      thStyle += " background-color: #fff1f2; color: #be123c; border-left: 1px solid #fecdd3; border-right: 1px solid #fecdd3;";
+    }
+
+    const badgeText = hInfo.isNationalHoliday || hInfo.isCutiBersama
+      ? escapeHtml(truncateLabel(getHolidayShortBadge(hInfo), hInfo.isCutiBersama ? 16 : 18))
+      : "";
+    const badgeHtml = badgeText
+      ? hInfo.isNationalHoliday
+        ? `<div class="th-holiday-badge th-holiday-badge-national">${badgeText}</div>`
+        : `<div class="th-holiday-badge th-holiday-badge-cuti">${badgeText}</div>`
+      : "";
+
+    return `
+      <th style="${thStyle}">
+        <div style="${isRed ? "font-weight: 800; color: #be123c;" : ""}">${escapeHtml(dayLabel)}</div>
+        <div style="font-size: 7px; margin-top: 1px; font-weight: ${isRed ? "700" : "500"}; color: ${isRed ? "#e11d48" : "#64748b"};">${dateDM}</div>
+        ${badgeHtml}
+      </th>
+    `;
+  }).join("");
+
   const tableRows = validRecords.map((record: any, index) => {
     const worker = workerMap.get(record.workerId);
     let totalAttendance = 0;
     
-    const dayCells = dates.map((date) => {
+    const dayCells = dates.map((date, idx) => {
+      const hInfo = dayHolidayInfos[idx];
+      const baseBg = hInfo.isNationalHoliday
+        ? "background-color: #fff1f2; border-left: 1px solid #fecdd3; border-right: 1px solid #fecdd3;"
+        : hInfo.isCutiBersama
+        ? "background-color: #fff7ed; border-left: 1px solid #fed7aa; border-right: 1px solid #fed7aa;"
+        : "";
+
       const customVal = record.customStatus?.[date];
       if (customVal) {
         if (customVal === "Sakit") {
-          return `<td class="text-center font-bold" style="color: #ea580c; font-size: 8px; background-color: #fdf8f6;">Sakit</td>`;
+          return `<td class="text-center" style="${baseBg} padding: 3px 2px;"><span class="status-badge status-sakit">Sakit</span></td>`;
         } else if (customVal === "Izin") {
-          return `<td class="text-center font-bold" style="color: #0284c7; font-size: 8px; background-color: #f0f9ff;">Izin</td>`;
+          return `<td class="text-center" style="${baseBg} padding: 3px 2px;"><span class="status-badge status-izin">Izin</span></td>`;
+        } else if (customVal === "Cuti") {
+          return `<td class="text-center" style="${baseBg} padding: 3px 2px;"><span class="status-badge status-cuti">Cuti</span></td>`;
+        } else if (customVal === "Absen" || customVal === "Alpa") {
+          return `<td class="text-center" style="${baseBg} padding: 3px 2px;"><span class="status-badge status-absen">${escapeHtml(customVal)}</span></td>`;
         } else if (customVal === "Meeting") {
-          return `<td class="text-center font-bold" style="color: #0f172a; font-size: 8px; background-color: #f8fafc;">Meeting</td>`;
+          return `<td class="text-center" style="${baseBg} padding: 3px 2px;"><span class="status-badge status-meeting">Meeting</span></td>`;
         }
       }
 
       const status = record.attendance[date] as any;
       if (status === true) {
         totalAttendance++;
-        return `<td class="text-center font-bold" style="color: #16a34a; font-size: 8px;">Hadir</td>`;
+        return `<td class="text-center" style="${baseBg} padding: 3px 2px;"><span class="status-badge status-hadir">Hadir</span></td>`;
       } else if (status === "Sakit") {
-        return `<td class="text-center font-bold" style="color: #ea580c; font-size: 8px; background-color: #fdf8f6;">Sakit</td>`;
+        return `<td class="text-center" style="${baseBg} padding: 3px 2px;"><span class="status-badge status-sakit">Sakit</span></td>`;
       } else if (status === "Izin") {
-        return `<td class="text-center font-bold" style="color: #0284c7; font-size: 8px; background-color: #f0f9ff;">Izin</td>`;
+        return `<td class="text-center" style="${baseBg} padding: 3px 2px;"><span class="status-badge status-izin">Izin</span></td>`;
+      } else if (hInfo.isNationalHoliday) {
+        return `<td class="text-center" style="${baseBg} color: #e11d48; font-size: 6.5px; font-weight: 700;">Libur</td>`;
+      } else if (hInfo.isCutiBersama) {
+        return `<td class="text-center" style="${baseBg} color: #c2410c; font-size: 6.2px; font-weight: 700; line-height: 1.15;">Cuti<br/>Bersama</td>`;
       } else {
         return `<td class="text-center" style="color: #94a3b8; font-size: 8px;">-</td>`;
       }
@@ -147,14 +263,14 @@ export function generateWeeklyReportHTML(
       <tr>
         <td class="text-center font-mono" style="color: #64748b; font-size: 8px; padding: 4px 2px;">${index + 1}</td>
         <td style="padding: 4px 6px;">
-          <div style="font-weight: bold; color: #0f172a; font-size: 8.5px; line-height: 1.1;">${worker?.name || "Karyawan Tidak Dikenal"}</div>
-          <div style="font-size: 7.5px; color: #64748b; margin-top: 1px;">${worker?.role || "-"}</div>
+          <div style="font-weight: bold; color: #0f172a; font-size: 8.5px; line-height: 1.15;">${escapeHtml(worker?.name || "Karyawan Tidak Dikenal")}</div>
+          <div style="font-size: 7.3px; color: #64748b; margin-top: 1px;">${escapeHtml(worker?.role || "-")}</div>
         </td>
         ${dayCells}
         <td class="text-center font-bold" style="background-color: #f8fafc; font-size: 8.5px; padding: 4px 2px;">${totalAttendance} H</td>
         <td class="text-right font-mono" style="font-size: 8px; padding: 4px 4px;">${record.dailyAllowance.toLocaleString("id-ID")}</td>
         <td class="text-right font-mono font-bold" style="background-color: #f8fafc; font-size: 8.5px; padding: 4px 4px;">${totalAllowance.toLocaleString("id-ID")}</td>
-        <td style="width: 100px; vertical-align: middle; padding: 2px; background-color: #fff;">
+        <td style="width: 96px; vertical-align: middle; padding: 2px; background-color: #fff;">
           ${signatureContent}
         </td>
       </tr>
@@ -169,6 +285,11 @@ export function generateWeeklyReportHTML(
           @page {
             size: A4 portrait;
             margin: 8mm;
+          }
+          *, *::before, *::after {
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+            color-adjust: exact !important;
           }
           body {
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -218,11 +339,12 @@ export function generateWeeklyReportHTML(
           .meta-container {
             display: flex;
             justify-content: space-between;
-            margin-bottom: 12px;
+            margin-bottom: 10px;
             background-color: #f8fafc;
-            border: 1px solid #e2e8f0;
-            border-radius: 8px;
-            padding: 8px 12px;
+            border: 1px solid #cbd5e1;
+            border-left: 3px solid #1e3a8a;
+            border-radius: 6px;
+            padding: 7px 12px;
           }
           .meta-table {
             border-collapse: collapse;
@@ -241,26 +363,146 @@ export function generateWeeklyReportHTML(
           .meta-value {
             color: #0f172a;
           }
+          .holiday-banner {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 6px;
+            margin-bottom: 8px;
+            padding: 6px 10px;
+            background-color: #fff1f2;
+            border: 1px solid #fecdd3;
+            border-radius: 6px;
+            font-size: 7.5px;
+          }
+          .holiday-banner-title {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            font-weight: 800;
+            color: #9f1239;
+            margin-right: 2px;
+          }
+          .holiday-banner-list {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 5px;
+          }
+          .holiday-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 2px 7px;
+            border-radius: 5px;
+            font-size: 7.2px;
+            font-weight: 600;
+          }
+          .holiday-pill-cuti {
+            background-color: #fff7ed;
+            border: 1px solid #fed7aa;
+            color: #9a3412;
+          }
+          .holiday-pill-national {
+            background-color: #ffffff;
+            border: 1px solid #fda4af;
+            color: #be123c;
+          }
+          .holiday-dot {
+            opacity: 0.6;
+          }
+          .holiday-pill-tag {
+            font-size: 6px;
+            font-weight: 800;
+            padding: 1px 3.5px;
+            border-radius: 3px;
+            background-color: #fed7aa;
+            color: #7c2d12;
+            letter-spacing: 0.2px;
+          }
           .report-table {
             width: 100%;
             border-collapse: collapse;
-            margin-bottom: 20px;
+            margin-bottom: 18px;
           }
           .report-table th {
             background-color: #f1f5f9;
             border: 1px solid #cbd5e1;
             padding: 5px 3px;
             font-weight: 700;
-            font-size: 8px;
+            font-size: 7.5px;
             text-transform: uppercase;
             color: #334155;
             text-align: center;
+            vertical-align: middle;
+          }
+          .th-holiday-badge {
+            margin-top: 2px;
+            padding: 1px 3px;
+            border-radius: 3px;
+            font-size: 5.8px;
+            font-weight: 700;
+            text-transform: none;
+            letter-spacing: 0;
+            line-height: 1.15;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            max-width: 58px;
+            margin-left: auto;
+            margin-right: auto;
+          }
+          .th-holiday-badge-national {
+            background-color: #e11d48;
+            color: #ffffff;
+          }
+          .th-holiday-badge-cuti {
+            background-color: #ffedd5;
+            color: #9a3412;
+            border: 1px solid #fdba74;
           }
           .report-table td {
             border: 1px solid #cbd5e1;
             padding: 4px 4px;
             font-size: 8px;
             vertical-align: middle;
+          }
+          .status-badge {
+            display: inline-block;
+            padding: 1.5px 5px;
+            border-radius: 4px;
+            font-size: 7px;
+            font-weight: 700;
+            line-height: 1.2;
+          }
+          .status-hadir {
+            background-color: #dcfce7;
+            color: #15803d;
+            border: 1px solid #86efac;
+          }
+          .status-sakit {
+            background-color: #fef3c7;
+            color: #b45309;
+            border: 1px solid #fcd34d;
+          }
+          .status-izin {
+            background-color: #e0f2fe;
+            color: #0369a1;
+            border: 1px solid #7dd3fc;
+          }
+          .status-cuti {
+            background-color: #f3e8ff;
+            color: #7e22ce;
+            border: 1px solid #d8b4fe;
+          }
+          .status-absen {
+            background-color: #ffe4e6;
+            color: #be123c;
+            border: 1px solid #fda4af;
+          }
+          .status-meeting {
+            background-color: #0f172a;
+            color: #ffffff;
           }
           .text-center { text-align: center; }
           .text-right { text-align: right; }
@@ -311,9 +553,15 @@ export function generateWeeklyReportHTML(
           }
           
           @media print {
-            body {
-              -webkit-print-color-adjust: exact;
-              print-color-adjust: exact;
+            *, *::before, *::after {
+              -webkit-print-color-adjust: exact !important;
+              print-color-adjust: exact !important;
+              color-adjust: exact !important;
+            }
+            html, body {
+              -webkit-print-color-adjust: exact !important;
+              print-color-adjust: exact !important;
+              background-color: #fff !important;
             }
           }
         </style>
@@ -355,20 +603,18 @@ export function generateWeeklyReportHTML(
           </table>
         </div>
         
+        ${holidayBannerHtml}
+
         <table class="report-table">
           <thead>
             <tr>
-              <th style="width: 20px;">No</th>
-              <th style="width: 140px; text-align: left;">Nama Karyawan / Jabatan</th>
-              <th style="width: 38px;">Senin</th>
-              <th style="width: 38px;">Selasa</th>
-              <th style="width: 38px;">Rabu</th>
-              <th style="width: 38px;">Kamis</th>
-              <th style="width: 38px;">Jumat</th>
-              <th style="width: 38px;">Hadir</th>
-              <th style="width: 60px; text-align: right;">Tarif (Rp)</th>
-              <th style="width: 75px; text-align: right;">Total (Rp)</th>
-              <th style="width: 100px;">Paraf Karyawan</th>
+              <th style="width: 22px;">No</th>
+              <th style="width: 132px; text-align: left;">Nama Karyawan / Jabatan</th>
+              ${dayHeaderCells}
+              <th style="width: 36px;">Hadir</th>
+              <th style="width: 56px; text-align: right;">Tarif (Rp)</th>
+              <th style="width: 68px; text-align: right;">Total (Rp)</th>
+              <th style="width: 96px;">Paraf Karyawan</th>
             </tr>
           </thead>
           <tbody>
@@ -489,6 +735,11 @@ export async function generateWeeklyReportPDFBlob(
   signatures?: { [workerId: string]: string }
 ): Promise<Blob> {
   const dates = getSafeDates(report.weekStartDate);
+  const dayNames = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat"];
+  const dayHolidayInfos = dates.map((d) => getHolidayDetails(d));
+  const weekHolidays = dayHolidayInfos.filter(
+    (info) => info.isNationalHoliday || info.isCutiBersama
+  );
   const activeHoWorkers = (workers || []).filter((w) =>
     isWorkerIncludedForWeek(w, report.weekStartDate, dates, report.records)
   );
@@ -604,6 +855,48 @@ export async function generateWeeklyReportPDFBlob(
 
   y += 22;
 
+  // 2b. Holiday Notice Banner ("Tanggal Merah Minggu Ini")
+  if (weekHolidays.length > 0) {
+    const bannerLines = weekHolidays.map((info) => {
+      const dateDM = formatDayMonthSlash(info.dateYMD);
+      const name = info.holidayName || info.shortLabel || (info.isCutiBersama ? "Cuti Bersama" : "Libur Nasional");
+      const suffix = info.isCutiBersama ? " [CUTI BERSAMA]" : "";
+      return `${info.dayName}, ${dateDM} - ${name}${suffix}`;
+    });
+    const bannerHeight = 6 + bannerLines.length * 4.2;
+    doc.setFillColor(255, 241, 242); // #fff1f2 (rose-50)
+    doc.setDrawColor(254, 205, 211); // #fecdd3 (rose-200)
+    doc.setLineWidth(0.3);
+    doc.roundedRect(margin, y, contentWidth, bannerHeight, 1.5, 1.5, "FD");
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(7);
+    doc.setTextColor(159, 18, 57); // #9f1239 (rose-800)
+    doc.text("Tanggal Merah Minggu Ini:", margin + 3.5, y + 4);
+
+    let lineY = y + 8;
+    weekHolidays.forEach((info, idx) => {
+      const text = bannerLines[idx];
+      if (info.isCutiBersama) {
+        doc.setFillColor(255, 247, 237); // #fff7ed (orange-50)
+        doc.setDrawColor(254, 215, 170); // #fed7aa (orange-200)
+        doc.setTextColor(154, 52, 18); // #9a3412 (orange-800)
+      } else {
+        doc.setFillColor(255, 255, 255); // #ffffff
+        doc.setDrawColor(253, 164, 175); // #fda4af (rose-300)
+        doc.setTextColor(190, 18, 60); // #be123c (rose-700)
+      }
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(6.6);
+      const pillW = Math.min(contentWidth - 7, doc.getTextWidth(text) + 5);
+      doc.roundedRect(margin + 3.5, lineY - 2.6, pillW, 3.6, 0.8, 0.8, "FD");
+      doc.text(text, margin + 5.8, lineY);
+      lineY += 4.2;
+    });
+
+    y += bannerHeight + 3.5;
+  }
+
   // 3. Attendance & Uang Makan Table
   const rowSignatures: Array<string | undefined> = [];
   const tableBody = validRecords.map((record: any, index: number) => {
@@ -611,10 +904,18 @@ export async function generateWeeklyReportPDFBlob(
     const dailyAllowance = record.dailyAllowance || 25000;
     let totalAttendance = 0;
 
-    const dayValues = dates.map((date) => {
+    const dayValues = dates.map((date, idx) => {
+      const hInfo = dayHolidayInfos[idx];
       const customVal = record.customStatus?.[date];
       if (customVal) {
-        if (customVal === "Sakit" || customVal === "Izin" || customVal === "Meeting") {
+        if (
+          customVal === "Sakit" ||
+          customVal === "Izin" ||
+          customVal === "Cuti" ||
+          customVal === "Absen" ||
+          customVal === "Alpa" ||
+          customVal === "Meeting"
+        ) {
           return customVal;
         }
       }
@@ -625,6 +926,8 @@ export async function generateWeeklyReportPDFBlob(
       }
       if (status === "Sakit") return "Sakit";
       if (status === "Izin") return "Izin";
+      if (hInfo.isNationalHoliday) return "Libur";
+      if (hInfo.isCutiBersama) return "Cuti\nBersama";
       return "-";
     });
 
@@ -643,17 +946,26 @@ export async function generateWeeklyReportPDFBlob(
     ];
   });
 
+  const headDayLabels = dates.map((dateStr, idx) => {
+    const hInfo = dayHolidayInfos[idx];
+    const dayLabel = hInfo.dayName || dayNames[idx] || dateStr;
+    const dateDM = formatDayMonthSlash(dateStr);
+    if (hInfo.isCutiBersama) {
+      return `${dayLabel}\n${dateDM}\nCuti Bersama`;
+    }
+    if (hInfo.isNationalHoliday) {
+      return `${dayLabel}\n${dateDM}\n${truncateLabel(getHolidayShortBadge(hInfo), 14)}`;
+    }
+    return `${dayLabel}\n${dateDM}`;
+  });
+
   autoTable(doc, {
     startY: y,
     margin: { left: margin, right: margin },
     head: [[
       "No",
       "Nama Karyawan / Jabatan",
-      "Senin",
-      "Selasa",
-      "Rabu",
-      "Kamis",
-      "Jumat",
+      ...headDayLabels,
       "Hadir",
       "Tarif (Rp)",
       "Total (Rp)",
@@ -664,7 +976,7 @@ export async function generateWeeklyReportPDFBlob(
     headStyles: {
       fillColor: [241, 245, 249],
       textColor: [51, 65, 85],
-      fontSize: 7,
+      fontSize: 6.4,
       fontStyle: "bold",
       halign: "center",
       valign: "middle",
@@ -673,7 +985,7 @@ export async function generateWeeklyReportPDFBlob(
     },
     styles: {
       fontSize: 7,
-      cellPadding: 1.6,
+      cellPadding: 1.5,
       textColor: [30, 41, 59],
       lineColor: [203, 213, 225],
       lineWidth: 0.2,
@@ -682,31 +994,69 @@ export async function generateWeeklyReportPDFBlob(
     },
     columnStyles: {
       0: { cellWidth: 8, halign: "center" },
-      1: { cellWidth: 44, halign: "left" },
-      2: { cellWidth: 13, halign: "center", fontStyle: "bold" },
-      3: { cellWidth: 13, halign: "center", fontStyle: "bold" },
-      4: { cellWidth: 13, halign: "center", fontStyle: "bold" },
-      5: { cellWidth: 13, halign: "center", fontStyle: "bold" },
-      6: { cellWidth: 13, halign: "center", fontStyle: "bold" },
-      7: { cellWidth: 12, halign: "center", fontStyle: "bold", fillColor: [248, 250, 252] },
-      8: { cellWidth: 18, halign: "right" },
-      9: { cellWidth: 21, halign: "right", fontStyle: "bold", fillColor: [248, 250, 252] },
-      10: { cellWidth: 22, halign: "center" },
+      1: { cellWidth: 42, halign: "left" },
+      2: { cellWidth: 14.5, halign: "center", fontStyle: "bold" },
+      3: { cellWidth: 14.5, halign: "center", fontStyle: "bold" },
+      4: { cellWidth: 14.5, halign: "center", fontStyle: "bold" },
+      5: { cellWidth: 14.5, halign: "center", fontStyle: "bold" },
+      6: { cellWidth: 14.5, halign: "center", fontStyle: "bold" },
+      7: { cellWidth: 11, halign: "center", fontStyle: "bold", fillColor: [248, 250, 252] },
+      8: { cellWidth: 17, halign: "right" },
+      9: { cellWidth: 19.5, halign: "right", fontStyle: "bold", fillColor: [248, 250, 252] },
+      10: { cellWidth: 20, halign: "center" },
     },
     didParseCell: (data) => {
+      if (data.section === "head" && data.column.index >= 2 && data.column.index <= 6) {
+        const hInfo = dayHolidayInfos[data.column.index - 2];
+        if (hInfo?.isNationalHoliday) {
+          data.cell.styles.fillColor = [255, 228, 230]; // #ffe4e6 (rose-100)
+          data.cell.styles.textColor = [159, 18, 57]; // #9f1239 (rose-800)
+          data.cell.styles.lineColor = [254, 205, 211]; // #fecdd3 (rose-200)
+          data.cell.styles.fontSize = 5.6;
+        } else if (hInfo?.isCutiBersama) {
+          data.cell.styles.fillColor = [255, 241, 242]; // #fff1f2 (rose-50)
+          data.cell.styles.textColor = [190, 18, 60]; // #be123c (rose-700)
+          data.cell.styles.lineColor = [254, 205, 211]; // #fecdd3 (rose-200)
+          data.cell.styles.fontSize = 5.6;
+        }
+      }
       if (data.section === "body" && data.column.index >= 2 && data.column.index <= 6) {
+        const hInfo = dayHolidayInfos[data.column.index - 2];
+        if (hInfo?.isNationalHoliday) {
+          data.cell.styles.fillColor = [255, 241, 242]; // #fff1f2
+          data.cell.styles.lineColor = [254, 205, 211]; // #fecdd3
+        } else if (hInfo?.isCutiBersama) {
+          data.cell.styles.fillColor = [255, 247, 237]; // #fff7ed
+          data.cell.styles.lineColor = [254, 215, 170]; // #fed7aa
+        }
+
         const val = String(data.cell.raw || "");
         if (val === "Hadir") {
-          data.cell.styles.textColor = [22, 163, 74];
+          data.cell.styles.textColor = [21, 128, 61];
+          if (!hInfo?.isNationalHoliday && !hInfo?.isCutiBersama) {
+            data.cell.styles.fillColor = [220, 252, 231]; // #dcfce7
+          }
         } else if (val === "Sakit") {
-          data.cell.styles.textColor = [234, 88, 12];
-          data.cell.styles.fillColor = [253, 248, 246];
+          data.cell.styles.textColor = [180, 83, 9];
+          data.cell.styles.fillColor = [254, 243, 199]; // #fef3c7
         } else if (val === "Izin") {
-          data.cell.styles.textColor = [2, 132, 199];
-          data.cell.styles.fillColor = [240, 249, 255];
+          data.cell.styles.textColor = [3, 105, 161];
+          data.cell.styles.fillColor = [224, 242, 254]; // #e0f2fe
+        } else if (val === "Cuti") {
+          data.cell.styles.textColor = [126, 34, 206];
+          data.cell.styles.fillColor = [243, 232, 255]; // #f3e8ff
+        } else if (val === "Absen" || val === "Alpa") {
+          data.cell.styles.textColor = [190, 18, 60];
+          data.cell.styles.fillColor = [255, 228, 230]; // #ffe4e6
         } else if (val === "Meeting") {
-          data.cell.styles.textColor = [15, 23, 42];
-          data.cell.styles.fillColor = [248, 250, 252];
+          data.cell.styles.textColor = [255, 255, 255];
+          data.cell.styles.fillColor = [15, 23, 42]; // #0f172a
+        } else if (val === "Libur") {
+          data.cell.styles.textColor = [225, 29, 72];
+          data.cell.styles.fontSize = 6;
+        } else if (val.startsWith("Cuti\n")) {
+          data.cell.styles.textColor = [194, 65, 12];
+          data.cell.styles.fontSize = 5.8;
         } else {
           data.cell.styles.textColor = [148, 163, 184];
           data.cell.styles.fontStyle = "normal";
