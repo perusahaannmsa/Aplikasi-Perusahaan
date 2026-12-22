@@ -264,6 +264,269 @@ export default async function handler(req: any, res: any) {
       );
     }
 
+    // 3B. Public Standalone Leave Request Endpoints
+    if (cleanPath === "public/leave-bootstrap" && req.method === "GET") {
+      const state = loadState();
+      const deletedIds = new Set((state.deletedWorkerIds || []).map(String));
+      const workers = (state.workers || [])
+        .filter(
+          (w: any) =>
+            w &&
+            w.name &&
+            w.isActive !== false &&
+            w.workerCategory !== "lapangan" &&
+            !deletedIds.has(String(w.id || ""))
+        )
+        .sort((a: any, b: any) =>
+          String(a.id || "").localeCompare(String(b.id || ""), undefined, { numeric: true })
+        )
+        .map((w: any) => ({
+          id: String(w.id || ""),
+          name: String(w.name || ""),
+          role: String(w.role || ""),
+          division: String(w.division || ""),
+        }));
+      return res.end(
+        JSON.stringify({
+          success: true,
+          defaultQuota: 12,
+          year: new Date().toISOString().slice(0, 4),
+          workers,
+        })
+      );
+    }
+
+    if (
+      (cleanPath === "public/leave-balance" && req.method === "GET") ||
+      (cleanPath === "public/leave-request" && req.method === "POST")
+    ) {
+      const state = loadState();
+      const normName = (v: any) =>
+        String(v || "")
+          .toLowerCase()
+          .replace(/[^a-z0-9\s]/g, " ")
+          .replace(/\s+/g, " ")
+          .trim();
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const isOff = (ymd: string) => {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return false;
+        const [y, m, d] = ymd.split("-").map(Number);
+        const day = new Date(y, m - 1, d).getDay();
+        return day === 0 || day === 6 || ["01-01", "05-01", "06-01", "08-17", "12-25"].includes(ymd.slice(5));
+      };
+      const countWorkDays = (sIso: string, eIso: string) => {
+        const s = new Date(`${sIso}T00:00:00`);
+        const e = new Date(`${eIso}T00:00:00`);
+        if (isNaN(s.getTime()) || isNaN(e.getTime()) || e < s) return 0;
+        let cnt = 0;
+        const cur = new Date(s);
+        while (cur <= e && cnt < 400) {
+          const ymd = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, "0")}-${String(cur.getDate()).padStart(2, "0")}`;
+          if (!isOff(ymd)) cnt++;
+          cur.setDate(cur.getDate() + 1);
+        }
+        return cnt || Math.round((e.getTime() - s.getTime()) / 86400000) + 1;
+      };
+      const computeBal = (workerId: string, workerName: string, year: string) => {
+        const workers: any[] = Array.isArray(state.workers) ? state.workers : [];
+        const att: any[] = Array.isArray(state.attendanceRecords) ? state.attendanceRecords : [];
+        const leaves: any[] = Array.isArray(state.leaveLetters) ? state.leaveLetters : [];
+        const matchedW =
+          workers.find((w) => workerId && String(w?.id || "").trim() === workerId) ||
+          workers.find((w) => workerName && normName(w?.name) === normName(workerName)) ||
+          null;
+        const targetN = normName(matchedW?.name || workerName);
+        const targetId = String(matchedW?.id || workerId || "").trim();
+        let usedLeaveDays = 0;
+        let usedLettersCount = 0;
+        let pendingLettersCount = 0;
+        const covered = new Set<string>();
+        leaves.forEach((l) => {
+          if (!l || l.isBlankTemplate || normName(l.namaKaryawan) !== targetN) return;
+          if (!String(l.tanggalMulai || l.tanggalSurat || "").startsWith(year)) return;
+          const st = String(l.status || "");
+          if (st === "Menunggu Persetujuan") {
+            pendingLettersCount++;
+            return;
+          }
+          if (st === "Ditolak" || st === "Draft") return;
+          if (l.source === "employee_link" && st !== "Disetujui" && st !== "Selesai") return;
+          usedLeaveDays +=
+            typeof l.jumlahHariCuti === "number" && l.jumlahHariCuti > 0
+              ? l.jumlahHariCuti
+              : countWorkDays(String(l.tanggalMulai || ""), String(l.tanggalSelesai || ""));
+          usedLettersCount++;
+          if (/^\d{4}-\d{2}-\d{2}$/.test(String(l.tanggalMulai || "")) && /^\d{4}-\d{2}-\d{2}$/.test(String(l.tanggalSelesai || ""))) {
+            const s = new Date(`${l.tanggalMulai}T00:00:00`);
+            const e = new Date(`${l.tanggalSelesai}T00:00:00`);
+            if (!isNaN(s.getTime()) && !isNaN(e.getTime()) && e >= s) {
+              const cur = new Date(s);
+              let guard = 0;
+              while (cur <= e && guard < 180) {
+                const ymd = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, "0")}-${String(cur.getDate()).padStart(2, "0")}`;
+                if (ymd.startsWith(`${year}-`) && !isOff(ymd)) covered.add(ymd);
+                cur.setDate(cur.getDate() + 1);
+                guard++;
+              }
+            }
+          }
+        });
+
+        const activeDates = new Set<string>();
+        att.forEach((r) => {
+          Object.entries(r?.attendance || {}).forEach(([d, v]) => {
+            if (v === true && d.startsWith(`${year}-`) && d <= todayIso && !isOff(d)) activeDates.add(d);
+          });
+          Object.entries(r?.customStatus || {}).forEach(([d, v]) => {
+            if (v && d.startsWith(`${year}-`) && d <= todayIso && !isOff(d)) activeDates.add(d);
+          });
+        });
+        const mAtt = att.find(
+          (r) =>
+            (targetId && String(r?.workerId || "").trim() === targetId) ||
+            (targetN && r?.workerName && normName(r.workerName) === targetN)
+        );
+        const absenDates: string[] = [];
+        const manualCutiDates: string[] = [];
+        if (mAtt) {
+          const isExc = (t: string) =>
+            ["sakit", "izin", "ijin", "cuti", "meeting", "dinas", "sppd", "libur", "wfh"].some((k) =>
+              String(t || "").toLowerCase().includes(k)
+            );
+          const isAbs = (t: string) =>
+            ["absen", "alpa", "alpha", "mangkir"].includes(String(t || "").trim().toLowerCase());
+          const wDates = [
+            ...Object.keys(mAtt.attendance || {}).filter((d) => mAtt.attendance[d] === true),
+            ...Object.keys(mAtt.customStatus || {}),
+          ]
+            .filter((d) => d.startsWith(`${year}-`))
+            .sort();
+          const earliest = wDates[0] || null;
+          Array.from(activeDates)
+            .sort()
+            .forEach((d) => {
+              if (covered.has(d) || mAtt.attendance?.[d] === true) return;
+              const cRaw = String(mAtt.customStatus?.[d] || "");
+              const rRaw = String(mAtt.reasons?.[d] || "");
+              if (cRaw.toLowerCase() === "cuti") {
+                manualCutiDates.push(d);
+                return;
+              }
+              if (isExc(cRaw) || isExc(rRaw)) return;
+              if (isAbs(cRaw) || (earliest && d >= earliest)) absenDates.push(d);
+            });
+        }
+        return {
+          quota: 12,
+          usedLeaveDays,
+          usedLettersCount,
+          pendingLettersCount,
+          absenTanpaKeteranganDays: absenDates.length,
+          absenTanpaKeteranganDates: absenDates,
+          manualCutiAbsenDays: manualCutiDates.length,
+          manualCutiAbsenDates: manualCutiDates,
+          remainingBeforeRequest: 12 - usedLeaveDays - absenDates.length - manualCutiDates.length,
+        };
+      };
+
+      if (cleanPath === "public/leave-balance") {
+        const workerId = String(searchParams.get("workerId") || "").trim().slice(0, 40);
+        const workerName = String(searchParams.get("name") || "").trim().slice(0, 120);
+        const yp = String(searchParams.get("year") || todayIso.slice(0, 4)).trim();
+        const year = /^\d{4}$/.test(yp) ? yp : todayIso.slice(0, 4);
+        if (!workerId && !workerName) {
+          res.statusCode = 400;
+          return res.end(JSON.stringify({ success: false, error: "Nama atau ID karyawan wajib diisi." }));
+        }
+        return res.end(JSON.stringify({ success: true, year, ...computeBal(workerId, workerName, year) }));
+      }
+
+      const body = await parseRequestBody(req);
+      const namaKaryawan = String(body?.namaKaryawan || "").trim().slice(0, 120);
+      const jabatanPemohon = String(body?.jabatanPemohon || "").trim().slice(0, 120);
+      const divisi = String(body?.divisi || "").trim().slice(0, 120);
+      const tanggalMulai = String(body?.tanggalMulai || "").trim();
+      const tanggalSelesai = String(body?.tanggalSelesai || "").trim();
+      const alasanCuti = String(body?.alasanCuti || "").trim().slice(0, 600);
+      const namaRekanPengganti = String(body?.namaRekanPengganti || "").trim().slice(0, 120);
+      const divisiPengganti = String(body?.divisiPengganti || "").trim().slice(0, 120);
+      if (
+        !namaKaryawan ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(tanggalMulai) ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(tanggalSelesai) ||
+        tanggalSelesai < tanggalMulai ||
+        !alasanCuti
+      ) {
+        res.statusCode = 400;
+        return res.end(JSON.stringify({ success: false, error: "Data pengajuan cuti belum lengkap atau tanggal tidak valid." }));
+      }
+      const existing: any[] = Array.isArray(state.leaveLetters) ? state.leaveLetters : [];
+      const year = tanggalMulai.slice(0, 4);
+      const monthNum = Math.max(1, Math.min(12, parseInt(tanggalMulai.slice(5, 7), 10) || 1));
+      const romans = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII"];
+      let maxSeq = 0;
+      existing.forEach((item) => {
+        const m = String(item?.nomorSurat || "").match(/^(\d{1,4})\s*\/SP-CUTI/i);
+        if (m) {
+          const seq = parseInt(m[1], 10);
+          if (!isNaN(seq) && seq > maxSeq) maxSeq = seq;
+        }
+      });
+      const nomorSurat = `${String(maxSeq + 1).padStart(3, "0")}/SP-CUTI/HRD/${romans[monthNum - 1]}/${year}`;
+      const jumlahHariCuti = countWorkDays(tanggalMulai, tanggalSelesai) || 1;
+      const balance = computeBal(String(body?.workerId || "").trim().slice(0, 40), namaKaryawan, year);
+      const nowIso = new Date().toISOString();
+      const newLetter = {
+        id: `cuti_emp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        nomorSurat,
+        isBlankTemplate: false,
+        tanggalSurat: todayIso,
+        kotaSurat: "Jakarta",
+        kepadaYth: "Direktur Utama",
+        namaPerusahaan: "PT. Nusantara Mineral Sukses Abadi",
+        namaKaryawan,
+        jabatanPemohon,
+        divisi: divisi || jabatanPemohon,
+        tanggalMulai,
+        tanggalSelesai,
+        periodeCutiCustom: "",
+        jumlahHariCuti,
+        jatahCutiTahunan: 12,
+        autoCalculateSisaCuti: true,
+        alasanCuti,
+        sisaCuti: String(Math.max(0, balance.remainingBeforeRequest - jumlahHariCuti)),
+        namaRekanPengganti,
+        divisiPengganti,
+        signerCount: 4,
+        showPemohonTtd: true,
+        showMengetahui1: true,
+        showMengetahui2: true,
+        showMenyetujui: true,
+        labelPemohon: "Pemohon",
+        tampilkanNamaPemohonDiTtd: true,
+        mengetahui1Label: "Mengetahui",
+        mengetahui1Nama: "Sri Ekowati",
+        mengetahui1Jabatan: "Manager Keuangan",
+        mengetahui2Label: "Mengetahui",
+        mengetahui2Nama: "Harijon",
+        mengetahui2Jabatan: "Dir. Keuangan",
+        menyetujuiLabel: "Menyetujui",
+        menyetujuiNama: "H. Andi Nursyam Halid",
+        menyetujuiJabatan: "Direktur Utama",
+        showKopSurat: true,
+        status: "Menunggu Persetujuan",
+        source: "employee_link",
+        absenTanpaKeteranganDays: balance.absenTanpaKeteranganDays,
+        absenTanpaKeteranganDates: balance.absenTanpaKeteranganDates,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      state.leaveLetters = [newLetter, ...existing].slice(0, 500);
+      saveState(state);
+      return res.end(JSON.stringify({ success: true, letter: newLetter }));
+    }
+
+
     // 4. Unified Storage / Submissions
     if (cleanPath === "unified-storage") {
       const state = loadState();
@@ -298,9 +561,17 @@ export default async function handler(req: any, res: any) {
             const delLoanSet = new Set((state.deletedLoanIds || []).map(String));
             state.employeeLoans = body.employeeLoans.filter((l: any) => l && l.id && !delLoanSet.has(String(l.id)));
           }
+          if (Array.isArray(body.deletedLeaveLetterIds)) {
+            state.deletedLeaveLetterIds = Array.from(new Set([...(state.deletedLeaveLetterIds || []), ...body.deletedLeaveLetterIds.map(String)])).slice(-500);
+          }
+          if (Array.isArray(body.leaveLetters)) {
+            const delLeaveSet = new Set((state.deletedLeaveLetterIds || []).map(String));
+            state.leaveLetters = body.leaveLetters.filter((l: any) => l && l.id && !delLeaveSet.has(String(l.id)));
+          }
           if (Array.isArray(body.deletedNpwpIds)) {
             state.deletedNpwpIds = Array.from(new Set([...(state.deletedNpwpIds || []), ...body.deletedNpwpIds.map(String)])).slice(-500);
           }
+
           if (Array.isArray(body.deletedMonthlyIds)) {
             state.deletedMonthlyIds = Array.from(new Set([...(state.deletedMonthlyIds || []), ...body.deletedMonthlyIds.map(String)]));
           }
@@ -355,6 +626,10 @@ export default async function handler(req: any, res: any) {
           scopedPayload.employeeLoans = state.employeeLoans || [];
           scopedPayload.deletedLoanIds = state.deletedLoanIds || [];
         }
+        if (requestedScopes.has("leave_letters")) {
+          scopedPayload.leaveLetters = state.leaveLetters || [];
+          scopedPayload.deletedLeaveLetterIds = state.deletedLeaveLetterIds || [];
+        }
         if (requestedScopes.has("submissions")) {
           scopedPayload.submissions = state.submissions || [];
           scopedPayload.deletedSubmissionIds = state.deletedSubmissionIds || [];
@@ -379,6 +654,8 @@ export default async function handler(req: any, res: any) {
             deletedMemoIds: state.deletedMemoIds || [],
             employeeLoans: state.employeeLoans || [],
             deletedLoanIds: state.deletedLoanIds || [],
+            leaveLetters: state.leaveLetters || [],
+            deletedLeaveLetterIds: state.deletedLeaveLetterIds || [],
             workers: state.workers || [],
             deletedWorkerIds: state.deletedWorkerIds || [],
             monthlyTransactions: state.monthlyTransactions || [],
@@ -387,6 +664,7 @@ export default async function handler(req: any, res: any) {
             accurateMappedReports: state.accurateMappedReports || [],
           };
         }
+
         return sendJsonWithEtag(req, res, scopedPayload);
       }
 

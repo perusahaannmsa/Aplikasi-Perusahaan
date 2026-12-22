@@ -806,7 +806,12 @@ export interface EmployeeLeaveLetter {
   namaRekanPengganti: string;
   divisiPengganti: string;
 
-  // Penandatangan (Default 4 kolom gaya F1 tanpa kotak penutup)
+  // Penandatangan (Fleksibel 0, 1, 2, 3, atau 4 kolom gaya F1 tanpa kotak penutup)
+  signerCount?: 0 | 1 | 2 | 3 | 4;
+  showPemohonTtd?: boolean; // Default true
+  showMengetahui1?: boolean; // Default true
+  showMengetahui2?: boolean; // Default true
+  showMenyetujui?: boolean; // Default true
   labelPemohon?: string; // "Pemohon"
   tampilkanNamaPemohonDiTtd?: boolean;
   mengetahui1Label?: string; // "Mengetahui"
@@ -820,7 +825,15 @@ export interface EmployeeLeaveLetter {
   menyetujuiJabatan?: string; // "Direktur Utama"
 
   showKopSurat?: boolean;
-  status?: 'Draft' | 'Diajukan' | 'Disetujui' | 'Selesai' | 'Ditolak';
+  status?: 'Draft' | 'Diajukan' | 'Menunggu Persetujuan' | 'Disetujui' | 'Selesai' | 'Ditolak';
+  source?: 'admin' | 'employee_link';
+  approvedAt?: string;
+  approvedBy?: string;
+  rejectedAt?: string;
+  rejectionReason?: string;
+  absenTanpaKeteranganDays?: number;
+  absenTanpaKeteranganDates?: string[];
   createdAt: string;
   updatedAt?: string;
 }
+

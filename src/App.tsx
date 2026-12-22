@@ -14,7 +14,9 @@ import { SppdIntegration, SppdRecord } from './components/SppdIntegration';
 import { SppdManager, SPPDRecord } from './components/SppdManager';
 import { PublicSppdInput } from './components/PublicSppdInput';
 import { PublicEmployeeLoanInput } from './components/PublicEmployeeLoanInput';
+import { PublicLeaveInput } from './components/PublicLeaveInput';
 import { AuthGate } from './components/AuthGate';
+
 import { InputBuktiTransfer } from './components/InputBuktiTransfer';
 import { UploadBuktiTransferModal } from './components/UploadBuktiTransferModal';
 import { UserProfileModal } from './components/UserProfileModal';
@@ -1826,11 +1828,15 @@ export default function App() {
                   if (inc.signatures) ex.signatures = { ...(ex.signatures || {}), ...inc.signatures };
                   if (inc.dailyAllowance) ex.dailyAllowance = inc.dailyAllowance;
                 });
-                localStorage.setItem('absensi_uang_makan_records', JSON.stringify(Array.from(mergedMap.values())));
+                const mergedAttArray = Array.from(mergedMap.values());
+                localStorage.setItem('absensi_uang_makan_records', JSON.stringify(mergedAttArray));
+                window.dispatchEvent(new CustomEvent('nmsa-attendance-updated', { detail: { attendanceRecords: mergedAttArray } }));
               } catch (_) {
                 localStorage.setItem('absensi_uang_makan_records', JSON.stringify(res.attendanceRecords));
+                window.dispatchEvent(new CustomEvent('nmsa-attendance-updated', { detail: { attendanceRecords: res.attendanceRecords } }));
               }
             }
+
             if (res.weeklyReports && res.weeklyReports.length > 0) {
               localStorage.setItem('weekly_reports_nmsa', JSON.stringify(res.weeklyReports));
               localStorage.setItem('weekly_reports', JSON.stringify(res.weeklyReports));
@@ -2606,7 +2612,11 @@ export default function App() {
       pHash.includes('pinjaman-karyawan') || pHash.includes('form-pinjaman') || pHash.includes('loan-form') ||
       pPath === '/input-sppd' || pPath === '/sppd-form' ||
       pHash.includes('input-sppd') || pHash.includes('sppd-form') ||
+      pPath === '/input-cuti' || pPath === '/form-cuti' || pPath === '/cuti-form' ||
+      pHash.includes('input-cuti') || pHash.includes('form-cuti') || pHash.includes('cuti-form') ||
+      pSearch.get('view') === 'input-cuti' || pSearch.get('view') === 'form-cuti' ||
       pPath === '/absen' || pPath === '/absensi' || pPath === '/absen-mandiri' ||
+
       pHash.includes('absen') || pHash.includes('absensi') || pHash.includes('shared-view') ||
       pPath.includes('shared-view') || pPath.includes('/voucher') || pPath.includes('/transaksi') || pPath.includes('/shared') ||
       pHash.includes('voucher') || pHash.includes('transaksi') ||
@@ -4854,6 +4864,23 @@ export default function App() {
   if (isPublicSppdView) {
     return <PublicSppdInput onBackToHome={() => navigateTo('/')} />;
   }
+
+  const isPublicLeaveView =
+    currentPath === '/input-cuti' ||
+    currentPath === '/form-cuti' ||
+    currentPath === '/cuti-form' ||
+    currentHash.includes('input-cuti') ||
+    currentHash.includes('form-cuti') ||
+    currentHash.includes('cuti-form') ||
+    (typeof window !== 'undefined' &&
+      ['input-cuti', 'form-cuti'].includes(
+        new URLSearchParams(window.location.search).get('view') || ''
+      ));
+
+  if (isPublicLeaveView) {
+    return <PublicLeaveInput onBackToHome={() => navigateTo('/')} />;
+  }
+
 
   // Check Authentication First: enforce AuthGate for ALL pages when unauthenticated
   if (!authUser) {

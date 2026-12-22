@@ -1,6 +1,8 @@
 import React from 'react';
 import { EmployeeLeaveLetter } from '../types';
 import { NusantaraLogo } from './NusantaraLogo';
+import { getActiveLeaveSigners } from '../utils/leaveAttendanceSync';
+
 
 interface LeaveLetterDocumentProps {
   letter: EmployeeLeaveLetter;
@@ -96,38 +98,17 @@ export const LeaveLetterDocument: React.FC<LeaveLetterDocumentProps> = ({
     ? `${kota}, ${formatDateIndonesianLong(letter.tanggalSurat)}`
     : `${kota}, ………… - ${yearFallback}`;
 
-  const pemohonSignName =
-    !isBlank && letter.tampilkanNamaPemohonDiTtd !== false && letter.namaKaryawan.trim()
-      ? letter.namaKaryawan.trim()
-      : '';
-  const pemohonSignRole =
-    !isBlank && letter.tampilkanNamaPemohonDiTtd !== false
-      ? (letter.jabatanPemohon || letter.divisi || '').trim()
-      : '';
+  // Kolom Tanda Tangan Fleksibel (0 = disembunyikan, 1, 2, 3, atau 4 kolom gaya F1 garis terbuka)
+  const signatureColumns = getActiveLeaveSigners(letter);
+  const signatureGridClass =
+    signatureColumns.length === 1
+      ? 'grid-cols-1 max-w-[220px] mx-auto'
+      : signatureColumns.length === 2
+      ? 'grid-cols-2 gap-12 max-w-[440px] mx-auto'
+      : signatureColumns.length === 3
+      ? 'grid-cols-3 gap-6 w-full'
+      : 'grid-cols-4 gap-4 w-full';
 
-  // 4 Kolom Tanda Tangan Gaya F1 Garis Terbuka (Nama di atas garis, Jabatan di bawah garis, tanpa kotak penutup)
-  const signatureColumns = [
-    {
-      label: letter.labelPemohon || 'Pemohon',
-      name: pemohonSignName,
-      role: pemohonSignRole,
-    },
-    {
-      label: letter.mengetahui1Label || 'Mengetahui',
-      name: letter.mengetahui1Nama || 'Sri Ekowati',
-      role: letter.mengetahui1Jabatan || 'Manager Keuangan',
-    },
-    {
-      label: letter.mengetahui2Label || 'Mengetahui',
-      name: letter.mengetahui2Nama || 'Harijon',
-      role: letter.mengetahui2Jabatan || 'Dir. Keuangan',
-    },
-    {
-      label: letter.menyetujuiLabel || 'Menyetujui',
-      name: letter.menyetujuiNama || 'H. Andi Nursyam Halid',
-      role: letter.menyetujuiJabatan || 'Direktur Utama',
-    },
-  ];
 
   return (
     <div
@@ -305,45 +286,48 @@ export const LeaveLetterDocument: React.FC<LeaveLetterDocumentProps> = ({
         <div>{tanggalSuratText}</div>
       </div>
 
-      {/* 10. KOLOM TANDA TANGAN 4 PEJABAT GAYA F1 (HANYA GARIS PEMISAH NAMA & JABATAN, TANPA KOTAK TERTUTUP) */}
-      <div className="grid grid-cols-4 gap-4 items-start mt-6 w-full">
-        {signatureColumns.map((col, idx) => (
-          <div
-            key={idx}
-            className="w-full min-w-0 flex flex-col items-center text-center"
-          >
-            {/* Status / Label di atas */}
-            <div className="font-bold uppercase tracking-wider text-[10px] text-black leading-tight">
-              {col.label}
-            </div>
+      {/* 10. KOLOM TANDA TANGAN FLEKSIBEL (0 = disembunyikan, 1/2/3/4 kolom gaya F1 garis terbuka) */}
+      {signatureColumns.length > 0 && (
+        <div className={`grid ${signatureGridClass} items-start mt-6`}>
+          {signatureColumns.map((col) => (
+            <div
+              key={col.key}
+              className="w-full min-w-0 flex flex-col items-center text-center"
+            >
+              {/* Status / Label di atas */}
+              <div className="font-bold uppercase tracking-wider text-[10px] text-black leading-tight">
+                {col.label}
+              </div>
 
-            {/* Ruang Tanda Tangan */}
-            <div style={{ height: '68px' }} />
+              {/* Ruang Tanda Tangan */}
+              <div style={{ height: '68px' }} />
 
-            {/* Nama di ATAS garis pemisah */}
-            <div className="w-full border-b-[1.5px] border-black pb-0.5 px-1 min-h-[18px] flex items-end justify-center">
-              {col.name ? (
-                <span className="font-bold uppercase tracking-tight text-[10px] text-black leading-tight text-center break-words">
-                  {col.name}
-                </span>
-              ) : (
-                <span className="text-transparent select-none text-[10px]">.</span>
-              )}
-            </div>
+              {/* Nama di ATAS garis pemisah */}
+              <div className="w-full border-b-[1.5px] border-black pb-0.5 px-1 min-h-[18px] flex items-end justify-center">
+                {col.name ? (
+                  <span className="font-bold uppercase tracking-tight text-[10px] text-black leading-tight text-center break-words">
+                    {col.name}
+                  </span>
+                ) : (
+                  <span className="text-transparent select-none text-[10px]">.</span>
+                )}
+              </div>
 
-            {/* Jabatan di BAWAH garis pemisah */}
-            <div className="w-full pt-0.5 px-1 min-h-[16px]">
-              {col.role ? (
-                <span className="font-bold uppercase tracking-tight text-[8.5px] text-stone-900 leading-tight block text-center break-words">
-                  {col.role}
-                </span>
-              ) : (
-                <span className="text-transparent select-none text-[8.5px]">.</span>
-              )}
+              {/* Jabatan di BAWAH garis pemisah */}
+              <div className="w-full pt-0.5 px-1 min-h-[16px]">
+                {col.role ? (
+                  <span className="font-bold uppercase tracking-tight text-[8.5px] text-stone-900 leading-tight block text-center break-words">
+                    {col.role}
+                  </span>
+                ) : (
+                  <span className="text-transparent select-none text-[8.5px]">.</span>
+                )}
+              </div>
             </div>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
+
     </div>
   );
 };

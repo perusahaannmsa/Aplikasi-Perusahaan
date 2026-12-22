@@ -3054,11 +3054,375 @@ app.post("/api/unified-storage", (req, res) => {
   }
 });
 
+// ============================================================================
+// PUBLIC STANDALONE EMPLOYEE LEAVE REQUEST ENDPOINTS
+// (No PII exposed: only id, name, role, division; submissions land as pending)
+// ============================================================================
+const SERVER_LEAVE_QUOTA_DEFAULT = 12;
+
+const normalizeLeavePersonName = (val: any): string =>
+  String(val || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+const getServerJakartaTodayIso = (): string => {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Jakarta",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(new Date());
+    const y = parts.find((p) => p.type === "year")?.value;
+    const m = parts.find((p) => p.type === "month")?.value;
+    const d = parts.find((p) => p.type === "day")?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch (_) {}
+  return new Date().toISOString().slice(0, 10);
+};
+
+const isServerWeekendOrFixedHoliday = (ymd: string): boolean => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return false;
+  const [y, m, d] = ymd.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  const day = dt.getDay();
+  if (day === 0 || day === 6) return true;
+  const fixed = new Set(["01-01", "05-01", "06-01", "08-17", "12-25"]);
+  if (fixed.has(ymd.slice(5))) return true;
+  return false;
+};
+
+const countServerWorkingDays = (startIso: string, endIso: string): number => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startIso) || !/^\d{4}-\d{2}-\d{2}$/.test(endIso)) return 0;
+  const s = new Date(`${startIso}T00:00:00`);
+  const e = new Date(`${endIso}T00:00:00`);
+  if (isNaN(s.getTime()) || isNaN(e.getTime()) || e < s) return 0;
+  const diff = Math.round((e.getTime() - s.getTime()) / (1000 * 60 * 60 * 24)) + 1;
+  if (diff > 400) return diff;
+  let working = 0;
+  const cur = new Date(s);
+  while (cur <= e) {
+    const ymd = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, "0")}-${String(cur.getDate()).padStart(2, "0")}`;
+    if (!isServerWeekendOrFixedHoliday(ymd)) working++;
+    cur.setDate(cur.getDate() + 1);
+  }
+  return working > 0 ? working : diff;
+};
+
+const computeServerLeaveBalance = (state: any, workerId: string, workerName: string, year: string) => {
+  const workers: any[] = Array.isArray(state.workers) ? state.workers : [];
+  const attendanceRecords: any[] = Array.isArray(state.attendanceRecords) ? state.attendanceRecords : [];
+  const leaveLetters: any[] = Array.isArray(state.leaveLetters) ? state.leaveLetters : [];
+  const deletedLeaveSet = new Set((state.deletedLeaveLetterIds || []).map(String));
+  const todayIso = getServerJakartaTodayIso();
+
+  const matchedWorker =
+    workers.find((w) => workerId && String(w?.id || "").trim() === workerId) ||
+    workers.find((w) => workerName && normalizeLeavePersonName(w?.name) === normalizeLeavePersonName(workerName)) ||
+    null;
+
+  const targetName = normalizeLeavePersonName(matchedWorker?.name || workerName);
+  const targetId = String(matchedWorker?.id || workerId || "").trim();
+
+  let usedLeaveDays = 0;
+  let usedLettersCount = 0;
+  let pendingLettersCount = 0;
+  const coveredLeaveDates = new Set<string>();
+
+  leaveLetters.forEach((l) => {
+    if (!l || l.isBlankTemplate || deletedLeaveSet.has(String(l.id))) return;
+    if (normalizeLeavePersonName(l.namaKaryawan) !== targetName) return;
+    const lYear = String(l.tanggalMulai || l.tanggalSurat || "").slice(0, 4);
+    if (lYear !== year) return;
+    const st = String(l.status || "").trim();
+    if (st === "Menunggu Persetujuan") {
+      pendingLettersCount++;
+      return;
+    }
+    if (st === "Ditolak" || st === "Draft") return;
+    if (l.source === "employee_link" && st !== "Disetujui" && st !== "Selesai") return;
+    const days =
+      typeof l.jumlahHariCuti === "number" && l.jumlahHariCuti > 0
+        ? l.jumlahHariCuti
+        : countServerWorkingDays(String(l.tanggalMulai || ""), String(l.tanggalSelesai || ""));
+    usedLeaveDays += days;
+    usedLettersCount++;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(l.tanggalMulai) && /^\d{4}-\d{2}-\d{2}$/.test(l.tanggalSelesai)) {
+      const s = new Date(`${l.tanggalMulai}T00:00:00`);
+      const e = new Date(`${l.tanggalSelesai}T00:00:00`);
+      if (!isNaN(s.getTime()) && !isNaN(e.getTime()) && e >= s) {
+        const cur = new Date(s);
+        let guard = 0;
+        while (cur <= e && guard < 180) {
+          const ymd = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, "0")}-${String(cur.getDate()).padStart(2, "0")}`;
+          if (ymd.startsWith(`${year}-`) && !isServerWeekendOrFixedHoliday(ymd)) coveredLeaveDates.add(ymd);
+          cur.setDate(cur.getDate() + 1);
+          guard++;
+        }
+      }
+    }
+  });
+
+  const companyActiveDates = new Set<string>();
+  attendanceRecords.forEach((r) => {
+    if (!r) return;
+    Object.entries(r.attendance || {}).forEach(([d, v]) => {
+      if (v === true && d.startsWith(`${year}-`) && d <= todayIso && !isServerWeekendOrFixedHoliday(d)) {
+        companyActiveDates.add(d);
+      }
+    });
+    Object.entries(r.customStatus || {}).forEach(([d, v]) => {
+      if (v && d.startsWith(`${year}-`) && d <= todayIso && !isServerWeekendOrFixedHoliday(d)) {
+        companyActiveDates.add(d);
+      }
+    });
+  });
+
+  const matchedAtt = attendanceRecords.find(
+    (r) =>
+      (targetId && String(r?.workerId || "").trim() === targetId) ||
+      (targetName && r?.workerName && normalizeLeavePersonName(r.workerName) === targetName)
+  );
+
+  const absenTanpaKeteranganDates: string[] = [];
+  const manualCutiAbsenDates: string[] = [];
+  if (matchedAtt) {
+    const workerDates: string[] = [
+      ...Object.entries(matchedAtt.attendance || {})
+        .filter(([, v]) => v === true)
+        .map(([d]) => d),
+      ...Object.entries(matchedAtt.customStatus || {})
+        .filter(([, v]) => Boolean(v))
+        .map(([d]) => d),
+      ...Object.keys(matchedAtt.dateUpdatedAt || {}),
+    ]
+      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d.startsWith(`${year}-`))
+      .sort();
+    const earliest = workerDates[0] || null;
+    const candidateDates = new Set<string>(companyActiveDates);
+    Object.entries(matchedAtt.customStatus || {}).forEach(([d, v]) => {
+      if (v && d.startsWith(`${year}-`) && d <= todayIso && !isServerWeekendOrFixedHoliday(d)) {
+        candidateDates.add(d);
+      }
+    });
+    const isExcused = (txt: string) => {
+      const s = String(txt || "").toLowerCase();
+      return ["sakit", "izin", "ijin", "cuti", "meeting", "dinas", "sppd", "libur", "wfh"].some((k) => s.includes(k));
+    };
+    const isExplicitAbsen = (txt: string) => {
+      const s = String(txt || "").trim().toLowerCase();
+      return s === "absen" || s === "alpa" || s === "alpha" || s === "mangkir" || s.includes("tanpa keterangan");
+    };
+    const deact = matchedWorker?.deactivatedDate && /^\d{4}-\d{2}-\d{2}$/.test(matchedWorker.deactivatedDate)
+      ? matchedWorker.deactivatedDate
+      : null;
+
+    Array.from(candidateDates)
+      .sort()
+      .forEach((d) => {
+        if (d > todayIso || isServerWeekendOrFixedHoliday(d)) return;
+        if (deact && d >= deact) return;
+        if (coveredLeaveDates.has(d)) return;
+        if (matchedAtt.attendance?.[d] === true) return;
+        const cRaw = String(matchedAtt.customStatus?.[d] || "").trim();
+        const rRaw = String(matchedAtt.reasons?.[d] || "").trim();
+        if (cRaw.toLowerCase() === "cuti") {
+          manualCutiAbsenDates.push(d);
+          return;
+        }
+        if (isExcused(cRaw) || isExcused(rRaw)) return;
+        if (isExplicitAbsen(cRaw)) {
+          absenTanpaKeteranganDates.push(d);
+          return;
+        }
+        if (earliest && d >= earliest && companyActiveDates.has(d)) {
+          absenTanpaKeteranganDates.push(d);
+        }
+      });
+  }
+
+  const remainingBeforeRequest =
+    SERVER_LEAVE_QUOTA_DEFAULT -
+    usedLeaveDays -
+    absenTanpaKeteranganDates.length -
+    manualCutiAbsenDates.length;
+
+  return {
+    quota: SERVER_LEAVE_QUOTA_DEFAULT,
+    usedLeaveDays,
+    usedLettersCount,
+    pendingLettersCount,
+    absenTanpaKeteranganDays: absenTanpaKeteranganDates.length,
+    absenTanpaKeteranganDates,
+    manualCutiAbsenDays: manualCutiAbsenDates.length,
+    manualCutiAbsenDates,
+    remainingBeforeRequest,
+  };
+};
+
+app.get("/api/public/leave-bootstrap", (_req, res) => {
+  try {
+    const state = readState();
+    const deletedWorkerIds = new Set((state.deletedWorkerIds || []).map(String));
+    const workers = (state.workers || [])
+      .filter(
+        (w: any) =>
+          w &&
+          w.name &&
+          w.isActive !== false &&
+          w.workerCategory !== "lapangan" &&
+          !deletedWorkerIds.has(String(w.id || ""))
+      )
+      .sort((a: any, b: any) =>
+        String(a.id || "").localeCompare(String(b.id || ""), undefined, { numeric: true })
+      )
+      .map((w: any) => ({
+        id: String(w.id || ""),
+        name: String(w.name || ""),
+        role: String(w.role || ""),
+        division: String(w.division || ""),
+      }));
+
+    res.json({
+      success: true,
+      defaultQuota: SERVER_LEAVE_QUOTA_DEFAULT,
+      year: getServerJakartaTodayIso().slice(0, 4),
+      workers,
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+app.get("/api/public/leave-balance", (req, res) => {
+  try {
+    const workerId = String(req.query.workerId || "").trim().slice(0, 40);
+    const workerName = String(req.query.name || "").trim().slice(0, 120);
+    const yearParam = String(req.query.year || getServerJakartaTodayIso().slice(0, 4)).trim();
+    const year = /^\d{4}$/.test(yearParam) ? yearParam : getServerJakartaTodayIso().slice(0, 4);
+    if (!workerId && !workerName) {
+      return res.status(400).json({ success: false, error: "Nama atau ID karyawan wajib diisi." });
+    }
+    const state = readState();
+    const balance = computeServerLeaveBalance(state, workerId, workerName, year);
+    res.json({ success: true, year, ...balance });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+app.post("/api/public/leave-request", (req, res) => {
+  try {
+    const body = req.body || {};
+    const namaKaryawan = String(body.namaKaryawan || "").trim().slice(0, 120);
+    const jabatanPemohon = String(body.jabatanPemohon || "").trim().slice(0, 120);
+    const divisi = String(body.divisi || "").trim().slice(0, 120);
+    const tanggalMulai = String(body.tanggalMulai || "").trim();
+    const tanggalSelesai = String(body.tanggalSelesai || "").trim();
+    const alasanCuti = String(body.alasanCuti || "").trim().slice(0, 600);
+    const namaRekanPengganti = String(body.namaRekanPengganti || "").trim().slice(0, 120);
+    const divisiPengganti = String(body.divisiPengganti || "").trim().slice(0, 120);
+
+    if (!namaKaryawan) {
+      return res.status(400).json({ success: false, error: "Nama karyawan wajib diisi." });
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(tanggalMulai) || !/^\d{4}-\d{2}-\d{2}$/.test(tanggalSelesai)) {
+      return res.status(400).json({ success: false, error: "Format tanggal tidak valid (YYYY-MM-DD)." });
+    }
+    if (tanggalSelesai < tanggalMulai) {
+      return res.status(400).json({ success: false, error: "Tanggal selesai tidak boleh sebelum tanggal mulai." });
+    }
+    if (!alasanCuti) {
+      return res.status(400).json({ success: false, error: "Alasan cuti wajib diisi." });
+    }
+
+    const state = readState();
+    const existing: any[] = Array.isArray(state.leaveLetters) ? state.leaveLetters : [];
+    const todayIso = getServerJakartaTodayIso();
+    const year = tanggalMulai.slice(0, 4);
+    const monthNum = Math.max(1, Math.min(12, parseInt(tanggalMulai.slice(5, 7), 10) || 1));
+    const romans = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII"];
+    let maxSeq = 0;
+    existing.forEach((item) => {
+      const m = String(item?.nomorSurat || "").match(/^(\d{1,4})\s*\/SP-CUTI/i);
+      if (m) {
+        const seq = parseInt(m[1], 10);
+        if (!isNaN(seq) && seq > maxSeq) maxSeq = seq;
+      }
+    });
+    const nomorSurat = `${String(maxSeq + 1).padStart(3, "0")}/SP-CUTI/HRD/${romans[monthNum - 1]}/${year}`;
+    const jumlahHariCuti = countServerWorkingDays(tanggalMulai, tanggalSelesai) || 1;
+    const balance = computeServerLeaveBalance(
+      state,
+      String(body.workerId || "").trim().slice(0, 40),
+      namaKaryawan,
+      year
+    );
+    const nowIso = new Date().toISOString();
+
+    const newLetter = {
+      id: `cuti_emp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      nomorSurat,
+      isBlankTemplate: false,
+      tanggalSurat: todayIso,
+      kotaSurat: "Jakarta",
+      kepadaYth: "Direktur Utama",
+      namaPerusahaan: "PT. Nusantara Mineral Sukses Abadi",
+      namaKaryawan,
+      jabatanPemohon,
+      divisi: divisi || jabatanPemohon,
+      tanggalMulai,
+      tanggalSelesai,
+      periodeCutiCustom: "",
+      jumlahHariCuti,
+      jatahCutiTahunan: SERVER_LEAVE_QUOTA_DEFAULT,
+      autoCalculateSisaCuti: true,
+      alasanCuti,
+      sisaCuti: String(Math.max(0, balance.remainingBeforeRequest - jumlahHariCuti)),
+      namaRekanPengganti,
+      divisiPengganti,
+      signerCount: 4,
+      showPemohonTtd: true,
+      showMengetahui1: true,
+      showMengetahui2: true,
+      showMenyetujui: true,
+      labelPemohon: "Pemohon",
+      tampilkanNamaPemohonDiTtd: true,
+      mengetahui1Label: "Mengetahui",
+      mengetahui1Nama: "Sri Ekowati",
+      mengetahui1Jabatan: "Manager Keuangan",
+      mengetahui2Label: "Mengetahui",
+      mengetahui2Nama: "Harijon",
+      mengetahui2Jabatan: "Dir. Keuangan",
+      menyetujuiLabel: "Menyetujui",
+      menyetujuiNama: "H. Andi Nursyam Halid",
+      menyetujuiJabatan: "Direktur Utama",
+      showKopSurat: true,
+      status: "Menunggu Persetujuan",
+      source: "employee_link",
+      absenTanpaKeteranganDays: balance.absenTanpaKeteranganDays,
+      absenTanpaKeteranganDates: balance.absenTanpaKeteranganDates,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    state.leaveLetters = [newLetter, ...existing].slice(0, 500);
+    writeState(state);
+
+    res.json({ success: true, letter: newLetter });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 // Dedicated Pinjaman Karyawan & Pembayaran Cicilan API Endpoints
 app.get("/api/employee-loans", (req, res) => {
   try {
     const state = readState();
     res.json({ success: true, employeeLoans: state.employeeLoans || [] });
+
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }

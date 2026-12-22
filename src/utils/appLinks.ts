@@ -110,6 +110,16 @@ export function getPublicSppdLink(options?: { origin?: string }): string {
 }
 
 /**
+ * MENU 12C: FORM INPUT CUTI MANDIRI KARYAWAN (Standalone Link)
+ * Canonical Format: /#/input-cuti
+ */
+export function getPublicLeaveFormLink(options?: { origin?: string }): string {
+  const origin = getAppOrigin(options?.origin);
+  return `${origin}/#/input-cuti`;
+}
+
+
+/**
  * MENU 4C: PREVIEW CETAK DOKUMEN SPPD PUBLIK
  * Patented Canonical Format: /#/sppd-view?id=[ID]
  */
@@ -201,6 +211,7 @@ export function getAllCanonicalLinks(customOrigin?: string) {
     voucher: (submissionId: string, meta?: any) => getVoucherShareLink(submissionId, meta, { origin }),
     sppd: (id?: string) => getSppdLink(id, { origin }),
     sppdInputPublik: getPublicSppdLink({ origin }),
+    cutiInputPublik: getPublicLeaveFormLink({ origin }),
     memo: (id?: string) => getInternalMemoLink(id, { origin }),
     agenda: getAgendaLink({ origin }),
     rab: (id?: string) => getRabLink(id, { origin }),
@@ -210,3 +221,4 @@ export function getAllCanonicalLinks(customOrigin?: string) {
     pph23: getPph23Link({ origin })
   };
 }
+

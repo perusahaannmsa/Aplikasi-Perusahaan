@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import jsPDF from 'jspdf';
-import { EmployeeLeaveLetter, Worker } from '../types';
+import { AttendanceRecord, EmployeeLeaveLetter, Worker } from '../types';
 import {
   LeaveLetterDocument,
   formatDateDdMmYyyy,
@@ -16,27 +16,46 @@ import {
   getDeletedLeaveLetterIds,
   saveDeletedLeaveLetterIds,
 } from '../firebase';
+import { loadAttendanceFromFirestore } from '../lib/firebaseAbsen';
 import { fetchLogoAsDataUrl } from '../utils';
 import { normalizePersonName, getSynchronizedAttendanceWorkers } from '../utils/loanUtils';
+import { getPublicLeaveFormLink } from '../utils/appLinks';
+import {
+  DEFAULT_ANNUAL_LEAVE_QUOTA,
+  applySignerCountPreset,
+  computeAnnualLeaveSummary,
+  countWorkingDaysMonFri,
+  getActiveLeaveSigners,
+  getLocalAttendanceRecords,
+  getSignerFlags,
+} from '../utils/leaveAttendanceSync';
 import {
   ArrowLeft,
   Calendar,
   CalendarCheck,
+  Check,
   CheckCircle2,
+  Clock,
   Copy,
   Download,
   Edit,
+  ExternalLink,
   FileText,
   History,
+  Link2,
   Plus,
   Printer,
+  RefreshCw,
   RotateCcw,
   Save,
   Search,
+  Share2,
   Sparkles,
   Trash2,
   User,
   Users,
+  X,
+  XCircle,
   ZoomIn,
   ZoomOut,
   ChevronDown,
@@ -47,7 +66,7 @@ import {
 
 const STORAGE_KEY_LEAVE_LETTERS = 'nmsa_leave_letters_v1';
 const DEFAULT_LOGO_URL = 'https://i.postimg.cc/h4xHWqwV/Gemini-Generated-Image-2xaj9v2xaj9v2xaj.png';
-const DEFAULT_ANNUAL_LEAVE_QUOTA = 12;
+
 
 interface LeaveLetterManagerProps {
   onBackToList: () => void;
@@ -78,33 +97,8 @@ const getNextLeaveLetterNumber = (existing: EmployeeLeaveLetter[], dateIso?: str
   return `${nextSeq}/SP-CUTI/HRD/${roman}/${year}`;
 };
 
-/**
- * Hitung jumlah hari kerja (Senin - Jumat) antara dua tanggal YYYY-MM-DD (inklusif)
- */
-const countWorkingDaysMonFri = (startIso?: string, endIso?: string): number => {
-  if (!startIso || !endIso || !/^\d{4}-\d{2}-\d{2}$/.test(startIso) || !/^\d{4}-\d{2}-\d{2}$/.test(endIso)) {
-    return 0;
-  }
-  const s = new Date(`${startIso}T00:00:00`);
-  const e = new Date(`${endIso}T00:00:00`);
-  if (isNaN(s.getTime()) || isNaN(e.getTime()) || e < s) return 0;
+// Working day calculation helper is imported from ../utils/leaveAttendanceSync
 
-  // Guard huge ranges (e.g. > 370 days)
-  const calendarDiff = Math.round((e.getTime() - s.getTime()) / (1000 * 60 * 60 * 24)) + 1;
-  if (calendarDiff > 400) return calendarDiff;
-
-  let working = 0;
-  const cur = new Date(s);
-  while (cur <= e) {
-    const day = cur.getDay();
-    if (day !== 0 && day !== 6) {
-      working++;
-    }
-    cur.setDate(cur.getDate() + 1);
-  }
-  // If user selected only Sat/Sun (e.g. single weekend day), fall back to calendarDiff so it's not 0
-  return working > 0 ? working : calendarDiff;
-};
 
 const countDaysInclusive = (startIso?: string, endIso?: string): number | null => {
   if (!startIso || !endIso) return null;
@@ -138,6 +132,11 @@ const createBlankTemplateDraft = (): EmployeeLeaveLetter => {
     sisaCuti: '.......',
     namaRekanPengganti: '......................................',
     divisiPengganti: '......................................',
+    signerCount: 4,
+    showPemohonTtd: true,
+    showMengetahui1: true,
+    showMengetahui2: true,
+    showMenyetujui: true,
     labelPemohon: 'Pemohon',
     tampilkanNamaPemohonDiTtd: false,
     mengetahui1Label: 'Mengetahui',
@@ -151,6 +150,7 @@ const createBlankTemplateDraft = (): EmployeeLeaveLetter => {
     menyetujuiJabatan: 'Direktur Utama',
     showKopSurat: true,
     status: 'Draft',
+    source: 'admin',
     createdAt: new Date().toISOString(),
   };
 };
@@ -178,6 +178,11 @@ const createFilledDraft = (existing: EmployeeLeaveLetter[]): EmployeeLeaveLetter
     sisaCuti: String(DEFAULT_ANNUAL_LEAVE_QUOTA - 1),
     namaRekanPengganti: '',
     divisiPengganti: '',
+    signerCount: 4,
+    showPemohonTtd: true,
+    showMengetahui1: true,
+    showMengetahui2: true,
+    showMenyetujui: true,
     labelPemohon: 'Pemohon',
     tampilkanNamaPemohonDiTtd: true,
     mengetahui1Label: 'Mengetahui',
@@ -191,9 +196,11 @@ const createFilledDraft = (existing: EmployeeLeaveLetter[]): EmployeeLeaveLetter
     menyetujuiJabatan: 'Direktur Utama',
     showKopSurat: true,
     status: 'Diajukan',
+    source: 'admin',
     createdAt: new Date().toISOString(),
   };
 };
+
 
 const generateLeaveLetterPdf = async (letter: EmployeeLeaveLetter) => {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -402,70 +409,55 @@ const generateLeaveLetterPdf = async (letter: EmployeeLeaveLetter) => {
   doc.text(tanggalText, marginX, cursorY);
   cursorY += 15;
 
-  // 10. 4-Column F1-Style Open-Line Signature Block (Nama di atas garis, Jabatan di bawah garis)
-  const colGap = 4.5;
-  const colW = (contentWidth - colGap * 3) / 4;
-  const lineY = cursorY + 23;
-  const pemohonName =
-    !isBlank && letter.tampilkanNamaPemohonDiTtd !== false && letter.namaKaryawan.trim()
-      ? letter.namaKaryawan.trim().toUpperCase()
-      : '';
-  const pemohonRole =
-    !isBlank && letter.tampilkanNamaPemohonDiTtd !== false
-      ? (letter.jabatanPemohon || letter.divisi || '').trim().toUpperCase()
-      : '';
+  // 10. Flexible F1-Style Open-Line Signature Block (0 = disembunyikan, 1, 2, 3, atau 4 penandatangan)
+  const signCols = getActiveLeaveSigners(letter).map((col) => ({
+    label: col.label.toUpperCase(),
+    name: col.name.toUpperCase(),
+    role: col.role.toUpperCase(),
+  }));
 
-  const signCols = [
-    {
-      label: (letter.labelPemohon || 'Pemohon').toUpperCase(),
-      name: pemohonName,
-      role: pemohonRole,
-    },
-    {
-      label: (letter.mengetahui1Label || 'Mengetahui').toUpperCase(),
-      name: (letter.mengetahui1Nama || 'Sri Ekowati').toUpperCase(),
-      role: (letter.mengetahui1Jabatan || 'Manager Keuangan').toUpperCase(),
-    },
-    {
-      label: (letter.mengetahui2Label || 'Mengetahui').toUpperCase(),
-      name: (letter.mengetahui2Nama || 'Harijon').toUpperCase(),
-      role: (letter.mengetahui2Jabatan || 'Dir. Keuangan').toUpperCase(),
-    },
-    {
-      label: (letter.menyetujuiLabel || 'Menyetujui').toUpperCase(),
-      name: (letter.menyetujuiNama || 'H. Andi Nursyam Halid').toUpperCase(),
-      role: (letter.menyetujuiJabatan || 'Direktur Utama').toUpperCase(),
-    },
-  ];
+  if (signCols.length > 0) {
+    const lineY = cursorY + 23;
+    const colGap = signCols.length === 2 ? 16 : signCols.length === 3 ? 8 : 4.5;
+    const colW =
+      signCols.length === 1
+        ? 56
+        : signCols.length === 2
+        ? 62
+        : (contentWidth - colGap * (signCols.length - 1)) / signCols.length;
+    const totalBlockW = colW * signCols.length + colGap * (signCols.length - 1);
+    const blockStartX = marginX + (contentWidth - totalBlockW) / 2;
 
-  doc.setLineWidth(0.35);
-  doc.setDrawColor(0, 0, 0);
+    doc.setLineWidth(0.35);
+    doc.setDrawColor(0, 0, 0);
 
-  signCols.forEach((col, idx) => {
-    const colX = marginX + idx * (colW + colGap);
-    const centerX = colX + colW / 2;
+    signCols.forEach((col, idx) => {
+      const colX = blockStartX + idx * (colW + colGap);
+      const centerX = colX + colW / 2;
 
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9.5);
-    doc.text(col.label, centerX, cursorY, { align: 'center' });
-
-    if (col.name) {
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(9.5);
-      const nameLines = doc.splitTextToSize(col.name, colW - 1);
-      const baseNameY = nameLines.length > 1 ? lineY - 1.5 - (nameLines.length - 1) * 3.8 : lineY - 1.8;
-      doc.text(nameLines, centerX, baseNameY, { align: 'center' });
-    }
+      doc.text(col.label, centerX, cursorY, { align: 'center' });
 
-    doc.line(colX, lineY, colX + colW, lineY);
+      if (col.name) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9.5);
+        const nameLines = doc.splitTextToSize(col.name, colW - 1);
+        const baseNameY = nameLines.length > 1 ? lineY - 1.5 - (nameLines.length - 1) * 3.8 : lineY - 1.8;
+        doc.text(nameLines, centerX, baseNameY, { align: 'center' });
+      }
 
-    if (col.role) {
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8.2);
-      const roleLines = doc.splitTextToSize(col.role, colW - 1);
-      doc.text(roleLines, centerX, lineY + 4, { align: 'center' });
-    }
-  });
+      doc.line(colX, lineY, colX + colW, lineY);
+
+      if (col.role) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.2);
+        const roleLines = doc.splitTextToSize(col.role, colW - 1);
+        doc.text(roleLines, centerX, lineY + 4, { align: 'center' });
+      }
+    });
+  }
+
 
   const safeName = (letter.namaKaryawan || 'Template_Kosong')
     .replace(/[^a-zA-Z0-9_-]+/g, '_')
@@ -476,12 +468,27 @@ const generateLeaveLetterPdf = async (letter: EmployeeLeaveLetter) => {
 export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
   onBackToList,
   workers: propWorkers = [],
+  userProfile,
 }) => {
   const [activeTab, setActiveTab] = useState<'editor' | 'history'>('editor');
+  const [historyFilter, setHistoryFilter] = useState<
+    'all' | 'pending' | 'approved' | 'rejected' | 'blank'
+  >('all');
   const [liveWorkers, setLiveWorkers] = useState<Worker[]>(() => {
     const sync = getSynchronizedAttendanceWorkers();
     return propWorkers.length > 0 ? propWorkers : sync;
   });
+  const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>(() =>
+    getLocalAttendanceRecords()
+  );
+  const [isSyncingAttendance, setIsSyncingAttendance] = useState(false);
+  const [isCheckingNewRequests, setIsCheckingNewRequests] = useState(false);
+  const [showAbsentDatesDetail, setShowAbsentDatesDetail] = useState(false);
+  const [showShareModal, setShowShareModal] = useState(false);
+  const [isLinkCopied, setIsLinkCopied] = useState(false);
+  const [rejectingLetterId, setRejectingLetterId] = useState<string | null>(null);
+  const [rejectReasonDraft, setRejectReasonDraft] = useState('');
+
   const [letters, setLetters] = useState<EmployeeLeaveLetter[]>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_KEY_LEAVE_LETTERS);
@@ -500,6 +507,8 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
   const [statusMessage, setStatusMessage] = useState('');
   const [isExportingPdf, setIsExportingPdf] = useState(false);
 
+  const shareLeaveUrl = useMemo(() => getPublicLeaveFormLink(), []);
+
   // Sync workers live when employee data or Jabatan changes in Absensi/Kelola Karyawan
   useEffect(() => {
     if (propWorkers && propWorkers.length > 0) {
@@ -516,20 +525,109 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
         setLiveWorkers(getSynchronizedAttendanceWorkers());
       }
     };
+    const handleAttendanceUpdated = (ev: any) => {
+      const incoming = ev?.detail?.attendanceRecords;
+      if (Array.isArray(incoming)) {
+        setAttendanceRecords(incoming);
+      } else {
+        setAttendanceRecords(getLocalAttendanceRecords());
+      }
+    };
     window.addEventListener('nmsa-workers-updated', handleWorkersUpdated as EventListener);
+    window.addEventListener('nmsa-attendance-updated', handleAttendanceUpdated as EventListener);
     return () => {
       window.removeEventListener('nmsa-workers-updated', handleWorkersUpdated as EventListener);
+      window.removeEventListener('nmsa-attendance-updated', handleAttendanceUpdated as EventListener);
     };
   }, []);
 
-  // Sync letters from Firestore & Server on mount
+  // Sync daily attendance records once on mount (lightweight, reuses Firestore cache/state)
+  const refreshAttendanceSync = async (showNotice = false) => {
+    setIsSyncingAttendance(true);
+    try {
+      const cloudRes = await loadAttendanceFromFirestore().catch(() => null);
+      if (cloudRes?.attendanceRecords && cloudRes.attendanceRecords.length > 0) {
+        setAttendanceRecords(cloudRes.attendanceRecords);
+        try {
+          localStorage.setItem(
+            'absensi_uang_makan_records',
+            JSON.stringify(cloudRes.attendanceRecords)
+          );
+        } catch (_) {}
+        if (showNotice) {
+          showToast(
+            `Data Absensi Harian disinkronkan (${cloudRes.attendanceRecords.length} karyawan).`
+          );
+        }
+      } else {
+        const local = getLocalAttendanceRecords();
+        setAttendanceRecords(local);
+        if (showNotice) {
+          showToast(
+            local.length > 0
+              ? `Menggunakan cache lokal Absensi Harian (${local.length} karyawan).`
+              : 'Belum ada catatan Absensi Harian tersimpan.'
+          );
+        }
+      }
+    } finally {
+      setIsSyncingAttendance(false);
+    }
+  };
+
+  // Sync letters from Firestore & Server on mount (including employee_link submissions)
+  const refreshLeaveRequests = async (showNotice = false) => {
+    setIsCheckingNewRequests(true);
+    try {
+      const loaded = await loadLeaveLettersFromFirestore().catch(() => null);
+      if (Array.isArray(loaded)) {
+        const prevIds = new Set(letters.map((l) => l.id));
+        const hasNewServerSubmissions = loaded.some(
+          (l) => l.source === 'employee_link' && !prevIds.has(l.id)
+        );
+        setLetters(loaded);
+        if (hasNewServerSubmissions) {
+          saveLeaveLettersToFirestore(loaded).catch(() => {});
+        }
+        if (showNotice) {
+          const pending = loaded.filter((l) => l.status === 'Menunggu Persetujuan').length;
+          showToast(
+            pending > 0
+              ? `Ditemukan ${pending} pengajuan cuti menunggu persetujuan admin.`
+              : 'Daftar pengajuan cuti sudah paling baru.'
+          );
+        }
+      }
+    } finally {
+      setIsCheckingNewRequests(false);
+    }
+  };
+
   useEffect(() => {
     let active = true;
     loadLeaveLettersFromFirestore()
       .then((loaded) => {
-        if (active && Array.isArray(loaded)) {
-          setLetters(loaded);
+        if (!active || !Array.isArray(loaded)) return;
+        setLetters(loaded);
+        const pendingFromLink = loaded.filter(
+          (l) => l.source === 'employee_link' && l.status === 'Menunggu Persetujuan'
+        );
+        if (pendingFromLink.length > 0) {
+          // Ensure employee submissions from server are also backed up to Firestore
+          saveLeaveLettersToFirestore(loaded).catch(() => {});
         }
+      })
+      .catch(() => {});
+
+    // Read local attendance immediately and refresh once from Firestore
+    const localAtt = getLocalAttendanceRecords();
+    if (localAtt.length > 0) {
+      setAttendanceRecords(localAtt);
+    }
+    loadAttendanceFromFirestore()
+      .then((res) => {
+        if (!active || !res?.attendanceRecords?.length) return;
+        setAttendanceRecords(res.attendanceRecords);
       })
       .catch(() => {});
 
@@ -579,6 +677,14 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
     }, 5000);
   };
 
+  const pendingApprovalCount = useMemo(
+    () => letters.filter((l) => !l.isBlankTemplate && l.status === 'Menunggu Persetujuan').length,
+    [letters]
+  );
+
+  const activeSignerFlags = useMemo(() => getSignerFlags(draft), [draft]);
+  const activeSignerCount = useMemo(() => getActiveLeaveSigners(draft).length, [draft]);
+
   const targetYear = useMemo(() => {
     const ref = draft.tanggalMulai || draft.tanggalSurat || new Date().toISOString().slice(0, 10);
     return ref.slice(0, 4) || String(new Date().getFullYear());
@@ -594,57 +700,43 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
     return countWorkingDaysMonFri(draft.tanggalMulai, draft.tanggalSelesai);
   }, [draft.isBlankTemplate, draft.tanggalMulai, draft.tanggalSelesai]);
 
-  // Automatic annual leave summary for the active employee & year
+  const matchedDraftWorker = useMemo(() => {
+    const norm = normalizePersonName(draft.namaKaryawan || '');
+    if (!norm) return null;
+    return hoWorkers.find((w) => normalizePersonName(w.name) === norm) || null;
+  }, [hoWorkers, draft.namaKaryawan]);
+
+  // Automatic annual leave summary synced with approved letters AND daily attendance unexcused absences
   const annualLeaveStats = useMemo(() => {
-    const quota = Number(draft.jatahCutiTahunan) > 0 ? Number(draft.jatahCutiTahunan) : DEFAULT_ANNUAL_LEAVE_QUOTA;
-    const normApplicant = normalizePersonName(draft.namaKaryawan || '');
-
-    let usedDaysThisYear = 0;
-    let usedLettersCount = 0;
-
-    if (normApplicant) {
-      letters.forEach((l) => {
-        if (!l || l.id === draft.id || l.isBlankTemplate || l.status === 'Ditolak') return;
-        const lYear = (l.tanggalMulai || l.tanggalSurat || '').slice(0, 4);
-        if (lYear !== targetYear) return;
-        if (normalizePersonName(l.namaKaryawan || '') !== normApplicant) return;
-
-        const daysTaken =
-          typeof l.jumlahHariCuti === 'number' && l.jumlahHariCuti > 0
-            ? l.jumlahHariCuti
-            : countWorkingDaysMonFri(l.tanggalMulai, l.tanggalSelesai);
-        usedDaysThisYear += daysTaken;
-        usedLettersCount += 1;
-      });
-    }
-
     const requestDays = draft.isBlankTemplate
       ? 0
       : typeof draft.jumlahHariCuti === 'number' && draft.jumlahHariCuti >= 0
       ? draft.jumlahHariCuti
       : computedWorkingDays;
 
-    const rawRemaining = quota - usedDaysThisYear - requestDays;
-    const clampedRemaining = Math.max(0, rawRemaining);
-
-    return {
-      quota,
-      usedDaysThisYear,
-      usedLettersCount,
+    return computeAnnualLeaveSummary({
+      worker: matchedDraftWorker,
+      workerName: draft.namaKaryawan || '',
+      year: targetYear,
+      quota: Number(draft.jatahCutiTahunan) > 0 ? Number(draft.jatahCutiTahunan) : DEFAULT_ANNUAL_LEAVE_QUOTA,
       requestDays,
-      rawRemaining,
-      clampedRemaining,
-    };
+      leaveLetters: letters,
+      attendanceRecords,
+      excludeLetterId: draft.id,
+    });
   }, [
     draft.id,
     draft.isBlankTemplate,
     draft.namaKaryawan,
     draft.jatahCutiTahunan,
     draft.jumlahHariCuti,
+    matchedDraftWorker,
     computedWorkingDays,
     letters,
+    attendanceRecords,
     targetYear,
   ]);
+
 
   // Auto-sync sisaCuti when autoCalculateSisaCuti is enabled
   useEffect(() => {
@@ -773,9 +865,11 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
         !draft.isBlankTemplate && draft.autoCalculateSisaCuti !== false
           ? String(annualLeaveStats.clampedRemaining)
           : draft.sisaCuti,
+      absenTanpaKeteranganDays: annualLeaveStats.absenTanpaKeteranganDays,
+      absenTanpaKeteranganDates: annualLeaveStats.absenTanpaKeteranganDates,
       updatedAt: nowIso,
       createdAt: draft.createdAt || nowIso,
-      status: draft.isBlankTemplate ? 'Draft' : draft.status || 'Diajukan',
+      status: draft.isBlankTemplate ? 'Draft' : draft.status || 'Disetujui',
     };
     const existsIdx = letters.findIndex((l) => l.id === record.id);
     const updatedList =
@@ -790,6 +884,95 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
       `Surat Permohonan Cuti ${record.namaKaryawan || 'Template Kosong'} tersimpan (Sisa cuti ${targetYear}: ${record.sisaCuti} Hari).`
     );
   };
+
+  const handleApproveLetter = (item: EmployeeLeaveLetter) => {
+    const itemYear = (item.tanggalMulai || item.tanggalSurat || new Date().toISOString().slice(0, 10)).slice(0, 4);
+    const matched = hoWorkers.find(
+      (w) => normalizePersonName(w.name) === normalizePersonName(item.namaKaryawan || '')
+    );
+    const reqDays =
+      typeof item.jumlahHariCuti === 'number' && item.jumlahHariCuti > 0
+        ? item.jumlahHariCuti
+        : countWorkingDaysMonFri(item.tanggalMulai, item.tanggalSelesai);
+    const summary = computeAnnualLeaveSummary({
+      worker: matched,
+      workerName: item.namaKaryawan,
+      year: itemYear,
+      quota: item.jatahCutiTahunan || DEFAULT_ANNUAL_LEAVE_QUOTA,
+      requestDays: reqDays,
+      leaveLetters: letters,
+      attendanceRecords,
+      excludeLetterId: item.id,
+    });
+    const nowIso = new Date().toISOString();
+    const approverName = String(userProfile?.name || userProfile?.email || 'Admin').trim();
+    const approved: EmployeeLeaveLetter = {
+      ...item,
+      status: 'Disetujui',
+      jumlahHariCuti: reqDays,
+      sisaCuti: String(summary.clampedRemaining),
+      absenTanpaKeteranganDays: summary.absenTanpaKeteranganDays,
+      absenTanpaKeteranganDates: summary.absenTanpaKeteranganDates,
+      approvedAt: nowIso,
+      approvedBy: approverName,
+      rejectionReason: undefined,
+      rejectedAt: undefined,
+      updatedAt: nowIso,
+    };
+    const updatedList = letters.map((l) => (l.id === item.id ? approved : l));
+    setLetters(updatedList);
+    if (draft.id === item.id) setDraft(approved);
+    saveLeaveLettersToFirestore(updatedList).catch(() => {});
+    showToast(
+      `Pengajuan cuti ${approved.namaKaryawan} (${reqDays} hari) disetujui. Sisa cuti ${itemYear}: ${approved.sisaCuti} Hari.`
+    );
+  };
+
+  const handleConfirmRejectLetter = (item: EmployeeLeaveLetter) => {
+    const nowIso = new Date().toISOString();
+    const rejected: EmployeeLeaveLetter = {
+      ...item,
+      status: 'Ditolak',
+      rejectedAt: nowIso,
+      rejectionReason: rejectReasonDraft.trim() || undefined,
+      updatedAt: nowIso,
+    };
+    const updatedList = letters.map((l) => (l.id === item.id ? rejected : l));
+    setLetters(updatedList);
+    if (draft.id === item.id) setDraft(rejected);
+    setRejectingLetterId(null);
+    setRejectReasonDraft('');
+    saveLeaveLettersToFirestore(updatedList).catch(() => {});
+    showToast(`Pengajuan cuti ${rejected.namaKaryawan} ditolak (tidak memotong cuti tahunan).`);
+  };
+
+  const handleCopyShareLink = () => {
+    navigator.clipboard.writeText(shareLeaveUrl).catch(() => {});
+    setIsLinkCopied(true);
+    setTimeout(() => setIsLinkCopied(false), 2500);
+  };
+
+  const handleToggleSignerFlag = (
+    key: 'showPemohonTtd' | 'showMengetahui1' | 'showMengetahui2' | 'showMenyetujui',
+    checked: boolean
+  ) => {
+    setDraft((prev) => {
+      const currentFlags = getSignerFlags(prev);
+      const nextFlags = { ...currentFlags, [key]: checked };
+      const count = [
+        nextFlags.showPemohonTtd,
+        nextFlags.showMengetahui1,
+        nextFlags.showMengetahui2,
+        nextFlags.showMenyetujui,
+      ].filter(Boolean).length as 0 | 1 | 2 | 3 | 4;
+      return {
+        ...prev,
+        ...nextFlags,
+        signerCount: count,
+      };
+    });
+  };
+
 
   const handleCreateNew = () => {
     setDraft(createFilledDraft(letters));
@@ -851,13 +1034,18 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
 
   const filteredHistory = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return letters;
-    return letters.filter((l) =>
-      [l.nomorSurat, l.namaKaryawan, l.jabatanPemohon, l.divisi, l.alasanCuti, l.namaRekanPengganti]
+    return letters.filter((l) => {
+      if (historyFilter === 'pending' && l.status !== 'Menunggu Persetujuan') return false;
+      if (historyFilter === 'approved' && l.status !== 'Disetujui' && l.status !== 'Selesai' && !(l.status === 'Diajukan' && l.source !== 'employee_link')) return false;
+      if (historyFilter === 'rejected' && l.status !== 'Ditolak') return false;
+      if (historyFilter === 'blank' && !l.isBlankTemplate) return false;
+      if (!q) return true;
+      return [l.nomorSurat, l.namaKaryawan, l.jabatanPemohon, l.divisi, l.alasanCuti, l.namaRekanPengganti]
         .filter(Boolean)
-        .some((v) => String(v).toLowerCase().includes(q))
-    );
-  }, [letters, searchQuery]);
+        .some((v) => String(v).toLowerCase().includes(q));
+    });
+  }, [letters, searchQuery, historyFilter]);
+
 
   return (
     <div className="space-y-4">
@@ -912,8 +1100,22 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
             >
               <History size={14} />
               Riwayat ({letters.length})
+              {pendingApprovalCount > 0 && (
+                <span className="ml-0.5 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-white text-[10px] font-bold">
+                  {pendingApprovalCount}
+                </span>
+              )}
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setShowShareModal(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm transition-colors"
+          >
+            <Share2 size={14} />
+            Bagikan Link Cuti
+          </button>
 
           <button
             type="button"
@@ -935,6 +1137,29 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Banner Notice Pending Employee Requests */}
+      {pendingApprovalCount > 0 && activeTab === 'editor' && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium">
+          <span className="flex items-center gap-2">
+            <Clock size={15} className="shrink-0 text-amber-600" />
+            <span>
+              Ada <strong>{pendingApprovalCount} pengajuan cuti dari karyawan</strong> yang menunggu persetujuan admin sebelum memotong jatah cuti tahunan.
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setHistoryFilter('pending');
+              setActiveTab('history');
+            }}
+            className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold transition-colors"
+          >
+            Tinjau Sekarang
+          </button>
+        </div>
+      )}
+
 
       {/* Status Notification */}
       {statusMessage && (
@@ -1153,28 +1378,40 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                 </div>
               </div>
 
-              {/* Kartu Rekap Jatah Cuti Otomatis */}
+              {/* Kartu Rekap Jatah Cuti Otomatis (Tersinkronisasi dengan Absensi Harian) */}
               {!draft.isBlankTemplate && (
-                <div className="rounded-xl bg-white border border-amber-200 p-3 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
+                <div className="rounded-xl bg-white border border-amber-200 p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] font-bold text-stone-700 flex items-center gap-1.5">
                       <Briefcase size={13} className="text-amber-700" />
-                      Rekap Cuti Otomatis Tahun {targetYear}
+                      Rekap Cuti &amp; Absen Tahun {targetYear}
                     </span>
-                    <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-stone-600 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={draft.autoCalculateSisaCuti !== false}
-                        onChange={(e) =>
-                          setDraft({ ...draft, autoCalculateSisaCuti: e.target.checked })
-                        }
-                        className="rounded border-stone-300 text-amber-600 focus:ring-amber-500"
-                      />
-                      Hitung Otomatis
-                    </label>
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => refreshAttendanceSync(true)}
+                        disabled={isSyncingAttendance}
+                        className="inline-flex items-center gap-1 text-[10px] font-semibold text-stone-600 hover:text-amber-700 transition-colors"
+                        title="Sinkronkan ulang data Absensi Harian"
+                      >
+                        <RefreshCw size={11} className={isSyncingAttendance ? 'animate-spin' : ''} />
+                        Sinkron Absen
+                      </button>
+                      <label className="inline-flex items-center gap-1 text-[11px] font-semibold text-stone-600 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={draft.autoCalculateSisaCuti !== false}
+                          onChange={(e) =>
+                            setDraft({ ...draft, autoCalculateSisaCuti: e.target.checked })
+                          }
+                          className="rounded border-stone-300 text-amber-600 focus:ring-amber-500"
+                        />
+                        Otomatis
+                      </label>
+                    </div>
                   </div>
 
-                  <div className="grid grid-cols-4 gap-2 text-center">
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 text-center">
                     <div className="bg-stone-50 border border-stone-200 rounded-lg p-2">
                       <div className="text-[10px] text-stone-500 font-semibold">Jatah/Thn</div>
                       <input
@@ -1192,9 +1429,9 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                       />
                     </div>
                     <div className="bg-stone-50 border border-stone-200 rounded-lg p-2">
-                      <div className="text-[10px] text-stone-500 font-semibold">Sudah Cuti</div>
+                      <div className="text-[10px] text-stone-500 font-semibold">Cuti Sah</div>
                       <div className="font-bold text-xs text-stone-900 mt-0.5">
-                        {annualLeaveStats.usedDaysThisYear} Hari
+                        {annualLeaveStats.usedLeaveDays} Hari
                       </div>
                       {annualLeaveStats.usedLettersCount > 0 && (
                         <div className="text-[9px] text-stone-400">
@@ -1202,6 +1439,26 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                         </div>
                       )}
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowAbsentDatesDetail((v) => !v)}
+                      className={`border rounded-lg p-2 text-center transition-colors ${
+                        annualLeaveStats.absenTanpaKeteranganDays + annualLeaveStats.manualCutiAbsenDays > 0
+                          ? 'bg-rose-50 border-rose-200 hover:border-rose-300 cursor-pointer'
+                          : 'bg-stone-50 border-stone-200'
+                      }`}
+                      title="Klik untuk melihat rincian tanggal absen tanpa keterangan dari Absensi Harian"
+                    >
+                      <div className="text-[10px] text-rose-700 font-semibold">Potong Absen</div>
+                      <div className="font-bold text-xs text-rose-800 mt-0.5">
+                        {annualLeaveStats.absenTanpaKeteranganDays + annualLeaveStats.manualCutiAbsenDays} Hari
+                      </div>
+                      {annualLeaveStats.absenTanpaKeteranganDays > 0 && (
+                        <div className="text-[9px] text-rose-600">
+                          (tanpa ket.)
+                        </div>
+                      )}
+                    </button>
                     <div className="bg-amber-50 border border-amber-200 rounded-lg p-2">
                       <div className="text-[10px] text-amber-800 font-semibold">Pengajuan</div>
                       <input
@@ -1220,7 +1477,7 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                       />
                     </div>
                     <div
-                      className={`border rounded-lg p-2 ${
+                      className={`col-span-2 sm:col-span-1 border rounded-lg p-2 ${
                         annualLeaveStats.rawRemaining < 0
                           ? 'bg-rose-50 border-rose-300'
                           : 'bg-emerald-50 border-emerald-200'
@@ -1243,6 +1500,43 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                     </div>
                   </div>
 
+                  {showAbsentDatesDetail &&
+                    (annualLeaveStats.absenTanpaKeteranganDays > 0 ||
+                      annualLeaveStats.manualCutiAbsenDays > 0) && (
+                      <div className="bg-rose-50/70 border border-rose-200 rounded-lg p-2.5 text-[11px] space-y-1.5">
+                        {annualLeaveStats.absenTanpaKeteranganDays > 0 && (
+                          <div>
+                            <span className="font-bold text-rose-800">
+                              Absen tanpa keterangan izin/sakit ({annualLeaveStats.absenTanpaKeteranganDays} hari):
+                            </span>{' '}
+                            <span className="text-rose-700">
+                              {annualLeaveStats.absenTanpaKeteranganDates
+                                .map((d) => formatDateDdMmYyyy(d))
+                                .join(', ')}
+                            </span>
+                          </div>
+                        )}
+                        {annualLeaveStats.manualCutiAbsenDays > 0 && (
+                          <div>
+                            <span className="font-bold text-violet-800">
+                              Ditandai Cuti di Absensi Harian ({annualLeaveStats.manualCutiAbsenDays} hari):
+                            </span>{' '}
+                            <span className="text-violet-700">
+                              {annualLeaveStats.manualCutiAbsenDates
+                                .map((d) => formatDateDdMmYyyy(d))
+                                .join(', ')}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                  {annualLeaveStats.pendingLettersCount > 0 && (
+                    <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                      Terdapat <strong>{annualLeaveStats.pendingLettersCount} pengajuan</strong> karyawan ini yang masih menunggu persetujuan (belum memotong sisa cuti).
+                    </div>
+                  )}
+
                   {annualLeaveStats.rawRemaining < 0 && (
                     <div className="flex items-center gap-1.5 text-[11px] text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5 font-medium">
                       <AlertTriangle size={13} className="shrink-0" />
@@ -1254,6 +1548,7 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                   )}
                 </div>
               )}
+
 
               <div>
                 <label className="block text-[11px] font-semibold text-stone-600 mb-1">
@@ -1340,18 +1635,21 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
               </div>
             </div>
 
-            {/* Opsi Kop Surat & Penandatangan (Collapsible) */}
+            {/* Opsi Kop Surat & Penandatangan Fleksibel (0 / 1 / 2 / 3 / 4) */}
             <div className="border border-stone-200 rounded-xl overflow-hidden">
               <button
                 type="button"
                 onClick={() => setShowSignersEditor((v) => !v)}
                 className="w-full flex items-center justify-between px-3.5 py-2.5 bg-stone-50 hover:bg-stone-100 text-xs font-bold text-stone-700"
               >
-                <span>Pengaturan Kop Surat &amp; 4 Penandatangan (Format F1)</span>
+                <span>
+                  Pengaturan Kop Surat &amp; Penandatangan (
+                  {activeSignerCount === 0 ? 'Tanpa TTD' : `${activeSignerCount} Penandatangan`})
+                </span>
                 {showSignersEditor ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
               </button>
               {showSignersEditor && (
-                <div className="p-3.5 space-y-3 bg-white border-t border-stone-200 text-xs">
+                <div className="p-3.5 space-y-3.5 bg-white border-t border-stone-200 text-xs">
                   <div className="flex flex-wrap gap-4">
                     <label className="inline-flex items-center gap-2 cursor-pointer font-medium text-stone-700">
                       <input
@@ -1362,94 +1660,194 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                       />
                       Tampilkan Kop Surat Resmi PT. NMSA
                     </label>
-                    <label className="inline-flex items-center gap-2 cursor-pointer font-medium text-stone-700">
-                      <input
-                        type="checkbox"
-                        checked={draft.tampilkanNamaPemohonDiTtd !== false}
-                        onChange={(e) =>
-                          setDraft({ ...draft, tampilkanNamaPemohonDiTtd: e.target.checked })
-                        }
-                        className="rounded border-stone-300 text-amber-600 focus:ring-amber-500"
-                      />
-                      Cetak Nama &amp; Jabatan Pemohon di TTD
-                    </label>
+                    {activeSignerFlags.showPemohonTtd && (
+                      <label className="inline-flex items-center gap-2 cursor-pointer font-medium text-stone-700">
+                        <input
+                          type="checkbox"
+                          checked={draft.tampilkanNamaPemohonDiTtd !== false}
+                          onChange={(e) =>
+                            setDraft({ ...draft, tampilkanNamaPemohonDiTtd: e.target.checked })
+                          }
+                          className="rounded border-stone-300 text-amber-600 focus:ring-amber-500"
+                        />
+                        Cetak Nama &amp; Jabatan Pemohon di TTD
+                      </label>
+                    )}
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-stone-500 mb-1">
-                        Mengetahui 1 (Nama)
-                      </label>
-                      <input
-                        type="text"
-                        value={draft.mengetahui1Nama || ''}
-                        onChange={(e) => setDraft({ ...draft, mengetahui1Nama: e.target.value })}
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-stone-200 text-xs"
-                      />
+                  {/* Quick Selector: 0, 1, 2, 3, or 4 Penandatangan */}
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold text-stone-600">
+                      Jumlah Kolom Tanda Tangan
                     </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-stone-500 mb-1">
-                        Mengetahui 1 (Jabatan)
-                      </label>
-                      <input
-                        type="text"
-                        value={draft.mengetahui1Jabatan || ''}
-                        onChange={(e) =>
-                          setDraft({ ...draft, mengetahui1Jabatan: e.target.value })
-                        }
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-stone-200 text-xs"
-                      />
+                    <div className="grid grid-cols-5 gap-1.5">
+                      {([0, 1, 2, 3, 4] as const).map((cnt) => (
+                        <button
+                          key={cnt}
+                          type="button"
+                          onClick={() => setDraft((prev) => applySignerCountPreset(prev, cnt))}
+                          className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition-colors ${
+                            activeSignerCount === cnt
+                              ? 'bg-amber-600 border-amber-600 text-white shadow-sm'
+                              : 'bg-stone-50 border-stone-200 text-stone-700 hover:bg-stone-100'
+                          }`}
+                        >
+                          {cnt === 0 ? 'Hilangkan' : `${cnt} Org`}
+                        </button>
+                      ))}
                     </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-stone-500 mb-1">
-                        Mengetahui 2 (Nama)
-                      </label>
-                      <input
-                        type="text"
-                        value={draft.mengetahui2Nama || ''}
-                        onChange={(e) => setDraft({ ...draft, mengetahui2Nama: e.target.value })}
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-stone-200 text-xs"
-                      />
+                  </div>
+
+                  {/* Per-Signer Toggles & Inputs */}
+                  <div className="space-y-2.5 pt-1 border-t border-stone-100">
+                    <div className="text-[11px] font-semibold text-stone-500">
+                      Atur masing-masing penandatangan:
                     </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-stone-500 mb-1">
-                        Mengetahui 2 (Jabatan)
+
+                    {/* Pemohon */}
+                    <div className="rounded-lg border border-stone-200 p-2.5 bg-stone-50/50 space-y-2">
+                      <label className="inline-flex items-center gap-2 font-bold text-stone-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={activeSignerFlags.showPemohonTtd}
+                          onChange={(e) => handleToggleSignerFlag('showPemohonTtd', e.target.checked)}
+                          className="rounded border-stone-300 text-amber-600 focus:ring-amber-500"
+                        />
+                        Slot 1: Pemohon (Otomatis dari Nama Karyawan)
                       </label>
-                      <input
-                        type="text"
-                        value={draft.mengetahui2Jabatan || ''}
-                        onChange={(e) =>
-                          setDraft({ ...draft, mengetahui2Jabatan: e.target.value })
-                        }
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-stone-200 text-xs"
-                      />
+                      {activeSignerFlags.showPemohonTtd && (
+                        <input
+                          type="text"
+                          value={draft.labelPemohon || 'Pemohon'}
+                          onChange={(e) => setDraft({ ...draft, labelPemohon: e.target.value })}
+                          placeholder="Label kolom (misal: Pemohon)"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-stone-200 bg-white text-xs"
+                        />
+                      )}
                     </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-stone-500 mb-1">
-                        Menyetujui (Nama)
+
+                    {/* Mengetahui 1 */}
+                    <div className="rounded-lg border border-stone-200 p-2.5 bg-stone-50/50 space-y-2">
+                      <label className="inline-flex items-center gap-2 font-bold text-stone-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={activeSignerFlags.showMengetahui1}
+                          onChange={(e) => handleToggleSignerFlag('showMengetahui1', e.target.checked)}
+                          className="rounded border-stone-300 text-amber-600 focus:ring-amber-500"
+                        />
+                        Slot 2: Mengetahui 1
                       </label>
-                      <input
-                        type="text"
-                        value={draft.menyetujuiNama || ''}
-                        onChange={(e) => setDraft({ ...draft, menyetujuiNama: e.target.value })}
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-stone-200 text-xs"
-                      />
+                      {activeSignerFlags.showMengetahui1 && (
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <input
+                            type="text"
+                            value={draft.mengetahui1Label || 'Mengetahui'}
+                            onChange={(e) => setDraft({ ...draft, mengetahui1Label: e.target.value })}
+                            placeholder="Label"
+                            className="px-2.5 py-1.5 rounded-lg border border-stone-200 bg-white text-xs"
+                          />
+                          <input
+                            type="text"
+                            value={draft.mengetahui1Nama || ''}
+                            onChange={(e) => setDraft({ ...draft, mengetahui1Nama: e.target.value })}
+                            placeholder="Nama"
+                            className="px-2.5 py-1.5 rounded-lg border border-stone-200 bg-white text-xs"
+                          />
+                          <input
+                            type="text"
+                            value={draft.mengetahui1Jabatan || ''}
+                            onChange={(e) =>
+                              setDraft({ ...draft, mengetahui1Jabatan: e.target.value })
+                            }
+                            placeholder="Jabatan"
+                            className="px-2.5 py-1.5 rounded-lg border border-stone-200 bg-white text-xs"
+                          />
+                        </div>
+                      )}
                     </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-stone-500 mb-1">
-                        Menyetujui (Jabatan)
+
+                    {/* Mengetahui 2 */}
+                    <div className="rounded-lg border border-stone-200 p-2.5 bg-stone-50/50 space-y-2">
+                      <label className="inline-flex items-center gap-2 font-bold text-stone-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={activeSignerFlags.showMengetahui2}
+                          onChange={(e) => handleToggleSignerFlag('showMengetahui2', e.target.checked)}
+                          className="rounded border-stone-300 text-amber-600 focus:ring-amber-500"
+                        />
+                        Slot 3: Mengetahui 2
                       </label>
-                      <input
-                        type="text"
-                        value={draft.menyetujuiJabatan || ''}
-                        onChange={(e) => setDraft({ ...draft, menyetujuiJabatan: e.target.value })}
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-stone-200 text-xs"
-                      />
+                      {activeSignerFlags.showMengetahui2 && (
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <input
+                            type="text"
+                            value={draft.mengetahui2Label || 'Mengetahui'}
+                            onChange={(e) => setDraft({ ...draft, mengetahui2Label: e.target.value })}
+                            placeholder="Label"
+                            className="px-2.5 py-1.5 rounded-lg border border-stone-200 bg-white text-xs"
+                          />
+                          <input
+                            type="text"
+                            value={draft.mengetahui2Nama || ''}
+                            onChange={(e) => setDraft({ ...draft, mengetahui2Nama: e.target.value })}
+                            placeholder="Nama"
+                            className="px-2.5 py-1.5 rounded-lg border border-stone-200 bg-white text-xs"
+                          />
+                          <input
+                            type="text"
+                            value={draft.mengetahui2Jabatan || ''}
+                            onChange={(e) =>
+                              setDraft({ ...draft, mengetahui2Jabatan: e.target.value })
+                            }
+                            placeholder="Jabatan"
+                            className="px-2.5 py-1.5 rounded-lg border border-stone-200 bg-white text-xs"
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Menyetujui */}
+                    <div className="rounded-lg border border-stone-200 p-2.5 bg-stone-50/50 space-y-2">
+                      <label className="inline-flex items-center gap-2 font-bold text-stone-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={activeSignerFlags.showMenyetujui}
+                          onChange={(e) => handleToggleSignerFlag('showMenyetujui', e.target.checked)}
+                          className="rounded border-stone-300 text-amber-600 focus:ring-amber-500"
+                        />
+                        Slot 4: Menyetujui
+                      </label>
+                      {activeSignerFlags.showMenyetujui && (
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <input
+                            type="text"
+                            value={draft.menyetujuiLabel || 'Menyetujui'}
+                            onChange={(e) => setDraft({ ...draft, menyetujuiLabel: e.target.value })}
+                            placeholder="Label"
+                            className="px-2.5 py-1.5 rounded-lg border border-stone-200 bg-white text-xs"
+                          />
+                          <input
+                            type="text"
+                            value={draft.menyetujuiNama || ''}
+                            onChange={(e) => setDraft({ ...draft, menyetujuiNama: e.target.value })}
+                            placeholder="Nama"
+                            className="px-2.5 py-1.5 rounded-lg border border-stone-200 bg-white text-xs"
+                          />
+                          <input
+                            type="text"
+                            value={draft.menyetujuiJabatan || ''}
+                            onChange={(e) => setDraft({ ...draft, menyetujuiJabatan: e.target.value })}
+                            placeholder="Jabatan"
+                            className="px-2.5 py-1.5 rounded-lg border border-stone-200 bg-white text-xs"
+                          />
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
               )}
             </div>
+
 
             {/* Action Buttons */}
             <div className="flex flex-wrap items-center gap-2 pt-2">
@@ -1477,7 +1875,12 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
             <div className="flex items-center justify-between gap-3 mb-3">
               <div className="flex items-center gap-2 text-xs font-bold text-stone-700">
                 <Sparkles size={14} className="text-amber-600" />
-                Pratinjau Kertas A4 (Tanda Tangan Gaya F1)
+                Pratinjau Kertas A4 (
+                {activeSignerCount === 0
+                  ? 'Tanpa Tanda Tangan'
+                  : `${activeSignerCount} Penandatangan`}
+                )
+
               </div>
               <div className="flex items-center gap-1.5">
                 <button
@@ -1517,7 +1920,7 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
         </div>
       )}
 
-      {/* TAB 2: RIWAYAT SURAT CUTI */}
+      {/* TAB 2: RIWAYAT & PERSETUJUAN SURAT CUTI */}
       {activeTab === 'history' && (
         <div className="bg-white border border-stone-200 rounded-2xl p-4 sm:p-5 shadow-sm space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1534,24 +1937,65 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                 className="w-full pl-9 pr-3 py-2 rounded-xl border border-stone-200 text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
               />
             </div>
-            <button
-              type="button"
-              onClick={handleCreateNew}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shadow-sm"
-            >
-              <Plus size={14} />
-              Buat Surat Cuti Baru
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => refreshLeaveRequests(true)}
+                disabled={isCheckingNewRequests}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-stone-200 bg-stone-50 hover:bg-stone-100 text-stone-700 text-xs font-semibold"
+              >
+                <RefreshCw size={13} className={isCheckingNewRequests ? 'animate-spin' : ''} />
+                Cek Pengajuan Baru
+              </button>
+              <button
+                type="button"
+                onClick={handleCreateNew}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shadow-sm"
+              >
+                <Plus size={14} />
+                Buat Surat Cuti Baru
+              </button>
+            </div>
+          </div>
+
+          {/* Filter Pills */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'all', label: `Semua (${letters.length})` },
+                { id: 'pending', label: `Menunggu Persetujuan (${pendingApprovalCount})` },
+                { id: 'approved', label: 'Disetujui' },
+                { id: 'rejected', label: 'Ditolak' },
+                { id: 'blank', label: 'Template Kosong' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setHistoryFilter(tab.id)}
+                className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-colors ${
+                  historyFilter === tab.id
+                    ? tab.id === 'pending'
+                      ? 'bg-amber-600 border-amber-600 text-white'
+                      : 'bg-stone-900 border-stone-900 text-white'
+                    : tab.id === 'pending' && pendingApprovalCount > 0
+                    ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
+                    : 'bg-stone-50 border-stone-200 text-stone-600 hover:bg-stone-100'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
           </div>
 
           {filteredHistory.length === 0 ? (
             <div className="py-12 text-center border border-dashed border-stone-200 rounded-2xl bg-stone-50/50">
               <CalendarCheck size={32} className="mx-auto text-stone-300 mb-2" />
               <p className="text-sm font-semibold text-stone-700">
-                Belum ada riwayat surat permohonan cuti tersimpan
+                Tidak ada surat cuti pada filter ini
               </p>
               <p className="text-xs text-stone-500 mt-1">
-                Buat dan simpan pengajuan cuti karyawan atau template kosong pada tab Formulir &amp; Pratinjau.
+                Pengajuan mandiri dari karyawan akan otomatis muncul di filter Menunggu Persetujuan.
               </p>
             </div>
           ) : (
@@ -1567,10 +2011,27 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                   typeof item.jumlahHariCuti === 'number' && item.jumlahHariCuti > 0
                     ? item.jumlahHariCuti
                     : countWorkingDaysMonFri(item.tanggalMulai, item.tanggalSelesai);
+                const isPending = item.status === 'Menunggu Persetujuan';
+                const isRejected = item.status === 'Ditolak';
+                const isApproved = item.status === 'Disetujui' || item.status === 'Selesai';
+                const statusBadge = isPending
+                  ? { label: 'Menunggu Persetujuan', cls: 'bg-amber-100 text-amber-900 border-amber-300' }
+                  : isRejected
+                  ? { label: 'Ditolak', cls: 'bg-rose-100 text-rose-800 border-rose-200' }
+                  : isApproved
+                  ? { label: 'Disetujui', cls: 'bg-emerald-100 text-emerald-800 border-emerald-200' }
+                  : item.isBlankTemplate
+                  ? { label: 'Template', cls: 'bg-stone-100 text-stone-700 border-stone-200' }
+                  : { label: item.status || 'Diajukan', cls: 'bg-blue-50 text-blue-800 border-blue-200' };
+
                 return (
                   <div
                     key={item.id}
-                    className="rounded-xl border border-stone-200 p-4 bg-white hover:border-amber-300 transition-colors flex flex-col justify-between gap-3"
+                    className={`rounded-xl border p-4 bg-white transition-colors flex flex-col justify-between gap-3 ${
+                      isPending
+                        ? 'border-amber-300 ring-1 ring-amber-200/60'
+                        : 'border-stone-200 hover:border-amber-300'
+                    }`}
                   >
                     <div className="space-y-1.5">
                       <div className="flex items-start justify-between gap-2">
@@ -1581,6 +2042,20 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                           {formatDateDdMmYyyy(item.tanggalSurat) || '-'}
                         </span>
                       </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${statusBadge.cls}`}
+                        >
+                          {statusBadge.label}
+                        </span>
+                        {item.source === 'employee_link' && (
+                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-stone-100 text-stone-700 border border-stone-200">
+                            Via Link Karyawan
+                          </span>
+                        )}
+                      </div>
+
                       <h3 className="text-sm font-bold text-stone-900">
                         {item.namaKaryawan || 'Template Kosong (Blanko Cuti)'}
                       </h3>
@@ -1600,9 +2075,19 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                           </span>
                         )}
                       </p>
-                      {!item.isBlankTemplate && (
+                      {!item.isBlankTemplate && !isPending && !isRejected && (
                         <p className="text-xs text-emerald-700 font-semibold">
                           Sisa Cuti Tercatat: {item.sisaCuti || '0'} Hari
+                        </p>
+                      )}
+                      {isPending && !item.isBlankTemplate && (
+                        <p className="text-[11px] text-amber-800 font-medium">
+                          Belum memotong cuti tahunan sebelum disetujui admin.
+                        </p>
+                      )}
+                      {isRejected && item.rejectionReason && (
+                        <p className="text-[11px] text-rose-700 italic">
+                          Alasan tolak: {item.rejectionReason}
                         </p>
                       )}
                       {!item.isBlankTemplate && item.alasanCuti && (
@@ -1611,6 +2096,64 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                         </p>
                       )}
                     </div>
+
+                    {/* Inline Approval / Reject Controls */}
+                    {isPending && (
+                      <div className="pt-2 border-t border-amber-100 space-y-2">
+                        {rejectingLetterId === item.id ? (
+                          <div className="space-y-2">
+                            <input
+                              type="text"
+                              value={rejectReasonDraft}
+                              onChange={(e) => setRejectReasonDraft(e.target.value)}
+                              placeholder="Alasan penolakan (opsional)..."
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-rose-200 text-xs focus:outline-none focus:border-rose-400"
+                            />
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleConfirmRejectLetter(item)}
+                                className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold"
+                              >
+                                Konfirmasi Tolak
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRejectingLetterId(null);
+                                  setRejectReasonDraft('');
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-700 text-[11px] font-semibold"
+                              >
+                                Batal
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleApproveLetter(item)}
+                              className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold"
+                            >
+                              <Check size={13} />
+                              Setujui &amp; Potong Cuti
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRejectingLetterId(item.id);
+                                setRejectReasonDraft('');
+                              }}
+                              className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold"
+                            >
+                              <XCircle size={13} />
+                              Tolak
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-stone-100">
                       <button
@@ -1656,6 +2199,82 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
           )}
         </div>
       )}
+
+      {/* Share Public Leave Request Link Modal */}
+      {showShareModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/60 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white border border-stone-200 rounded-2xl shadow-2xl p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 shrink-0">
+                  <Link2 size={18} />
+                </span>
+                <div>
+                  <h3 className="text-sm font-bold text-stone-900">
+                    Bagikan Link Form Cuti Karyawan
+                  </h3>
+                  <p className="text-[11px] text-stone-500">
+                    Karyawan dapat mengisi pengajuan cuti sendiri dari HP atau komputer.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowShareModal(false)}
+                className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 hover:bg-stone-100"
+              >
+                <X size={17} />
+              </button>
+            </div>
+
+            <div className="bg-stone-50 border border-stone-200 rounded-xl p-3 flex items-center gap-2">
+              <input
+                type="text"
+                readOnly
+                value={shareLeaveUrl}
+                className="flex-1 bg-transparent text-xs font-mono text-stone-800 focus:outline-none truncate"
+              />
+              <button
+                type="button"
+                onClick={handleCopyShareLink}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold shrink-0"
+              >
+                {isLinkCopied ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
+                {isLinkCopied ? 'Tersalin' : 'Salin'}
+              </button>
+            </div>
+
+            <div className="text-[11px] text-stone-600 bg-amber-50 border border-amber-200 rounded-xl p-3 leading-relaxed">
+              Setiap pengajuan yang dikirim lewat link ini akan masuk ke tab{' '}
+              <strong>Riwayat &rarr; Menunggu Persetujuan</strong> dan baru memotong sisa cuti tahunan setelah Anda klik <strong>Setujui &amp; Potong Cuti</strong>.
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <a
+                href={`https://wa.me/?text=${encodeURIComponent(
+                  `Silakan ajukan cuti melalui formulir resmi PT. Nusantara Mineral Sukses Abadi berikut:\n${shareLeaveUrl}`
+                )}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+              >
+                <Share2 size={14} />
+                Kirim via WhatsApp
+              </a>
+              <a
+                href={shareLeaveUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-stone-200 bg-stone-50 hover:bg-stone-100 text-stone-800 text-xs font-semibold"
+              >
+                <ExternalLink size={14} />
+                Buka Form
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
+
 
       <datalist id="leave-workers-datalist">
         {hoWorkers.map((w) => (
