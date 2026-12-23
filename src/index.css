@@ -1118,7 +1118,7 @@ html, body {
 tr:has([aria-expanded="true"]),
 tr.dropdown-active-row {
   position: relative !important;
-  z-index: 70 !important;
+  z-index: 35 !important;
 }
 
 /* ═══════════════════════════════════════════════════════════════════

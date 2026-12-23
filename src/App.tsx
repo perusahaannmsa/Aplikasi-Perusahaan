@@ -4734,7 +4734,7 @@ export default function App() {
     return (
       <div id="app-root" className={`min-h-screen bg-stone-50 text-stone-850 flex flex-col antialiased ${displayRootClasses}`}>
         {/* Public Header bar with dynamic company brand styling & explicit Print/PDF actions */}
-        <header className="bg-stone-900 border-b border-stone-800 sticky top-0 z-50 shadow-md print:hidden">
+        <header className="bg-stone-900 border-b border-stone-800 sticky top-0 z-40 shadow-md print:hidden">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <img 
@@ -5053,7 +5053,7 @@ export default function App() {
     <div id="app-root" className={`min-h-screen bg-stone-50 text-stone-850 flex flex-col antialiased ${displayRootClasses}`}>
       
       {/* GLOBAL HEADER - Sticky at the top on scroll */}
-      <header className="app-global-header bg-white border-b border-stone-200 sticky top-0 z-[1000] shadow-xs print:hidden">
+      <header className="app-global-header bg-white border-b border-stone-200 sticky top-0 z-40 shadow-xs print:hidden">
         <div className="max-w-[1600px] w-full mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between min-h-18 py-2 md:py-0">
             {/* Logo area - Responsive for mobile and desktop */}

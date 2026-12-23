@@ -3024,7 +3024,7 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
         const unsyncedSelectedSubs = checkedSelectionGroups.selectedUnsyncedSubs;
 
         return (
-          <div className="sticky top-20 z-[70] p-3.5 sm:px-5 bg-stone-900 text-white border border-amber-400/80 rounded-2xl shadow-xl space-y-3 animate-fade-in print:hidden">
+          <div className="sticky top-20 z-[30] p-3.5 sm:px-5 bg-stone-900 text-white border border-amber-400/80 rounded-2xl shadow-xl space-y-3 animate-fade-in print:hidden">
             {/* Header ringkasan pilihan */}
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-stone-800">
               <div className="flex items-center gap-2.5 flex-wrap">
@@ -3752,7 +3752,7 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
                             : isPriorityPay
                             ? 'bg-amber-50/90 hover:bg-amber-100/75 ring-1 ring-inset ring-amber-300/80'
                             : 'hover:bg-stone-50/50'
-                        } ${openActionMenuId === sub.id ? 'relative z-[60]' : ''}`}
+                        } ${openActionMenuId === sub.id ? 'relative z-[30]' : ''}`}
                       >
                         {showCheckColumn && (
                           <td className="py-4.5 px-3 text-center">

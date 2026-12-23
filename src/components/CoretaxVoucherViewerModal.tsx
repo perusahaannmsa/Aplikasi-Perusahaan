@@ -581,11 +581,11 @@ export const CoretaxVoucherViewerModal: React.FC<CoretaxVoucherViewerModalProps>
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-stone-950/75 backdrop-blur-xs animate-in fade-in duration-150 print:hidden"
+      className="fixed inset-0 z-[1200] flex items-center justify-center p-2 sm:p-4 bg-stone-950/75 backdrop-blur-xs overflow-y-auto animate-in fade-in duration-150 print:hidden"
       onClick={onClose}
     >
       <div
-        className="bg-stone-100 border border-stone-300 rounded-2xl shadow-2xl w-full max-w-[1440px] h-[94vh] flex flex-col overflow-hidden text-stone-900"
+        className="bg-stone-100 border border-stone-300 rounded-2xl shadow-2xl w-full max-w-[1440px] h-[90vh] max-h-[90dvh] my-auto flex flex-col overflow-hidden text-stone-900"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}

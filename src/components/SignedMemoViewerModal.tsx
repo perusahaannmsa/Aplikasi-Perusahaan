@@ -82,8 +82,8 @@ export const SignedMemoViewerModal: React.FC<SignedMemoViewerModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[1150] flex items-center justify-center p-3 sm:p-5 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="bg-white rounded-3xl shadow-2xl border border-stone-200 max-w-4xl w-full overflow-hidden flex flex-col max-h-[94vh]">
+    <div className="fixed inset-0 z-[1150] flex items-center justify-center p-3 sm:p-5 bg-black/80 backdrop-blur-md overflow-y-auto animate-in fade-in duration-200">
+      <div className="bg-white rounded-3xl shadow-2xl border border-stone-200 max-w-4xl w-full overflow-hidden flex flex-col max-h-[90dvh] my-auto">
         {/* MODAL HEADER */}
         <div className="bg-stone-900 text-white p-4 sm:p-5 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-3 min-w-0">

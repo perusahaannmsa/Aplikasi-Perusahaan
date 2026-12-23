@@ -88,6 +88,10 @@ export interface Submission {
   vendorNpwp?: string; // NPWP Vendor/Rekanan terkait (jika disimpan langsung)
   bupotDriveUrl?: string; // Tautan berkas Bukti Potong PPh 23 di Google Drive
   bupotFileName?: string; // Nama berkas Bukti Potong PPh 23
+  pph23PaymentExcluded?: boolean; // Mengecualikan PPh 23 transaksi ini dari total PPh 23 yang harus dibayar
+  pph23PaymentExcludedReason?: string; // Alasan pengecualian pembayaran PPh 23
+  pph23PaymentExcludedAt?: string; // ISO timestamp pengecualian pembayaran PPh 23
+  pph23PaymentExcludedBy?: string; // Nama petugas yang mengecualikan pembayaran PPh 23
   
   // Salary Slip details
   salaryDetails?: SalaryDetails;

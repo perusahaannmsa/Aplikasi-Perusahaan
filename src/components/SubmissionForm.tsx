@@ -2717,7 +2717,7 @@ export const SubmissionForm: React.FC<SubmissionFormProps> = ({
 
       {/* FLOATING UI ALERT NOTIFICATION: TERDETEKSI TRANSAKSI DENGAN NAMA/DESKRIPSI & NOMINAL SAMA DI BULAN INI */}
       {potentialDuplicateSubmissions.length > 0 && hasUnacknowledgedDuplicates && !isDuplicateToastDismissed && (
-        <div className="sticky top-2 z-40 mx-3 sm:mx-6 my-2 bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 text-white rounded-2xl p-3.5 sm:p-4 shadow-xl border-2 border-amber-300 animate-in fade-in slide-in-from-top-4 duration-300">
+        <div className="sticky top-2 z-[30] mx-3 sm:mx-6 my-2 bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 text-white rounded-2xl p-3.5 sm:p-4 shadow-xl border-2 border-amber-300 animate-in fade-in slide-in-from-top-4 duration-300">
           <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-3">
             <div className="flex items-start gap-3 min-w-0">
               <div className="p-2 bg-white/20 rounded-xl shrink-0 mt-0.5 shadow-3xs">

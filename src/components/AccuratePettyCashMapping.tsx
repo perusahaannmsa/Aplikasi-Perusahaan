@@ -4128,8 +4128,8 @@ export function AccuratePettyCashMapping({
       )}
       {/* In-App Interactive Document & Voucher Detail Modal */}
       {isVoucherModalOpen && selectedVoucherForModal && (
-        <div className="fixed inset-0 z-50 bg-stone-900/80 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 animate-in fade-in duration-150">
-          <div className="bg-white rounded-3xl border border-stone-200 shadow-2xl w-full max-w-5xl max-h-[94vh] flex flex-col overflow-hidden">
+        <div className="fixed inset-0 z-[1200] bg-stone-900/80 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto animate-in fade-in duration-150">
+          <div className="bg-white rounded-3xl border border-stone-200 shadow-2xl w-full max-w-5xl max-h-[90dvh] my-auto flex flex-col overflow-hidden">
             
             {/* Modal Header */}
             <div className="p-4 sm:p-5 bg-gradient-to-r from-stone-900 via-stone-850 to-emerald-950 text-white flex items-center justify-between border-b border-stone-800 shrink-0">

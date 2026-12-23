@@ -45,6 +45,18 @@ import { formatDateIndonesian, formatRupiah, isInvoiceSubmission, formatTransact
 import { LiveClock } from './LiveClock';
 import { agendaSound, SoundMelodyType, requestAgendaNotificationPermission } from '../utils/agendaAudioAlert';
 import { CoretaxVoucherViewerModal } from './CoretaxVoucherViewerModal';
+import {
+  getHolidayDetails,
+  subscribeHolidayUpdates,
+  syncFutureHolidaysFromServer,
+} from '../utils/holidayUtils';
+
+const toLocalYMD = (date: Date): string => {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
 
 interface AgendaManagerProps {
   agendaItems: AgendaItem[];
@@ -92,21 +104,14 @@ export function AgendaManager({
   onClose,
   embedded = false,
   hideKpiStrip = false,
-  defaultTab,
+  defaultTab: _defaultTab,
   coveredBupotPeriods = [],
   externalAddTrigger = 0
 }: AgendaManagerProps) {
-  const [viewMode, setViewMode] = useState<'list' | 'calendar'>('list');
-  const [activeTab, setActiveTab] = useState<'due_or_overdue' | 'all_active' | 'upcoming' | 'completed'>(
-    defaultTab || (embedded ? 'all_active' : 'due_or_overdue')
-  );
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState<string>('all');
-  const [selectedPriority, setSelectedPriority] = useState<string>('all');
-
-  // Calendar State
+  // Calendar State (default & single view: Kalender + daftar agenda terpilih di kanan)
   const [calendarDate, setCalendarDate] = useState(() => new Date());
-  const [selectedDateFilter, setSelectedDateFilter] = useState<string | null>(() => new Date().toISOString().split('T')[0]);
+  const [selectedDateFilter, setSelectedDateFilter] = useState<string | null>(() => toLocalYMD(new Date()));
+  const [holidaySyncTick, setHolidaySyncTick] = useState(0);
 
   // Sound & Notification Alert States
   const [showSoundSettingsModal, setShowSoundSettingsModal] = useState(false);
@@ -124,7 +129,7 @@ export function AgendaManager({
   const [formDescription, setFormDescription] = useState('');
   const [formCategory, setFormCategory] = useState<AgendaCategory>('Keuangan');
   const [formPriority, setFormPriority] = useState<AgendaPriority>('sedang');
-  const [formDueDate, setFormDueDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [formDueDate, setFormDueDate] = useState(() => toLocalYMD(new Date()));
   const [formDueTime, setFormDueTime] = useState('09:00');
   const [formRecurrence, setFormRecurrence] = useState<AgendaRecurrence>('none');
   const [formVoucherCode, setFormVoucherCode] = useState('');
@@ -139,7 +144,7 @@ export function AgendaManager({
   } | null>(null);
   const [formAssignedTo, setFormAssignedTo] = useState(userProfile?.fullName || 'Nur Wahyudi');
 
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = toLocalYMD(new Date());
 
   // Daftar transaksi invoice vs semua
   const invoiceSubmissions = useMemo(() => {
@@ -299,23 +304,6 @@ export function AgendaManager({
     }
   };
 
-  const handlePostpone = (id: string, days: number) => {
-    const newList = agendaItems.map(item => {
-      if (item.id === id) {
-        const curr = new Date(item.dueDate);
-        curr.setDate(curr.getDate() + days);
-        const newDue = curr.toISOString().split('T')[0];
-        return {
-          ...item,
-          dueDate: newDue,
-          updatedAt: new Date().toISOString()
-        };
-      }
-      return item;
-    });
-    onSaveAgendaItems(newList);
-  };
-
   // Selalu keluarkan kartu otomatis Wajib Lapor Bukti Potong DJP (kini dipindah penuh ke kolom Wajib Bupot DJP)
   // sehingga kolom Agenda & Pengingat Tugas hanya berisi tugas manual & transaksi khusus yang ditandai.
   const visibleAgendaItems = useMemo(() => {
@@ -335,63 +323,18 @@ export function AgendaManager({
   const todayItems = visibleAgendaItems.filter(i => i.status === 'pending' && i.dueDate === todayStr);
   const completedCount = visibleAgendaItems.filter(i => i.status === 'completed').length;
 
-  // Filtered items
-  const filteredItems = useMemo(() => {
-    return visibleAgendaItems.filter(item => {
-      // Tab filter
-      if (activeTab === 'due_or_overdue') {
-        if (item.status === 'completed') return false;
-        if (item.dueDate > todayStr) return false;
-      } else if (activeTab === 'all_active') {
-        if (item.status === 'completed') return false;
-      } else if (activeTab === 'upcoming') {
-        if (item.status === 'completed') return false;
-        if (item.dueDate <= todayStr) return false;
-      } else if (activeTab === 'completed') {
-        if (item.status !== 'completed') return false;
-      }
-
-      // Category filter
-      if (selectedCategory !== 'all' && item.category !== selectedCategory) {
-        return false;
-      }
-
-      // Priority filter
-      if (selectedPriority !== 'all' && item.priority !== selectedPriority) {
-        return false;
-      }
-
-      // Search query
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        const matchTitle = item.title.toLowerCase().includes(q);
-        const matchDesc = item.description?.toLowerCase().includes(q);
-        const matchVoucher = item.voucherCode?.toLowerCase().includes(q);
-        const matchCat = item.category.toLowerCase().includes(q);
-        const matchAssigned = item.assignedTo?.toLowerCase().includes(q);
-        if (!matchTitle && !matchDesc && !matchVoucher && !matchCat && !matchAssigned) {
-          return false;
-        }
-      }
-
-      return true;
-    }).sort((a, b) => {
-      // In completed tab, sort by completedAt desc
-      if (activeTab === 'completed') {
-        return (b.completedAt || b.createdAt).localeCompare(a.completedAt || a.createdAt);
-      }
-      // Otherwise sort by dueDate asc, then priority desc
-      if (a.dueDate !== b.dueDate) {
-        return a.dueDate.localeCompare(b.dueDate);
-      }
-      const priorityWeight = { tinggi: 3, sedang: 2, normal: 1 };
-      return (priorityWeight[b.priority] || 1) - (priorityWeight[a.priority] || 1);
-    });
-  }, [visibleAgendaItems, activeTab, selectedCategory, selectedPriority, searchQuery, todayStr]);
-
   // Calendar Helpers
   const year = calendarDate.getFullYear();
   const month = calendarDate.getMonth();
+
+  // Sinkronisasi hari libur nasional & cuti bersama Indonesia (sama seperti menu Absen)
+  useEffect(() => {
+    const unsubscribe = subscribeHolidayUpdates(() => {
+      setHolidaySyncTick((t) => t + 1);
+    });
+    syncFutureHolidaysFromServer({ targetYear: year }).catch(() => {});
+    return unsubscribe;
+  }, [year]);
 
   const firstDayOfMonth = new Date(year, month, 1);
   const lastDayOfMonth = new Date(year, month + 1, 0);
@@ -412,34 +355,38 @@ export function AgendaManager({
     for (let i = startingDayOfWeek - 1; i >= 0; i--) {
       const d = prevMonthLastDay - i;
       const prevDate = new Date(year, month - 1, d);
-      const dateStr = prevDate.toISOString().split('T')[0];
-      days.push({ dateStr, dayNum: d, isCurrentMonth: false });
+      days.push({ dateStr: toLocalYMD(prevDate), dayNum: d, isCurrentMonth: false });
     }
 
     // Current month days
     for (let d = 1; d <= daysInMonth; d++) {
       const currDate = new Date(year, month, d);
-      // Ensure local timezone doesn't shift date
-      const y = currDate.getFullYear();
-      const m = String(currDate.getMonth() + 1).padStart(2, '0');
-      const dayStr = String(currDate.getDate()).padStart(2, '0');
-      const dateStr = `${y}-${m}-${dayStr}`;
-      days.push({ dateStr, dayNum: d, isCurrentMonth: true });
+      days.push({ dateStr: toLocalYMD(currDate), dayNum: d, isCurrentMonth: true });
     }
 
     // Next month filler to reach grid multiple of 7
     const remaining = (7 - (days.length % 7)) % 7;
     for (let i = 1; i <= remaining; i++) {
       const nextDate = new Date(year, month + 1, i);
-      const y = nextDate.getFullYear();
-      const m = String(nextDate.getMonth() + 1).padStart(2, '0');
-      const dayStr = String(nextDate.getDate()).padStart(2, '0');
-      const dateStr = `${y}-${m}-${dayStr}`;
-      days.push({ dateStr, dayNum: i, isCurrentMonth: false });
+      days.push({ dateStr: toLocalYMD(nextDate), dayNum: i, isCurrentMonth: false });
     }
 
     return days;
   }, [year, month, daysInMonth, startingDayOfWeek]);
+
+  // Hari libur nasional & cuti bersama pada bulan yang sedang tampil
+  const monthHolidays = useMemo(() => {
+    void holidaySyncTick;
+    return calendarDays
+      .filter((c) => c.isCurrentMonth)
+      .map((c) => getHolidayDetails(c.dateStr))
+      .filter((info) => info.isNationalHoliday || info.isCutiBersama);
+  }, [calendarDays, holidaySyncTick]);
+
+  const selectedDateHolidayInfo = useMemo(() => {
+    void holidaySyncTick;
+    return selectedDateFilter ? getHolidayDetails(selectedDateFilter) : null;
+  }, [selectedDateFilter, holidaySyncTick]);
 
   // Map of dateStr -> AgendaItem[]
   const dateToItemsMap = useMemo(() => {
@@ -468,9 +415,7 @@ export function AgendaManager({
               DIVISI FINANCE &amp; ADMINISTRASI OPERASIONAL HO
             </p>
             <h2 className="text-xs font-bold text-stone-900 mt-0.5">
-              {viewMode === 'calendar'
-                ? `Kalender Jadwal & Agenda Kerja (${monthNamesIndonesian[month]} ${year})`
-                : 'Daftar Checklist Agenda Kerja & Pengingat Operasional'}
+              Kalender Jadwal &amp; Agenda Kerja ({monthNamesIndonesian[month]} {year})
             </h2>
           </div>
           <div className="text-right font-mono text-[8.5px] text-stone-600 leading-tight">
@@ -485,17 +430,7 @@ export function AgendaManager({
               })}
             </p>
             <p>
-              Kategori:{' '}
-              {viewMode === 'calendar'
-                ? `${monthNamesIndonesian[month]} ${year}`
-                : activeTab === 'due_or_overdue'
-                ? 'Hari Ini & Terlambat'
-                : activeTab === 'all_active'
-                ? 'Semua Aktif'
-                : activeTab === 'upcoming'
-                ? 'Mendatang'
-                : 'Riwayat Selesai'}
-              {selectedCategory !== 'all' ? ` · ${selectedCategory}` : ''}
+              Periode: {monthNamesIndonesian[month]} {year}
             </p>
           </div>
         </div>
@@ -529,28 +464,6 @@ export function AgendaManager({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap shrink-0">
-            <div className="flex items-center bg-stone-100 p-1 rounded-xl border border-stone-200 text-xs font-bold">
-              <button
-                type="button"
-                onClick={() => setViewMode('list')}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg transition cursor-pointer ${
-                  viewMode === 'list' ? 'bg-white text-stone-900 shadow-2xs font-extrabold' : 'text-stone-600 hover:text-stone-900'
-                }`}
-              >
-                <ListTodo size={13} className="text-amber-600" />
-                <span>Daftar</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('calendar')}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg transition cursor-pointer ${
-                  viewMode === 'calendar' ? 'bg-white text-stone-900 shadow-2xs font-extrabold' : 'text-stone-600 hover:text-stone-900'
-                }`}
-              >
-                <CalendarIcon size={13} className="text-amber-600" />
-                <span>Kalender</span>
-              </button>
-            </div>
 
             <button
               type="button"
@@ -608,28 +521,6 @@ export function AgendaManager({
           <div className="flex items-center gap-2.5 flex-wrap">
             <LiveClock variant="compact" className="hidden lg:inline-flex" />
 
-            {/* View Toggle */}
-            <div className="flex items-center bg-stone-100 p-1 rounded-xl border border-stone-200 text-xs font-bold">
-              <button
-                onClick={() => setViewMode('list')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition cursor-pointer ${
-                  viewMode === 'list' ? 'bg-white text-stone-900 shadow-2xs font-extrabold' : 'text-stone-600 hover:text-stone-900'
-                }`}
-              >
-                <ListTodo size={14} className="text-amber-600" />
-                <span>Daftar Tugas</span>
-              </button>
-              <button
-                onClick={() => setViewMode('calendar')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition cursor-pointer ${
-                  viewMode === 'calendar' ? 'bg-white text-stone-900 shadow-2xs font-extrabold' : 'text-stone-600 hover:text-stone-900'
-                }`}
-              >
-                <CalendarIcon size={14} className="text-amber-600" />
-                <span>Kalender</span>
-              </button>
-            </div>
-
             <button
               onClick={() => setShowSoundSettingsModal(true)}
               className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-xs font-bold transition cursor-pointer shadow-3xs"
@@ -664,12 +555,16 @@ export function AgendaManager({
       {!hideKpiStrip && (
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5 print:hidden">
         <div 
-          onClick={() => { setActiveTab('due_or_overdue'); setViewMode('list'); }}
-          className={`p-4 rounded-2xl border transition cursor-pointer flex flex-col justify-between ${
-            activeTab === 'due_or_overdue' && viewMode === 'list'
-              ? 'bg-rose-50 border-rose-300 ring-2 ring-rose-400' 
-              : 'bg-white border-stone-200 hover:border-rose-300'
-          }`}
+          onClick={() => {
+            const firstDue = [...overdueItems, ...todayItems]
+              .map(i => i.dueDate)
+              .sort()[0] || todayStr;
+            const [fy, fm] = firstDue.split('-').map(Number);
+            if (fy && fm) setCalendarDate(new Date(fy, fm - 1, 1));
+            setSelectedDateFilter(firstDue);
+          }}
+          className="p-4 rounded-2xl border transition cursor-pointer flex flex-col justify-between bg-white border-stone-200 hover:border-rose-300"
+          title="Lompat ke tanggal agenda jatuh tempo / hari ini di kalender"
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold text-rose-800 uppercase tracking-wide flex items-center gap-1.5">
@@ -689,12 +584,13 @@ export function AgendaManager({
         </div>
 
         <div 
-          onClick={() => { setActiveTab('all_active'); setViewMode('list'); }}
-          className={`p-4 rounded-2xl border transition cursor-pointer flex flex-col justify-between ${
-            activeTab === 'all_active' && viewMode === 'list'
-              ? 'bg-amber-50 border-amber-300 ring-2 ring-amber-400' 
-              : 'bg-white border-stone-200 hover:border-amber-300'
-          }`}
+          onClick={() => {
+            const now = new Date();
+            setCalendarDate(now);
+            setSelectedDateFilter(toLocalYMD(now));
+          }}
+          className="p-4 rounded-2xl border transition cursor-pointer flex flex-col justify-between bg-white border-stone-200 hover:border-amber-300"
+          title="Fokus ke tanggal hari ini di kalender"
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold text-amber-800 uppercase tracking-wide flex items-center gap-1.5">
@@ -711,12 +607,19 @@ export function AgendaManager({
         </div>
 
         <div 
-          onClick={() => { setActiveTab('upcoming'); setViewMode('list'); }}
-          className={`p-4 rounded-2xl border transition cursor-pointer flex flex-col justify-between ${
-            activeTab === 'upcoming' && viewMode === 'list'
-              ? 'bg-sky-50 border-sky-300 ring-2 ring-sky-400' 
-              : 'bg-white border-stone-200 hover:border-sky-300'
-          }`}
+          onClick={() => {
+            const firstUpcoming = visibleAgendaItems
+              .filter(i => i.status === 'pending' && i.dueDate > todayStr)
+              .map(i => i.dueDate)
+              .sort()[0];
+            if (firstUpcoming) {
+              const [fy, fm] = firstUpcoming.split('-').map(Number);
+              if (fy && fm) setCalendarDate(new Date(fy, fm - 1, 1));
+              setSelectedDateFilter(firstUpcoming);
+            }
+          }}
+          className="p-4 rounded-2xl border transition cursor-pointer flex flex-col justify-between bg-white border-stone-200 hover:border-sky-300"
+          title="Lompat ke jadwal agenda mendatang terdekat di kalender"
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold text-sky-800 uppercase tracking-wide flex items-center gap-1.5">
@@ -733,12 +636,7 @@ export function AgendaManager({
         </div>
 
         <div 
-          onClick={() => { setActiveTab('completed'); setViewMode('list'); }}
-          className={`p-4 rounded-2xl border transition cursor-pointer flex flex-col justify-between ${
-            activeTab === 'completed' && viewMode === 'list'
-              ? 'bg-emerald-50 border-emerald-300 ring-2 ring-emerald-400' 
-              : 'bg-white border-stone-200 hover:border-emerald-300'
-          }`}
+          className="p-4 rounded-2xl border flex flex-col justify-between bg-white border-stone-200"
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold text-emerald-800 uppercase tracking-wide flex items-center gap-1.5">
@@ -756,409 +654,8 @@ export function AgendaManager({
       </div>
       )}
 
-      {/* VIEW MODE 1: LIST / KANBAN VIEW */}
-      {viewMode === 'list' && (
-        <div className="space-y-4">
-          
-          {/* Controls Bar: Tabs, Search & Filters */}
-          <div className="bg-white p-4 rounded-2xl border border-stone-200 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3 print:hidden">
-            
-            {/* Filter Tabs */}
-            <div className="flex items-center gap-1 overflow-x-auto pb-1 lg:pb-0 scrollbar-none">
-              <button
-                onClick={() => setActiveTab('due_or_overdue')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition cursor-pointer flex items-center gap-1.5 ${
-                  activeTab === 'due_or_overdue' 
-                    ? 'bg-rose-600 text-white shadow-xs font-black' 
-                    : 'text-stone-600 hover:bg-stone-100'
-                }`}
-              >
-                <Flame size={13} />
-                <span>Hari Ini &amp; Terlambat</span>
-                <span className="px-1.5 py-0.2 rounded-full bg-white/20 text-[10px] font-mono">
-                  {overdueItems.length + todayItems.length}
-                </span>
-              </button>
-
-              <button
-                onClick={() => setActiveTab('all_active')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition cursor-pointer flex items-center gap-1.5 ${
-                  activeTab === 'all_active' 
-                    ? 'bg-stone-900 text-white shadow-xs font-black' 
-                    : 'text-stone-600 hover:bg-stone-100'
-                }`}
-              >
-                <span>Semua Aktif</span>
-                <span className="px-1.5 py-0.2 rounded-full bg-white/20 text-[10px] font-mono">
-                  {totalPending}
-                </span>
-              </button>
-
-              <button
-                onClick={() => setActiveTab('upcoming')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition cursor-pointer flex items-center gap-1.5 ${
-                  activeTab === 'upcoming' 
-                    ? 'bg-sky-600 text-white shadow-xs font-black' 
-                    : 'text-stone-600 hover:bg-stone-100'
-                }`}
-              >
-                <span>Mendatang</span>
-              </button>
-
-              <button
-                onClick={() => setActiveTab('completed')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition cursor-pointer flex items-center gap-1.5 ${
-                  activeTab === 'completed' 
-                    ? 'bg-emerald-600 text-white shadow-xs font-black' 
-                    : 'text-stone-600 hover:bg-stone-100'
-                }`}
-              >
-                <CheckCircle2 size={13} />
-                <span>Riwayat Selesai ({completedCount})</span>
-              </button>
-            </div>
-
-            {/* Search & Category / Priority Selects */}
-            <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
-              <div className="relative flex-1 sm:w-56">
-                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-stone-400" />
-                <input
-                  type="text"
-                  placeholder="Cari agenda / voucher..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full pl-8 pr-3 py-1.5 text-xs bg-stone-50 border border-stone-250 rounded-xl focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-amber-500 font-sans"
-                />
-                {searchQuery && (
-                  <button onClick={() => setSearchQuery('')} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-600">
-                    <X size={12} />
-                  </button>
-                )}
-              </div>
-
-              <select
-                value={selectedCategory}
-                onChange={(e) => setSelectedCategory(e.target.value)}
-                className="px-2.5 py-1.5 text-xs bg-stone-50 border border-stone-250 rounded-xl font-sans focus:outline-hidden focus:ring-2 focus:ring-amber-500"
-              >
-                <option value="all">Semua Kategori</option>
-                <option value="Keuangan">Keuangan</option>
-                <option value="Pajak">Pajak</option>
-                <option value="Penggajian">Penggajian</option>
-                <option value="SPPD & Lapangan">SPPD &amp; Lapangan</option>
-                <option value="Vendor & Tagihan">Vendor &amp; Tagihan</option>
-                <option value="Operasional">Operasional</option>
-                <option value="Administrasi">Administrasi</option>
-                <option value="Lainnya">Lainnya</option>
-              </select>
-
-              <select
-                value={selectedPriority}
-                onChange={(e) => setSelectedPriority(e.target.value)}
-                className="px-2.5 py-1.5 text-xs bg-stone-50 border border-stone-250 rounded-xl font-sans focus:outline-hidden focus:ring-2 focus:ring-amber-500"
-              >
-                <option value="all">Semua Prioritas</option>
-                <option value="tinggi">Tinggi</option>
-                <option value="sedang">Sedang</option>
-                <option value="normal">Normal</option>
-              </select>
-            </div>
-
-          </div>
-
-          {/* Agenda Items List */}
-          {filteredItems.length === 0 ? (
-            <div className="bg-white p-12 rounded-2xl border border-stone-200 text-center space-y-3">
-              <div className="w-12 h-12 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center mx-auto">
-                <CheckCircle2 size={24} />
-              </div>
-              <h3 className="text-base font-bold text-stone-800">
-                Belum ada agenda atau transaksi khusus yang ditandai
-              </h3>
-              <p className="text-xs text-stone-500 max-w-sm mx-auto">
-                Kolom ini hanya menampilkan tugas manual dan transaksi khusus yang Anda tandai. Klik tombol di bawah untuk membuat agenda baru atau tandai transaksi dari daftar utama.
-              </p>
-              <button
-                onClick={() => handleOpenAddModal()}
-                className="print:hidden inline-flex items-center gap-2 px-4 py-2 bg-amber-500 hover:bg-amber-600 text-stone-950 rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
-              >
-                <Plus size={14} />
-                <span>Buat Agenda Baru</span>
-              </button>
-            </div>
-          ) : (
-            <div className="space-y-2.5">
-              {filteredItems.map((item) => {
-                const isCompleted = item.status === 'completed';
-                const isOverdue = !isCompleted && item.dueDate < todayStr;
-                const isToday = !isCompleted && item.dueDate === todayStr;
-                const catStyle = CATEGORY_COLORS[item.category] || CATEGORY_COLORS['Lainnya'];
-                const priorityBadge = PRIORITY_BADGES[item.priority] || PRIORITY_BADGES['normal'];
-
-                // Check if matching submissions exist for voucher code link
-                const linkedCodes = item.linkedVoucherCodes && item.linkedVoucherCodes.length > 0
-                  ? item.linkedVoucherCodes
-                  : (item.voucherCode ? item.voucherCode.split(',').map(s => s.trim()).filter(Boolean) : []);
-                const findSubByCode = (code: string) => {
-                  const norm = code.trim().toLowerCase();
-                  return submissions.find(
-                    s =>
-                      s.id === code ||
-                      (s.kode || '').trim().toLowerCase() === norm ||
-                      (s.invoiceNumber || '').trim().toLowerCase() === norm
-                  );
-                };
-                const seenSubIds = new Set<string>();
-                const linkedSubs = linkedCodes
-                  .map(c => findSubByCode(c))
-                  .filter((s): s is Submission => {
-                    if (!s || seenSubIds.has(s.id)) return false;
-                    seenSubIds.add(s.id);
-                    return true;
-                  });
-
-                return (
-                  <div
-                    key={item.id}
-                    className={`bg-white p-4 rounded-2xl border transition shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                      isCompleted 
-                        ? 'opacity-70 bg-stone-50/80 border-stone-200' 
-                        : isOverdue 
-                        ? 'border-rose-300 bg-rose-50/20 hover:border-rose-400' 
-                        : isToday 
-                        ? 'border-amber-400 bg-amber-50/20 hover:border-amber-500' 
-                        : 'border-stone-250 hover:border-stone-400'
-                    }`}
-                  >
-                    {/* Left: Checkbox & Title Info */}
-                    <div className="flex items-start gap-3.5 flex-1 min-w-0">
-                      <button
-                        onClick={() => handleToggleComplete(item.id)}
-                        className={`mt-0.5 w-6 h-6 rounded-lg border-2 flex items-center justify-center transition cursor-pointer shrink-0 ${
-                          isCompleted
-                            ? 'bg-emerald-500 border-emerald-600 text-white'
-                            : 'border-stone-300 hover:border-emerald-500 hover:bg-emerald-50 text-transparent hover:text-emerald-500'
-                        }`}
-                        title={isCompleted ? 'Tandai Belum Selesai' : 'Tandai Sudah Selesai'}
-                      >
-                        <Check size={14} className={isCompleted ? 'opacity-100' : 'opacity-0 hover:opacity-100'} />
-                      </button>
-
-                      <div className="min-w-0 flex-1 space-y-1.5">
-                        {/* Badges row */}
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          {/* Status / Timing Badge */}
-                          {isOverdue && (
-                            <span className="bg-rose-600 text-white text-[10px] font-mono px-2 py-0.5 rounded font-bold uppercase tracking-wider flex items-center gap-1 shadow-3xs">
-                              <Flame size={11} className="fill-white" />
-                              Terlewat
-                            </span>
-                          )}
-                          {isToday && (
-                            <span className="bg-amber-500 text-stone-950 text-[10px] font-mono px-2 py-0.5 rounded font-black uppercase tracking-wider shadow-3xs">
-                              Hari Ini
-                            </span>
-                          )}
-                          {isCompleted && (
-                            <span className="bg-emerald-100 text-emerald-800 text-[10px] font-mono px-2 py-0.5 rounded font-bold uppercase tracking-wider">
-                              Selesai
-                            </span>
-                          )}
-
-                          {/* Category Badge */}
-                          <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded border ${catStyle.bg} ${catStyle.text} ${catStyle.border}`}>
-                            {item.category}
-                          </span>
-
-                          {/* Priority Badge */}
-                          <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded ${priorityBadge.bg} ${priorityBadge.text}`}>
-                            {priorityBadge.label}
-                          </span>
-
-                          {/* Recurrence Badge */}
-                          {item.recurrence && item.recurrence !== 'none' && (
-                            <span className="text-[10px] font-mono bg-purple-50 text-purple-800 border border-purple-200 px-1.5 py-0.5 rounded flex items-center gap-1">
-                              <Repeat size={10} />
-                              {item.recurrence === 'daily' ? 'Harian' : item.recurrence === 'weekly' ? 'Mingguan' : 'Bulanan'}
-                            </span>
-                          )}
-
-                          {/* Linked Voucher Badges */}
-                          {linkedCodes.length > 0 && (
-                            <div className="flex items-center gap-1 flex-wrap">
-                              {linkedCodes.map(code => {
-                                const subMatch = findSubByCode(code);
-                                const isInv = subMatch ? isInvoiceSubmission(subMatch) : false;
-                                const hasNote = Boolean(subMatch?.notes?.trim());
-                                return (
-                                  <span
-                                    key={code}
-                                    className={`inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded border shadow-3xs ${
-                                      isInv 
-                                        ? 'bg-amber-50 text-amber-900 border-amber-300 font-bold' 
-                                        : 'bg-stone-100 text-stone-800 border-stone-250'
-                                    }`}
-                                  >
-                                    {isInv ? <Receipt size={10} className="text-amber-600 shrink-0" /> : <FileText size={10} className="text-stone-500 shrink-0" />}
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        if (subMatch) {
-                                          setCoretaxViewerState({
-                                            title: item.title,
-                                            submissions: linkedSubs.length > 0 ? linkedSubs : [subMatch],
-                                            focusedId: subMatch.id,
-                                          });
-                                        }
-                                      }}
-                                      className="hover:underline cursor-pointer"
-                                      title={subMatch ? `Lihat F1, Invoice & NPWP ${code} (${subMatch.dibayarkanKepada})` : code}
-                                    >
-                                      {code}
-                                    </button>
-                                    {hasNote && (
-                                      <button
-                                        type="button"
-                                        onClick={() => setSelectedSubmissionNoteView(subMatch!)}
-                                        className="text-amber-600 hover:text-amber-900 p-0.5 transition cursor-pointer"
-                                        title={`Lihat Catatan Voucher: "${subMatch!.notes}"`}
-                                      >
-                                        <StickyNote size={10} className="fill-amber-400" />
-                                      </button>
-                                    )}
-                                  </span>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Title */}
-                        <h4 className={`text-sm font-black text-stone-900 ${isCompleted ? 'line-through text-stone-400' : ''}`}>
-                          {item.title}
-                        </h4>
-
-                        {/* Description */}
-                        {item.description && (
-                          <div className={`text-xs text-stone-600 font-sans leading-relaxed whitespace-pre-line ${isCompleted ? 'text-stone-400' : ''}`}>
-                            {item.description}
-                          </div>
-                        )}
-
-                        {/* Quick transaction notes indicator if not in description */}
-                        {linkedSubs.some(s => s.notes?.trim()) && !item.description?.includes('📌 Rincian Transaksi Terhubung') && (
-                          <div className="flex items-center gap-1.5 text-[11px] text-amber-900 bg-amber-50/70 px-2 py-1 rounded-lg border border-amber-200 font-sans">
-                            <StickyNote size={12} className="text-amber-600 shrink-0 fill-amber-300" />
-                            <div className="truncate flex-1">
-                              <span className="font-bold">Catatan Transaksi: </span>
-                              {linkedSubs.filter(s => s.notes?.trim()).map(s => `${s.kode} ("${s.notes}")`).join(' • ')}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Meta info: Due date, Assigned to, Completion info */}
-                        <div className="flex items-center gap-3 pt-0.5 text-xs text-stone-500 font-mono flex-wrap">
-                          <span className={`flex items-center gap-1 font-semibold ${isOverdue ? 'text-rose-600' : isToday ? 'text-amber-700' : 'text-stone-600'}`}>
-                            <Clock size={12} />
-                            Tenggat: {formatDateIndonesian(item.dueDate)} {item.dueTime ? `pukul ${item.dueTime}` : ''}
-                          </span>
-
-                          {item.assignedTo && (
-                            <span className="flex items-center gap-1 text-stone-500">
-                              <User size={12} />
-                              PIC: {item.assignedTo}
-                            </span>
-                          )}
-
-                          {isCompleted && item.completedAt && (
-                            <span className="text-emerald-700 font-sans">
-                              Diselesaikan: {formatDateIndonesian(item.completedAt.split('T')[0])} {item.completedBy ? `oleh ${item.completedBy}` : ''}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Right: Quick Action Controls */}
-                    <div className="flex items-center gap-1.5 sm:self-center shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-stone-100 print:hidden">
-                      {!isCompleted && (
-                        <>
-                          <button
-                            onClick={() => handlePostpone(item.id, 1)}
-                            className="px-2.5 py-1.5 text-xs font-semibold bg-stone-100 hover:bg-stone-200 text-stone-700 rounded-xl transition cursor-pointer font-mono"
-                            title="Tunda 1 Hari (+1 Hari)"
-                          >
-                            +1 Hari
-                          </button>
-                          <button
-                            onClick={() => handlePostpone(item.id, 3)}
-                            className="px-2.5 py-1.5 text-xs font-semibold bg-stone-100 hover:bg-stone-200 text-stone-700 rounded-xl transition cursor-pointer font-mono"
-                            title="Tunda 3 Hari (+3 Hari)"
-                          >
-                            +3 Hari
-                          </button>
-                        </>
-                      )}
-
-                      {linkedSubs.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setCoretaxViewerState({
-                              title: item.title,
-                              submissions: linkedSubs,
-                              focusedId: null,
-                            })
-                          }
-                          className="px-2.5 py-1.5 text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 rounded-xl transition cursor-pointer flex items-center gap-1 shadow-3xs"
-                          title={linkedSubs.length > 1 ? `Tampilkan ${linkedSubs.length} Voucher (F1 & Invoice) + NPWP untuk Coretax` : 'Lihat F1, Invoice & NPWP untuk Coretax'}
-                        >
-                          <FileText size={12} className="text-amber-600" />
-                          <span>{linkedSubs.length > 1 ? `${linkedSubs.length} Voucher` : 'Voucher'}</span>
-                        </button>
-                      )}
-
-                      {!isCompleted && (
-                        <button
-                          onClick={() => {
-                            agendaSound.playMelody();
-                          }}
-                          className="p-2 text-amber-600 hover:text-amber-800 hover:bg-amber-100/70 rounded-xl transition cursor-pointer"
-                          title="Uji Putar Musik Pengingat untuk Agenda Ini"
-                        >
-                          <Bell size={14} />
-                        </button>
-                      )}
-
-                      <button
-                        onClick={() => handleOpenEditModal(item)}
-                        className="p-2 text-stone-500 hover:text-stone-800 hover:bg-stone-100 rounded-xl transition cursor-pointer"
-                        title="Edit Agenda"
-                      >
-                        <Edit3 size={14} />
-                      </button>
-
-                      <button
-                        onClick={() => handleDeleteItem(item.id)}
-                        className="p-2 text-stone-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition cursor-pointer"
-                        title="Hapus Agenda"
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </div>
-
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-        </div>
-      )}
-
-      {/* VIEW MODE 2: VISUAL MONTHLY CALENDAR GRID */}
-      {viewMode === 'calendar' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      {/* VISUAL MONTHLY CALENDAR GRID (Default & Single View — synced with Indonesian Holidays) */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           
           {/* Main Calendar View (2 Cols) */}
           <div className="lg:col-span-2 bg-white p-5 rounded-2xl border border-stone-200 shadow-xs space-y-4">
@@ -1170,7 +667,11 @@ export function AgendaManager({
                   {monthNamesIndonesian[month]} {year}
                 </h2>
                 <button
-                  onClick={() => setCalendarDate(new Date())}
+                  onClick={() => {
+                    const now = new Date();
+                    setCalendarDate(now);
+                    setSelectedDateFilter(toLocalYMD(now));
+                  }}
                   className="print:hidden px-2.5 py-1 bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold rounded-lg transition cursor-pointer font-mono"
                 >
                   Hari Ini
@@ -1195,15 +696,51 @@ export function AgendaManager({
               </div>
             </div>
 
+            {/* Banner Hari Libur Nasional & Cuti Bersama Bulan Ini (sinkron dengan menu Absen) */}
+            {monthHolidays.length > 0 && (
+              <div className="px-3.5 py-2.5 bg-rose-50 border border-rose-200 rounded-xl flex flex-col sm:flex-row sm:items-center gap-2 text-xs">
+                <div className="flex items-center gap-1.5 font-bold text-rose-800 shrink-0">
+                  <CalendarIcon className="w-4 h-4 text-rose-600" />
+                  <span>Tanggal Merah Bulan Ini:</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {monthHolidays.map((info) => (
+                    <button
+                      type="button"
+                      key={info.dateYMD}
+                      onClick={() => setSelectedDateFilter(info.dateYMD)}
+                      title={`Pilih tanggal ${info.formattedDateIndonesian}`}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-semibold transition cursor-pointer hover:opacity-85 ${
+                        info.isCutiBersama
+                          ? 'bg-orange-50 border-orange-200 text-orange-800'
+                          : 'bg-white border-rose-300 text-rose-700'
+                      }`}
+                    >
+                      <span className="font-bold">
+                        {info.dayName}, {info.dateYMD.slice(8, 10)}/{info.dateYMD.slice(5, 7)}
+                      </span>
+                      <span className="opacity-60">•</span>
+                      <span>{info.holidayName}</span>
+                      {info.isCutiBersama && (
+                        <span className="ml-0.5 text-[9px] uppercase font-bold px-1 py-0.5 rounded bg-orange-200/70 text-orange-900">
+                          Cuti Bersama
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Day of Week Headers */}
             <div className="grid grid-cols-7 gap-1 text-center font-mono font-bold text-xs text-stone-400 py-1 border-b border-stone-100">
-              <span className="text-rose-500">Min</span>
+              <span className="text-rose-600 font-extrabold">Min</span>
               <span>Sen</span>
               <span>Sel</span>
               <span>Rab</span>
               <span>Kam</span>
               <span>Jum</span>
-              <span className="text-amber-600">Sab</span>
+              <span className="text-amber-600 font-extrabold">Sab</span>
             </div>
 
             {/* Days Grid */}
@@ -1212,32 +749,71 @@ export function AgendaManager({
                 const dayItems = dateToItemsMap.get(cell.dateStr) || [];
                 const isToday = cell.dateStr === todayStr;
                 const isSelected = selectedDateFilter === cell.dateStr;
-                const hasPending = dayItems.some(i => i.status === 'pending');
                 const hasOverdue = dayItems.some(i => i.status === 'pending' && i.dueDate < todayStr);
+                const hInfo = getHolidayDetails(cell.dateStr);
+                const isRedText = hInfo.isNationalHoliday || hInfo.isCutiBersama || hInfo.isSunday;
+
+                const cellSurfaceCls = isSelected
+                  ? 'border-amber-500 bg-amber-50/60 ring-2 ring-amber-400'
+                  : isToday
+                  ? 'border-amber-400 bg-amber-50/35'
+                  : !cell.isCurrentMonth
+                  ? 'border-stone-100 bg-stone-50/50 text-stone-300 opacity-60'
+                  : hInfo.isNationalHoliday
+                  ? 'border-rose-200 bg-rose-50/90 hover:border-rose-300'
+                  : hInfo.isCutiBersama
+                  ? 'border-orange-200 bg-orange-50/75 hover:border-orange-300'
+                  : hInfo.isSunday
+                  ? 'border-rose-100 bg-rose-50/40 hover:border-rose-200'
+                  : hInfo.isSaturday
+                  ? 'border-stone-200 bg-stone-50/75 hover:border-stone-300'
+                  : 'border-stone-200 bg-white hover:border-stone-300 hover:bg-stone-50/50';
+
+                const dayNumCls = isToday
+                  ? 'bg-amber-500 text-stone-950 font-black'
+                  : isSelected
+                  ? isRedText
+                    ? 'bg-rose-600 text-white font-black'
+                    : 'bg-stone-900 text-white font-black'
+                  : !cell.isCurrentMonth
+                  ? isRedText
+                    ? 'text-rose-300'
+                    : ''
+                  : hInfo.isNationalHoliday || hInfo.isCutiBersama || hInfo.isSunday
+                  ? 'text-rose-600 font-black'
+                  : hInfo.isSaturday
+                  ? 'text-amber-700 font-bold'
+                  : '';
 
                 return (
                   <div
                     key={idx}
                     onClick={() => setSelectedDateFilter(cell.dateStr)}
-                    className={`min-h-[80px] sm:min-h-[95px] p-1.5 rounded-xl border flex flex-col justify-between transition cursor-pointer ${
-                      isSelected
-                        ? 'border-amber-500 bg-amber-50/50 ring-2 ring-amber-400'
-                        : isToday
-                        ? 'border-amber-300 bg-amber-50/20'
-                        : cell.isCurrentMonth
-                        ? 'border-stone-200 bg-white hover:border-stone-300 hover:bg-stone-50/50'
-                        : 'border-stone-100 bg-stone-50/50 text-stone-300 opacity-60'
-                    }`}
+                    title={hInfo.reason || hInfo.formattedDateIndonesian}
+                    className={`min-h-[84px] sm:min-h-[98px] p-1.5 rounded-xl border flex flex-col justify-between transition cursor-pointer ${cellSurfaceCls}`}
                   >
-                    <div className="flex items-center justify-between">
-                      <span className={`text-xs font-mono font-bold w-6 h-6 flex items-center justify-center rounded-full ${
-                        isToday ? 'bg-amber-500 text-stone-950 font-black' : isSelected ? 'bg-stone-900 text-white' : ''
-                      }`}>
-                        {cell.dayNum}
-                      </span>
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className={`text-xs font-mono font-bold w-6 h-6 flex items-center justify-center rounded-full shrink-0 ${dayNumCls}`}>
+                          {cell.dayNum}
+                        </span>
 
-                      {hasOverdue && (
-                        <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" title="Ada agenda terlambat"></span>
+                        {hasOverdue && (
+                          <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse shrink-0" title="Ada agenda terlambat"></span>
+                        )}
+                      </div>
+
+                      {cell.isCurrentMonth && (hInfo.isNationalHoliday || hInfo.isCutiBersama) && (
+                        <div
+                          className={`truncate rounded px-1 py-0.5 text-[9px] font-bold leading-tight ${
+                            hInfo.isNationalHoliday
+                              ? 'bg-rose-600 text-white'
+                              : 'bg-orange-100 text-orange-900 border border-orange-300'
+                          }`}
+                          title={hInfo.holidayName || hInfo.shortLabel || ''}
+                        >
+                          {hInfo.isCutiBersama ? 'Cuti Bersama' : (hInfo.holidayName || 'Libur Nasional')}
+                        </div>
                       )}
                     </div>
 
@@ -1278,24 +854,61 @@ export function AgendaManager({
           {/* Inspector Pane for Selected Date (1 Col) */}
           <div className="bg-white p-5 rounded-2xl border border-stone-200 shadow-xs flex flex-col justify-between space-y-4">
             <div>
-              <div className="flex items-center justify-between border-b border-stone-100 pb-3 mb-3">
-                <div>
+              <div className="flex items-center justify-between border-b border-stone-100 pb-3 mb-3 gap-2">
+                <div className="min-w-0">
                   <span className="text-[10px] font-mono font-bold text-stone-400 uppercase tracking-wider block">
                     Agenda Terpilih:
                   </span>
-                  <h3 className="text-sm font-black text-stone-900 mt-0.5">
+                  <h3 className={`text-sm font-black mt-0.5 ${selectedDateHolidayInfo?.isRedDate ? 'text-rose-700' : 'text-stone-900'}`}>
+                    {selectedDateHolidayInfo?.dayName ? `${selectedDateHolidayInfo.dayName}, ` : ''}
                     {selectedDateFilter ? formatDateIndonesian(selectedDateFilter) : 'Pilih Tanggal'}
                   </h3>
                 </div>
                 <button
                   onClick={() => handleOpenAddModal(selectedDateFilter || todayStr)}
-                  className="print:hidden p-2 bg-amber-500 hover:bg-amber-600 text-stone-950 rounded-xl text-xs font-bold transition cursor-pointer shadow-3xs flex items-center gap-1"
+                  className="print:hidden p-2 bg-amber-500 hover:bg-amber-600 text-stone-950 rounded-xl text-xs font-bold transition cursor-pointer shadow-3xs flex items-center gap-1 shrink-0"
                   title="Tambah Agenda Pada Tanggal Ini"
                 >
                   <Plus size={14} />
                   <span className="text-[11px]">Tambah</span>
                 </button>
               </div>
+
+              {/* Info Hari Libur / Cuti Bersama / Akhir Pekan pada tanggal terpilih */}
+              {selectedDateHolidayInfo && (selectedDateHolidayInfo.isNationalHoliday || selectedDateHolidayInfo.isCutiBersama || selectedDateHolidayInfo.isWeekend) && (
+                <div
+                  className={`mb-3 px-3 py-2 rounded-xl border text-xs flex items-start gap-2 ${
+                    selectedDateHolidayInfo.isNationalHoliday
+                      ? 'bg-rose-50 border-rose-200 text-rose-800'
+                      : selectedDateHolidayInfo.isCutiBersama
+                      ? 'bg-orange-50 border-orange-200 text-orange-900'
+                      : 'bg-stone-50 border-stone-200 text-stone-700'
+                  }`}
+                >
+                  <CalendarIcon
+                    size={14}
+                    className={`mt-0.5 shrink-0 ${
+                      selectedDateHolidayInfo.isNationalHoliday
+                        ? 'text-rose-600'
+                        : selectedDateHolidayInfo.isCutiBersama
+                        ? 'text-orange-600'
+                        : 'text-stone-500'
+                    }`}
+                  />
+                  <div className="min-w-0">
+                    <div className="font-bold text-[11px] uppercase tracking-wide">
+                      {selectedDateHolidayInfo.isNationalHoliday
+                        ? 'Libur Nasional'
+                        : selectedDateHolidayInfo.isCutiBersama
+                        ? 'Cuti Bersama'
+                        : 'Akhir Pekan'}
+                    </div>
+                    <div className="text-xs leading-snug">
+                      {selectedDateHolidayInfo.holidayName || selectedDateHolidayInfo.reason || `Hari ${selectedDateHolidayInfo.dayName}`}
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {selectedDateItems.length === 0 ? (
                 <div className="py-12 text-center text-stone-400 space-y-2">
@@ -1306,6 +919,23 @@ export function AgendaManager({
                 <div className="space-y-2 max-h-[480px] overflow-y-auto pr-1">
                   {selectedDateItems.map(item => {
                     const isDone = item.status === 'completed';
+                    const catStyle = CATEGORY_COLORS[item.category] || CATEGORY_COLORS['Lainnya'];
+                    const priorityBadge = PRIORITY_BADGES[item.priority] || PRIORITY_BADGES['normal'];
+                    const linkedCodes = item.linkedVoucherCodes && item.linkedVoucherCodes.length > 0
+                      ? item.linkedVoucherCodes
+                      : (item.voucherCode ? item.voucherCode.split(',').map(s => s.trim()).filter(Boolean) : []);
+                    const linkedSubs = linkedCodes
+                      .map(code => {
+                        const norm = code.trim().toLowerCase();
+                        return submissions.find(
+                          s =>
+                            s.id === code ||
+                            (s.kode || '').trim().toLowerCase() === norm ||
+                            (s.invoiceNumber || '').trim().toLowerCase() === norm
+                        );
+                      })
+                      .filter((s): s is Submission => Boolean(s));
+
                     return (
                       <div
                         key={item.id}
@@ -1322,8 +952,9 @@ export function AgendaManager({
                             <button
                               onClick={() => handleToggleComplete(item.id)}
                               className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center transition cursor-pointer shrink-0 ${
-                                isDone ? 'bg-emerald-500 border-emerald-600 text-white' : 'border-stone-300'
+                                isDone ? 'bg-emerald-500 border-emerald-600 text-white' : 'border-stone-300 hover:border-emerald-500'
                               }`}
+                              title={isDone ? 'Tandai Belum Selesai' : 'Tandai Selesai'}
                             >
                               <Check size={10} className={isDone ? 'opacity-100' : 'opacity-0'} />
                             </button>
@@ -1331,21 +962,56 @@ export function AgendaManager({
                               <h4 className={`text-xs font-bold text-stone-900 leading-snug ${isDone ? 'line-through text-stone-400' : ''}`}>
                                 {item.title}
                               </h4>
-                              <div className="flex items-center gap-1.5 mt-1 text-[10px] font-mono text-stone-400 flex-wrap">
-                                <span className="bg-white px-1 rounded border border-stone-200 text-stone-700">
+                              {item.description && (
+                                <p className={`text-[11px] text-stone-600 leading-snug mt-0.5 line-clamp-2 ${isDone ? 'text-stone-400' : ''}`}>
+                                  {item.description}
+                                </p>
+                              )}
+                              <div className="flex items-center gap-1.5 mt-1.5 text-[10px] font-mono text-stone-500 flex-wrap">
+                                <span className={`px-1.5 py-0.5 rounded border font-bold ${catStyle.bg} ${catStyle.text} ${catStyle.border}`}>
                                   {item.category}
                                 </span>
+                                <span className={`px-1.5 py-0.5 rounded font-bold ${priorityBadge.bg} ${priorityBadge.text}`}>
+                                  {priorityBadge.label}
+                                </span>
                                 {item.dueTime && <span>{item.dueTime}</span>}
+                                {linkedSubs.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setCoretaxViewerState({
+                                        title: item.title,
+                                        submissions: linkedSubs,
+                                        focusedId: linkedSubs[0].id,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-300 font-bold hover:bg-amber-100 transition cursor-pointer"
+                                    title="Lihat Voucher terkait"
+                                  >
+                                    <FileText size={9} />
+                                    <span>{linkedSubs.length > 1 ? `${linkedSubs.length} Voucher` : linkedSubs[0].kode}</span>
+                                  </button>
+                                )}
                               </div>
                             </div>
                           </div>
 
-                          <button
-                            onClick={() => handleOpenEditModal(item)}
-                            className="print:hidden p-1 text-stone-400 hover:text-stone-700 rounded transition cursor-pointer"
-                          >
-                            <Edit3 size={12} />
-                          </button>
+                          <div className="flex items-center gap-0.5 shrink-0 print:hidden">
+                            <button
+                              onClick={() => handleOpenEditModal(item)}
+                              className="p-1 text-stone-400 hover:text-stone-700 rounded transition cursor-pointer"
+                              title="Edit Agenda"
+                            >
+                              <Edit3 size={12} />
+                            </button>
+                            <button
+                              onClick={() => handleDeleteItem(item.id)}
+                              className="p-1 text-stone-400 hover:text-rose-600 rounded transition cursor-pointer"
+                              title="Hapus Agenda"
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
                         </div>
                       </div>
                     );
@@ -1360,14 +1026,13 @@ export function AgendaManager({
                 className="w-full py-2 bg-stone-100 hover:bg-amber-100 hover:text-amber-900 border border-stone-200 text-stone-700 rounded-xl text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5"
               >
                 <Plus size={14} />
-                <span>Tambah Agenda di {selectedDateFilter ? selectedDateFilter : 'Hari Ini'}</span>
+                <span>Tambah Agenda di {selectedDateFilter ? formatDateIndonesian(selectedDateFilter) : 'Hari Ini'}</span>
               </button>
             </div>
 
           </div>
 
         </div>
-      )}
 
       {/* MODAL PENGATURAN SUARA & MUSIK PENGINGAT */}
       {showSoundSettingsModal && (

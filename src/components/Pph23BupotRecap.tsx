@@ -222,13 +222,17 @@ export const Pph23BupotRecap: React.FC<Pph23BupotRecapProps> = ({
         ? 2
         : 4; // Gunakan tarif perusahaan PPh 23 tersimpan atau 2% ber-NPWP / 4% non-NPWP
     const rate = sub.pph23Rate !== undefined ? sub.pph23Rate : defaultRate;
-    const pphAmount = sub.pph23Amount !== undefined ? sub.pph23Amount : Math.round(dpp * (rate / 100));
+    const rawPphAmount = sub.pph23Amount !== undefined ? sub.pph23Amount : Math.round(dpp * (rate / 100));
+    const isPaymentExcluded = Boolean(sub.pph23PaymentExcluded);
+    const pphAmount = isPaymentExcluded ? 0 : rawPphAmount;
     const netAmount = Math.max(0, dpp - pphAmount);
 
     return {
       dpp,
       rate,
       pphAmount,
+      rawPphAmount,
+      isPaymentExcluded,
       netAmount,
       hasNpwp: !!effectiveNpwp,
       npwpRecord: matchedNpwpRec,
@@ -1033,7 +1037,7 @@ export const Pph23BupotRecap: React.FC<Pph23BupotRecapProps> = ({
                 </tr>
               ) : (
                 filteredInvoices.map((sub, idx) => {
-                  const { dpp, rate, pphAmount, hasNpwp, npwpRecord, ruleMatch } = getPphDetails(sub);
+                  const { dpp, rate, pphAmount, rawPphAmount, isPaymentExcluded, hasNpwp, npwpRecord, ruleMatch } = getPphDetails(sub);
                   const displayNpwp = npwpRecord?.npwpNumber || sub.vendorNpwp || ruleMatch?.npwpNumber;
                   const docNumber = sub.invoiceNumber || sub.kode || 'Tanpa No Dokumen';
                   const driveFileCount = (sub.googleDriveFiles || []).length;
@@ -1193,13 +1197,26 @@ export const Pph23BupotRecap: React.FC<Pph23BupotRecapProps> = ({
                       </td>
 
                       {/* 7. PPH YANG DIPOTONG -2% */}
-                      <td className="py-3 px-4 text-right bg-amber-50/50">
-                        <div className="font-mono font-black text-amber-900 text-xs">
-                          -Rp {formatRupiah(pphAmount)}
-                        </div>
-                        <span className="text-[9px] text-amber-700 font-mono font-bold">
-                          Potongan -{rate}%
-                        </span>
+                      <td className={`py-3 px-4 text-right ${isPaymentExcluded ? 'bg-stone-100/80' : 'bg-amber-50/50'}`}>
+                        {isPaymentExcluded ? (
+                          <>
+                            <div className="font-mono font-bold text-stone-500 line-through text-[11px]">
+                              -Rp {formatRupiah(rawPphAmount)}
+                            </div>
+                            <span className="text-[9px] text-rose-700 font-black">
+                              Tidak Ikut Dibayar (Rp 0)
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <div className="font-mono font-black text-amber-900 text-xs">
+                              -Rp {formatRupiah(pphAmount)}
+                            </div>
+                            <span className="text-[9px] text-amber-700 font-mono font-bold">
+                              Potongan -{rate}%
+                            </span>
+                          </>
+                        )}
                       </td>
 
                       {/* 8. LIHAT DOKUMENNYA */}
@@ -1226,6 +1243,36 @@ export const Pph23BupotRecap: React.FC<Pph23BupotRecapProps> = ({
                             title="Sesuaikan DPP / Tarif PPh 23"
                           >
                             <Edit3 size={12} />
+                          </button>
+
+                          {/* Per-transaction PPh 23 payment exclusion toggle */}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextExcluded = !isPaymentExcluded;
+                              onUpdateSubmission({
+                                ...sub,
+                                pph23PaymentExcluded: nextExcluded,
+                                pph23PaymentExcludedReason: nextExcluded
+                                  ? sub.pph23PaymentExcludedReason || 'Tidak ikut dibayar pada periode ini'
+                                  : undefined,
+                                pph23PaymentExcludedAt: nextExcluded ? new Date().toISOString() : undefined,
+                                pph23PaymentExcludedBy: nextExcluded ? (userFullName || 'Keuangan') : undefined,
+                                updatedAt: new Date().toISOString(),
+                              });
+                            }}
+                            className={`p-1.5 rounded-lg transition cursor-pointer ${
+                              isPaymentExcluded
+                                ? 'bg-amber-100 hover:bg-amber-200 text-amber-900'
+                                : 'bg-stone-50 hover:bg-rose-100 text-stone-400 hover:text-rose-700'
+                            }`}
+                            title={
+                              isPaymentExcluded
+                                ? 'Ikutkan kembali PPh 23 transaksi ini ke total bayar'
+                                : 'Kecualikan PPh 23 transaksi ini agar tidak ikut dibayar'
+                            }
+                          >
+                            {isPaymentExcluded ? <RotateCcw size={12} /> : <ShieldOff size={12} />}
                           </button>
 
                           {(onSaveBupotExemptCompanies || onSavePph23Classification) && (() => {

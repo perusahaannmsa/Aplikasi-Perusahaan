@@ -38,6 +38,7 @@ import {
 import { AgendaManager } from './AgendaManager';
 import { CoretaxVoucherViewerModal } from './CoretaxVoucherViewerModal';
 import { BupotExemptCompaniesModal } from './BupotExemptCompaniesModal';
+import { calculateInvoiceDpp } from './Pph23BupotRecap';
 import {
   ArrowLeft,
   CalendarClock,
@@ -122,6 +123,14 @@ const formatRupiah = (val: number) =>
     maximumFractionDigits: 0,
   }).format(val || 0);
 
+const PPH23_PAYMENT_EXCLUDE_REASON_PRESETS = [
+  'PPh 23 sudah dipotong / disetor terpisah',
+  'Gross-up / ditanggung vendor',
+  'Pembelian barang (bukan objek potong PPh 23)',
+  'Tidak ikut dibayar bulan ini (ditunda)',
+  'Transaksi dibatalkan / koreksi faktur',
+];
+
 interface FormState {
   id?: string;
   title: string;
@@ -172,7 +181,7 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
   // States for DJP Bukti Potong (< Tgl 5)
   const defaultBupotPeriod = useMemo(() => shiftMonthKey(today.monthKey, -1), [today.monthKey]);
   const [bupotSearchQuery, setBupotSearchQuery] = useState('');
-  const [bupotStatusFilter, setBupotStatusFilter] = useState<'all' | 'pending' | 'reported' | 'exempted'>('all');
+  const [bupotStatusFilter, setBupotStatusFilter] = useState<'all' | 'pending' | 'reported' | 'pph_excluded' | 'exempted'>('all');
   const [bupotPeriodFilter, setBupotPeriodFilter] = useState<string>(() => shiftMonthKey(today.monthKey, -1));
   const [editingBupotId, setEditingBupotId] = useState<string | null>(null);
   const [bupotNumberDraft, setBupotNumberDraft] = useState<string>('');
@@ -181,6 +190,8 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
   const [isExemptModalOpen, setIsExemptModalOpen] = useState(false);
   const [exemptDraftSubId, setExemptDraftSubId] = useState<string | null>(null);
   const [exemptReasonDraft, setExemptReasonDraft] = useState<string>(BUPOT_EXEMPT_REASON_PRESETS[0]);
+  const [excludePphDraftSubId, setExcludePphDraftSubId] = useState<string | null>(null);
+  const [excludePphReasonDraft, setExcludePphReasonDraft] = useState<string>(PPH23_PAYMENT_EXCLUDE_REASON_PRESETS[0]);
 
   useEffect(() => {
     setActiveSubTab(initialSubTab || 'all');
@@ -268,6 +279,26 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
         const obligatedMatch = exemptMatch
           ? undefined
           : findPph23ObligatedCompanyMatch(sub.dibayarkanKepada, pph23ObligatedCompanies);
+        const matchedNpwp = npwpRecords.find((r) =>
+          isVendorOrCompanyMatch(r.companyName, sub.dibayarkanKepada)
+        );
+        const npwpText = matchedNpwp?.npwpNumber || sub.vendorNpwp || obligatedMatch?.npwpNumber;
+        const amount =
+          typeof sub.invoiceAmount === 'number' && sub.invoiceAmount > 0
+            ? sub.invoiceAmount
+            : getSubmissionTotalAmount(sub);
+        const dpp = calculateInvoiceDpp(sub);
+        const defaultPphRate =
+          typeof obligatedMatch?.defaultRate === 'number'
+            ? obligatedMatch.defaultRate
+            : npwpText
+            ? 2
+            : 4;
+        const pph23Rate = sub.pph23Rate !== undefined ? sub.pph23Rate : defaultPphRate;
+        const rawPph23Amount =
+          sub.pph23Amount !== undefined ? sub.pph23Amount : Math.round(dpp * (pph23Rate / 100));
+        const isPph23Excluded = Boolean(sub.pph23PaymentExcluded);
+        const payablePph23Amount = isPph23Excluded ? 0 : rawPph23Amount;
         const todayMs = Date.parse(`${today.dateStr}T00:00:00Z`) || Date.now();
         const dueMs = Date.parse(`${taxDue.dueDate}T00:00:00Z`) || todayMs;
         const daysLeft = Math.round((dueMs - todayMs) / (1000 * 60 * 60 * 24));
@@ -279,20 +310,23 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
           isReported,
           exemptMatch,
           obligatedMatch,
+          npwpText,
           daysLeft,
           isOverdue,
           isDueSoon,
-          amount:
-            typeof sub.invoiceAmount === 'number' && sub.invoiceAmount > 0
-              ? sub.invoiceAmount
-              : getSubmissionTotalAmount(sub),
+          amount,
+          dpp,
+          pph23Rate,
+          rawPph23Amount,
+          isPph23Excluded,
+          payablePph23Amount,
         };
       })
       .sort((a, b) => {
         if (a.isReported !== b.isReported) return a.isReported ? 1 : -1;
         return a.taxDue.dueDate.localeCompare(b.taxDue.dueDate) || String(b.sub.tanggal || '').localeCompare(String(a.sub.tanggal || ''));
       });
-  }, [submissions, cleanCompany, today.dateStr, legacyDjpLinkedCodes, bupotExemptCompanies, pph23ObligatedCompanies]);
+  }, [submissions, cleanCompany, today.dateStr, legacyDjpLinkedCodes, bupotExemptCompanies, pph23ObligatedCompanies, npwpRecords]);
 
   const explicitDjpInvoices = useMemo(
     () => allTaggedDjpInvoices.filter((entry) => !entry.exemptMatch),
@@ -320,7 +354,36 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
     const pending = total - reported;
     const overdue = periodFilteredExplicitInvoices.filter((x) => x.isOverdue).length;
     const exemptedCount = periodFilteredExemptedInvoices.length;
-    return { total, reported, pending, overdue, exemptedCount };
+    const totalNominal = periodFilteredExplicitInvoices.reduce((acc, x) => acc + (x.amount || 0), 0);
+    const totalDpp = periodFilteredExplicitInvoices.reduce((acc, x) => acc + (x.dpp || 0), 0);
+    const totalPph23Payable = periodFilteredExplicitInvoices.reduce(
+      (acc, x) => acc + (x.payablePph23Amount || 0),
+      0
+    );
+    const totalPph23PendingPayable = periodFilteredExplicitInvoices
+      .filter((x) => !x.isReported)
+      .reduce((acc, x) => acc + (x.payablePph23Amount || 0), 0);
+    const totalPph23ReportedPayable = periodFilteredExplicitInvoices
+      .filter((x) => x.isReported)
+      .reduce((acc, x) => acc + (x.payablePph23Amount || 0), 0);
+    const pph23ExcludedCount = periodFilteredExplicitInvoices.filter((x) => x.isPph23Excluded).length;
+    const totalPph23Excluded = periodFilteredExplicitInvoices
+      .filter((x) => x.isPph23Excluded)
+      .reduce((acc, x) => acc + (x.rawPph23Amount || 0), 0);
+    return {
+      total,
+      reported,
+      pending,
+      overdue,
+      exemptedCount,
+      totalNominal,
+      totalDpp,
+      totalPph23Payable,
+      totalPph23PendingPayable,
+      totalPph23ReportedPayable,
+      pph23ExcludedCount,
+      totalPph23Excluded,
+    };
   }, [periodFilteredExplicitInvoices, periodFilteredExemptedInvoices]);
 
   const bupotAvailablePeriods = useMemo(() => {
@@ -348,8 +411,9 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
       if (bupotPeriodFilter !== 'ALL' && entry.taxDue.taxPeriod !== bupotPeriodFilter) return false;
       if (bupotStatusFilter === 'pending' && entry.isReported) return false;
       if (bupotStatusFilter === 'reported' && !entry.isReported) return false;
+      if (bupotStatusFilter === 'pph_excluded' && !entry.isPph23Excluded) return false;
       if (!q) return true;
-      const hay = `${entry.sub.kode || ''} ${entry.sub.invoiceNumber || ''} ${entry.sub.dibayarkanKepada || ''} ${entry.sub.bupotNumber || ''} ${entry.sub.notes || ''} ${entry.exemptMatch?.reason || ''} ${entry.taxDue.monthName} ${entry.taxDue.nextMonthName}`.toLowerCase();
+      const hay = `${entry.sub.kode || ''} ${entry.sub.invoiceNumber || ''} ${entry.sub.dibayarkanKepada || ''} ${entry.sub.bupotNumber || ''} ${entry.sub.notes || ''} ${entry.sub.pph23PaymentExcludedReason || ''} ${entry.exemptMatch?.reason || ''} ${entry.taxDue.monthName} ${entry.taxDue.nextMonthName}`.toLowerCase();
       return hay.includes(q);
     });
   }, [explicitDjpInvoices, exemptedDjpInvoices, bupotPeriodFilter, bupotStatusFilter, bupotSearchQuery]);
@@ -486,6 +550,32 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
         }
       }
       setEditingBupotId(null);
+    } finally {
+      setSavingBupotId(null);
+    }
+  };
+
+  const handleTogglePph23PaymentExcluded = async (
+    sub: Submission,
+    excluded: boolean,
+    reason?: string
+  ) => {
+    if (!onUpdateSubmission) return;
+    setSavingBupotId(sub.id);
+    try {
+      const nowIso = new Date().toISOString();
+      const updatedSub: Submission = {
+        ...sub,
+        pph23PaymentExcluded: excluded,
+        pph23PaymentExcludedReason: excluded
+          ? (reason || '').trim() || 'Tidak ikut dibayar pada periode ini'
+          : undefined,
+        pph23PaymentExcludedAt: excluded ? nowIso : undefined,
+        pph23PaymentExcludedBy: excluded ? (userProfile?.fullName || 'Nur Wahyudi') : undefined,
+        updatedAt: nowIso,
+      };
+      await onUpdateSubmission(updatedSub);
+      setExcludePphDraftSubId(null);
     } finally {
       setSavingBupotId(null);
     }
@@ -1089,7 +1179,10 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
               {bupotStats.reported} Sudah Lapor
             </span>
           </div>
-          <div className="mt-1 text-[11px] text-stone-500 truncate">
+          <div className="mt-1 text-[11px] font-mono font-bold text-amber-800 truncate tabular-nums">
+            PPh 23: {formatRupiah(bupotStats.totalPph23Payable)}
+          </div>
+          <div className="mt-0.5 text-[10px] text-stone-500 truncate">
             {bupotPeriodFilter === 'ALL'
               ? 'Semua Bulan · Seluruh Invoice wajib lapor Coretax'
               : `Masa Pajak ${formatMonthKeyIndonesian(bupotPeriodFilter)} · Wajib lapor Coretax`}
@@ -1547,6 +1640,86 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
             </div>
           </div>
 
+          {/* RINGKASAN TOTAL NOMINAL & TOTAL PPH 23 BULAN TERPILIH */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+            <div className="bg-white rounded-2xl border border-stone-200 p-3.5 shadow-3xs">
+              <div className="text-[10px] font-mono font-bold text-stone-500 uppercase tracking-wider">
+                Total Nominal ({bupotPeriodFilter === 'ALL' ? 'Semua Bulan' : formatMonthKeyIndonesian(bupotPeriodFilter)})
+              </div>
+              <div className="mt-1 text-base sm:text-lg font-black font-mono text-stone-900 tabular-nums">
+                {formatRupiah(bupotStats.totalNominal)}
+              </div>
+              <div className="mt-0.5 text-[11px] text-stone-500">
+                {bupotStats.total} transaksi wajib bupot
+                {Math.abs(bupotStats.totalDpp - bupotStats.totalNominal) > 1 && (
+                  <span className="ml-1 font-mono text-stone-600">
+                    · DPP {formatRupiah(bupotStats.totalDpp)}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="bg-gradient-to-br from-amber-50 to-orange-50/70 rounded-2xl border border-amber-300 p-3.5 shadow-3xs">
+              <div className="text-[10px] font-mono font-bold text-amber-800 uppercase tracking-wider">
+                Total PPh 23 Harus Dibayar
+              </div>
+              <div className="mt-1 text-base sm:text-lg font-black font-mono text-amber-950 tabular-nums">
+                {formatRupiah(bupotStats.totalPph23Payable)}
+              </div>
+              <div className="mt-0.5 text-[11px] text-amber-800/90">
+                {bupotStats.total - bupotStats.pph23ExcludedCount} transaksi ikut dibayar bulan ini
+              </div>
+            </div>
+
+            <div className="bg-white rounded-2xl border border-rose-200 p-3.5 shadow-3xs">
+              <div className="text-[10px] font-mono font-bold text-rose-700 uppercase tracking-wider">
+                Sisa PPh 23 Belum Lapor
+              </div>
+              <div className="mt-1 text-base sm:text-lg font-black font-mono text-rose-700 tabular-nums">
+                {formatRupiah(bupotStats.totalPph23PendingPayable)}
+              </div>
+              <div className="mt-0.5 text-[11px] text-stone-500">
+                {bupotStats.pending} belum lapor · Sudah lapor {formatRupiah(bupotStats.totalPph23ReportedPayable)}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() =>
+                setBupotStatusFilter((prev) => (prev === 'pph_excluded' ? 'all' : 'pph_excluded'))
+              }
+              className={`text-left rounded-2xl border p-3.5 shadow-3xs transition cursor-pointer ${
+                bupotStatusFilter === 'pph_excluded'
+                  ? 'bg-stone-900 text-white border-stone-900'
+                  : 'bg-white hover:border-stone-400 border-stone-200'
+              }`}
+              title="Klik untuk melihat transaksi yang PPh 23-nya dikecualikan dari pembayaran"
+            >
+              <div
+                className={`text-[10px] font-mono font-bold uppercase tracking-wider ${
+                  bupotStatusFilter === 'pph_excluded' ? 'text-stone-300' : 'text-stone-500'
+                }`}
+              >
+                PPh 23 Tidak Ikut Dibayar
+              </div>
+              <div
+                className={`mt-1 text-base sm:text-lg font-black font-mono tabular-nums ${
+                  bupotStatusFilter === 'pph_excluded' ? 'text-amber-300' : 'text-stone-700'
+                }`}
+              >
+                {formatRupiah(bupotStats.totalPph23Excluded)}
+              </div>
+              <div
+                className={`mt-0.5 text-[11px] ${
+                  bupotStatusFilter === 'pph_excluded' ? 'text-stone-300' : 'text-stone-500'
+                }`}
+              >
+                {bupotStats.pph23ExcludedCount} transaksi dikecualikan
+                {bupotStats.pph23ExcludedCount > 0 && ' · klik filter'}
+              </div>
+            </button>
+          </div>
+
           {(allTaggedDjpInvoices.length > 0 || bupotExemptCompanies.length > 0 || pph23ObligatedCompanies.length > 0) && (
             <div className="bg-white rounded-2xl border border-stone-200 p-4 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 shadow-3xs">
               <div className="relative flex-1">
@@ -1582,6 +1755,7 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
                   <option value="all">Semua Wajib Bupot ({bupotStats.total})</option>
                   <option value="pending">Wajib Lapor / Belum ({bupotStats.pending})</option>
                   <option value="reported">Sudah Lapor DJP ({bupotStats.reported})</option>
+                  <option value="pph_excluded">PPh 23 Tidak Ikut Dibayar ({bupotStats.pph23ExcludedCount})</option>
                   <option value="exempted">Dikecualikan Non-Bupot ({bupotStats.exemptedCount})</option>
                 </select>
               </div>
@@ -1596,6 +1770,8 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
                   <h4 className="text-xs sm:text-sm font-black text-stone-800">
                     {bupotStatusFilter === 'exempted'
                       ? 'Belum Ada Transaksi Invoice yang Dikecualikan'
+                      : bupotStatusFilter === 'pph_excluded'
+                      ? 'Belum Ada Transaksi yang PPh 23-nya Tidak Ikut Dibayar'
                       : bupotPeriodFilter !== 'ALL'
                       ? `Belum Ada Invoice Wajib Bupot di Masa Pajak ${formatMonthKeyIndonesian(bupotPeriodFilter)}`
                       : 'Belum Ada Invoice Wajib Bukti Potong DJP'}
@@ -1603,6 +1779,8 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
                   <p className="text-[11px] text-stone-500">
                     {bupotStatusFilter === 'exempted'
                       ? 'Anda dapat menambahkan perusahaan yang tidak dipotong PPh 23 melalui tombol "PT Bebas E-Bupot".'
+                      : bupotStatusFilter === 'pph_excluded'
+                      ? 'Gunakan tombol "Kecualikan PPh 23" pada transaksi tertentu bila PPh 23-nya tidak ikut dibayar bulan ini.'
                       : 'Setiap transaksi berjenis Invoice (di luar daftar perusahaan bebas E-Bupot) otomatis muncul di sini.'}
                   </p>
                 </div>
@@ -1620,7 +1798,21 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
           ) : (
             <div className="space-y-3">
               {filteredDjpInvoices.map((entry) => {
-                const { sub, taxDue, isReported, isOverdue, isDueSoon, daysLeft, amount } = entry;
+                const {
+                  sub,
+                  taxDue,
+                  isReported,
+                  isOverdue,
+                  isDueSoon,
+                  daysLeft,
+                  amount,
+                  dpp,
+                  pph23Rate,
+                  rawPph23Amount,
+                  isPph23Excluded,
+                  payablePph23Amount,
+                  npwpText,
+                } = entry;
                 const isEditingThis = editingBupotId === sub.id;
                 const isSavingThis = savingBupotId === sub.id;
 
@@ -1628,7 +1820,9 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
                   <div
                     key={sub.id}
                     className={`bg-white rounded-2xl border p-4 sm:p-5 shadow-3xs transition space-y-3 ${
-                      isReported
+                      isPph23Excluded && !entry.exemptMatch
+                        ? 'border-stone-300 bg-stone-50/70'
+                        : isReported
                         ? 'border-emerald-200 bg-emerald-50/20'
                         : isOverdue
                         ? 'border-rose-300 bg-rose-50/30'
@@ -1662,6 +1856,13 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
                             </span>
                           )}
 
+                          {!entry.exemptMatch && isPph23Excluded && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-stone-800 text-amber-300 text-[10px] font-black uppercase">
+                              <ShieldOff size={11} />
+                              PPh 23 Tidak Ikut Dibayar
+                            </span>
+                          )}
+
                           <span className="px-2 py-0.5 rounded-md bg-stone-100 border border-stone-200 font-mono text-[11px] font-bold text-stone-800">
                             {sub.kode || 'HO'}
                           </span>
@@ -1680,13 +1881,35 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
                           )}
                         </div>
 
-                        <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
                           <h4 className="text-sm sm:text-base font-black text-stone-900">
                             {sub.dibayarkanKepada || 'Vendor'}
                           </h4>
-                          <span className="text-xs font-mono font-black text-stone-900">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-stone-100 border border-stone-200 text-xs font-mono font-black text-stone-900 tabular-nums">
+                            <span className="text-[10px] font-sans font-semibold text-stone-500">Total Nominal:</span>
                             {formatRupiah(amount)}
                           </span>
+                          {!entry.exemptMatch && (
+                            isPph23Excluded ? (
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-stone-200/90 border border-stone-300 text-xs font-mono font-bold text-stone-600 tabular-nums">
+                                <span className="text-[10px] font-sans font-semibold">PPh 23 ({pph23Rate}%):</span>
+                                <span className="line-through">{formatRupiah(rawPph23Amount)}</span>
+                                <span className="text-[10px] font-sans font-black text-rose-700">→ Rp 0</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-amber-100 border border-amber-300 text-xs font-mono font-black text-amber-950 tabular-nums">
+                                <span className="text-[10px] font-sans font-semibold text-amber-800">
+                                  PPh 23 ({pph23Rate}%):
+                                </span>
+                                {formatRupiah(payablePph23Amount)}
+                              </span>
+                            )
+                          )}
+                          {!entry.exemptMatch && Math.abs(dpp - amount) > 1 && (
+                            <span className="text-[10px] font-mono text-stone-500 tabular-nums">
+                              DPP: {formatRupiah(dpp)}
+                            </span>
+                          )}
                         </div>
 
                         {entry.exemptMatch && (
@@ -1695,24 +1918,24 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
                           </div>
                         )}
 
+                        {!entry.exemptMatch && isPph23Excluded && sub.pph23PaymentExcludedReason && (
+                          <div className="text-[11px] text-stone-700 bg-stone-100 border border-stone-300 rounded-lg px-2.5 py-1 inline-block">
+                            PPh 23 Tidak Ikut Dibayar: <strong>{sub.pph23PaymentExcludedReason}</strong>
+                          </div>
+                        )}
+
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-stone-600">
                           <span>Tanggal Transaksi: <strong>{sub.tanggal}</strong></span>
                           <span>Masa Pajak: <strong>{taxDue.monthName} {taxDue.year}</strong></span>
-                          {(() => {
-                            const matchedNpwp = npwpRecords.find((r) =>
-                              isVendorOrCompanyMatch(r.companyName, sub.dibayarkanKepada)
-                            );
-                            const npwpText = matchedNpwp?.npwpNumber || sub.vendorNpwp;
-                            return npwpText ? (
-                              <span className="text-emerald-800 font-mono font-bold bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
-                                NPWP: {npwpText}
-                              </span>
-                            ) : (
-                              <span className="text-rose-700 font-medium">
-                                NPWP belum di Daftar NPWP
-                              </span>
-                            );
-                          })()}
+                          {npwpText ? (
+                            <span className="text-emerald-800 font-mono font-bold bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
+                              NPWP: {npwpText}
+                            </span>
+                          ) : (
+                            <span className="text-rose-700 font-medium">
+                              NPWP belum di Daftar NPWP
+                            </span>
+                          )}
                           {sub.bupotNumber && (
                             <span className="text-emerald-700 font-mono font-bold">
                               No. Bukti Potong: {sub.bupotNumber}
@@ -1795,6 +2018,43 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
                           )
                         )}
 
+                        {!entry.exemptMatch && onUpdateSubmission && (
+                          isPph23Excluded ? (
+                            <button
+                              type="button"
+                              disabled={isSavingThis}
+                              onClick={() => handleTogglePph23PaymentExcluded(sub, false)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 text-xs font-bold cursor-pointer transition disabled:opacity-50"
+                              title="Masukkan kembali PPh 23 transaksi ini ke total PPh 23 yang harus dibayar"
+                            >
+                              <RotateCcw size={13} />
+                              <span>Ikutkan Bayar PPh 23</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isSavingThis}
+                              onClick={() => {
+                                if (excludePphDraftSubId === sub.id) {
+                                  setExcludePphDraftSubId(null);
+                                } else {
+                                  setExemptDraftSubId(null);
+                                  setEditingBupotId(null);
+                                  setExcludePphDraftSubId(sub.id);
+                                  setExcludePphReasonDraft(
+                                    sub.pph23PaymentExcludedReason || PPH23_PAYMENT_EXCLUDE_REASON_PRESETS[0]
+                                  );
+                                }
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 text-xs font-bold cursor-pointer transition disabled:opacity-50"
+                              title="Kecualikan PPh 23 transaksi ini saja agar tidak ikut dihitung pada total bayar PPh 23 bulan ini"
+                            >
+                              <ShieldOff size={13} />
+                              <span>Kecualikan PPh 23</span>
+                            </button>
+                          )
+                        )}
+
                         {!entry.exemptMatch && !isReported && (
                           <button
                             type="button"
@@ -1837,6 +2097,48 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
                         )}
                       </div>
                     </div>
+
+                    {excludePphDraftSubId === sub.id && (
+                      <div className="pt-3 border-t border-rose-200 bg-rose-50/70 -mx-4 sm:-mx-5 px-4 sm:px-5 pb-3 rounded-b-2xl flex flex-col sm:flex-row sm:items-end justify-between gap-2.5">
+                        <div className="flex-1 space-y-1">
+                          <label className="block text-[11px] font-bold text-rose-950">
+                            Kecualikan PPh 23 transaksi ini saja ({formatRupiah(rawPph23Amount)}) agar tidak ikut dibayar pada bulan {taxDue.monthName} {taxDue.year}:
+                          </label>
+                          <input
+                            type="text"
+                            list="inline-exclude-pph-reasons"
+                            value={excludePphReasonDraft}
+                            onChange={(e) => setExcludePphReasonDraft(e.target.value)}
+                            placeholder="Pilih atau tulis alasan PPh 23 tidak ikut dibayar..."
+                            className="w-full px-3 py-1.5 rounded-xl border border-rose-300 bg-white text-xs text-stone-900"
+                          />
+                          <datalist id="inline-exclude-pph-reasons">
+                            {PPH23_PAYMENT_EXCLUDE_REASON_PRESETS.map((r) => (
+                              <option key={r} value={r} />
+                            ))}
+                          </datalist>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={isSavingThis}
+                            onClick={() =>
+                              handleTogglePph23PaymentExcluded(sub, true, excludePphReasonDraft)
+                            }
+                            className="px-3.5 py-1.5 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-black cursor-pointer disabled:opacity-50"
+                          >
+                            {isSavingThis ? 'Menyimpan...' : 'Ya, Tidak Ikut Dibayar'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setExcludePphDraftSubId(null)}
+                            className="px-3 py-1.5 rounded-xl bg-white hover:bg-stone-100 text-stone-700 border border-stone-300 text-xs font-bold cursor-pointer"
+                          >
+                            Batal
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     {exemptDraftSubId === sub.id && (
                       <div className="pt-3 border-t border-amber-200 bg-amber-50/60 -mx-4 sm:-mx-5 px-4 sm:px-5 pb-3 rounded-b-2xl flex flex-col sm:flex-row sm:items-end justify-between gap-2.5">

@@ -202,7 +202,7 @@ export const ThemeSelectorModal: React.FC<ThemeSelectorModalProps> = ({
   return (
     <div className="fixed inset-0 z-[1200] overflow-y-auto flex items-center justify-center p-3 sm:p-5 bg-stone-950/80 backdrop-blur-md animate-fade-in print:hidden">
       <div 
-        className="relative bg-white dark:bg-stone-900 rounded-3xl shadow-2xl border border-stone-200 dark:border-stone-800 w-full max-w-5xl overflow-hidden flex flex-col max-h-[94vh] animate-scale-up my-auto"
+        className="relative bg-white dark:bg-stone-900 rounded-3xl shadow-2xl border border-stone-200 dark:border-stone-800 w-full max-w-5xl overflow-hidden flex flex-col max-h-[90dvh] animate-scale-up my-auto"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Decorative Header Ribbon */}
