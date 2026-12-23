@@ -983,8 +983,14 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
   const [activeTab, setActiveTab] = useState<'both' | 'pengajuan' | 'pengeluaran' | 'slip_gaji' | 'lampiran' | 'sppd_sheet' | 'only_invoice_payment' | 'lembar_cicilan'>(
     (initialTab as any) || 'both'
   );
+  // Secara default Slip Gaji Karyawan tidak ikut tercetak pada mode "Cetak Semua"
+  const [includeSalarySlipInAll, setIncludeSalarySlipInAll] = useState<boolean>(false);
 
   const isCicilan = useMemo(() => isCicilanSubmission(submission), [submission]);
+
+  useEffect(() => {
+    setIncludeSalarySlipInAll(false);
+  }, [submission.id]);
 
   useEffect(() => {
     if (!isCicilan && activeTab === 'lembar_cicilan') {
@@ -2266,6 +2272,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
   });
 
   const isSalarySubmission = (submission.jenisPengajuan || '').toLowerCase().includes('gaji') || !!submission.salaryDetails;
+  const includeSalaryInBoth = isSalarySubmission && includeSalarySlipInAll;
   const salarySlipPagesCount = isSalarySubmission ? 1 : 0;
   const sppdPagesCount = effectiveSppdRecord ? 2 : 0;
   const cicilanPagesCount = isCicilan ? 1 : 0;
@@ -2280,11 +2287,11 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
     ? cicilanPagesCount
     : (activeTab === 'pengeluaran' || activeTab === 'lampiran' 
         ? visiblePages.length 
-        : basePagesCount + (isCicilan ? cicilanPagesCount : 0) + (isSalarySubmission ? salarySlipPagesCount : 0) + (effectiveSppdRecord ? sppdPagesCount : 0) + visiblePages.length);
+        : basePagesCount + (isCicilan ? cicilanPagesCount : 0) + (includeSalaryInBoth ? salarySlipPagesCount : 0) + (effectiveSppdRecord ? sppdPagesCount : 0) + visiblePages.length);
 
-  const hasMoreAfterF1 = (activeTab === 'both' && (showF2 || isCicilan || isSalarySubmission || !!effectiveSppdRecord || visiblePages.length > 0)) || (activeTab === 'pengajuan' && showF2);
-  const hasMoreAfterF2 = (activeTab === 'both' && (isCicilan || isSalarySubmission || !!effectiveSppdRecord || visiblePages.length > 0));
-  const hasMoreAfterCicilan = (activeTab === 'both' && (isSalarySubmission || !!effectiveSppdRecord || visiblePages.length > 0));
+  const hasMoreAfterF1 = (activeTab === 'both' && (showF2 || isCicilan || includeSalaryInBoth || !!effectiveSppdRecord || visiblePages.length > 0)) || (activeTab === 'pengajuan' && showF2);
+  const hasMoreAfterF2 = (activeTab === 'both' && (isCicilan || includeSalaryInBoth || !!effectiveSppdRecord || visiblePages.length > 0));
+  const hasMoreAfterCicilan = (activeTab === 'both' && (includeSalaryInBoth || !!effectiveSppdRecord || visiblePages.length > 0));
   const hasMoreAfterSalarySlip = (activeTab === 'both' && (!!effectiveSppdRecord || visiblePages.length > 0));
   const hasMoreAfterSppd = (activeTab === 'both' && visiblePages.length > 0);
 
@@ -2531,26 +2538,53 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                           {activeTab === 'pengeluaran' && <Check size={14} className="text-amber-600" />}
                         </button>
 
-                        {((submission.jenisPengajuan || '').toLowerCase().includes('gaji') || !!submission.salaryDetails) && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveTab('slip_gaji');
-                              setIsTabDropdownOpen(false);
-                            }}
-                            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs text-left transition cursor-pointer ${
-                              activeTab === 'slip_gaji' ? 'bg-amber-50 text-amber-900 font-bold border border-amber-200' : 'text-stone-700 hover:bg-stone-50 font-medium'
-                            }`}
-                          >
-                            <div className="flex items-center gap-2">
-                              <Coins size={14} className="text-amber-600 shrink-0" />
-                              <div>
-                                <div className="leading-tight">Slip Gaji Karyawan</div>
-                                <div className="text-[10px] text-stone-400 font-normal">Rincian slip gaji resmi</div>
+                        {isSalarySubmission && (
+                          <div className="rounded-xl border border-amber-200/80 bg-amber-50/40 p-1.5 space-y-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveTab('slip_gaji');
+                                setIsTabDropdownOpen(false);
+                              }}
+                              className={`w-full flex items-center justify-between px-2 py-1.5 rounded-lg text-xs text-left transition cursor-pointer ${
+                                activeTab === 'slip_gaji' ? 'bg-amber-100 text-amber-950 font-bold border border-amber-300' : 'text-stone-800 hover:bg-white font-semibold'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2">
+                                <Coins size={14} className="text-amber-600 shrink-0" />
+                                <div>
+                                  <div className="leading-tight">Hanya Slip Gaji Karyawan</div>
+                                  <div className="text-[10px] text-stone-500 font-normal">Cetak rincian slip gaji saja</div>
+                                </div>
                               </div>
-                            </div>
-                            {activeTab === 'slip_gaji' && <Check size={14} className="text-amber-600" />}
-                          </button>
+                              {activeTab === 'slip_gaji' && <Check size={14} className="text-amber-700 shrink-0" />}
+                            </button>
+
+                            <label
+                              className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-[11px] text-amber-950 hover:bg-white/80 transition cursor-pointer select-none"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  checked={includeSalarySlipInAll}
+                                  onChange={(e) => {
+                                    setIncludeSalarySlipInAll(e.target.checked);
+                                    if (activeTab !== 'both') {
+                                      setActiveTab('both');
+                                    }
+                                  }}
+                                  className="w-3.5 h-3.5 rounded border-amber-400 text-amber-600 focus:ring-amber-500 cursor-pointer accent-amber-600"
+                                />
+                                <span className="font-semibold leading-tight">Ikutkan Slip Gaji di Cetak Semua</span>
+                              </div>
+                              <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full shrink-0 ${
+                                includeSalarySlipInAll ? 'bg-emerald-100 text-emerald-800' : 'bg-stone-200/80 text-stone-600'
+                              }`}>
+                                {includeSalarySlipInAll ? 'Aktif' : 'Nonaktif'}
+                              </span>
+                            </label>
+                          </div>
                         )}
 
                         {attachmentFiles.length > 0 && (
@@ -4329,7 +4363,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
         )}
 
         {/* ================= PAGE: SLIP GAJI KARYAWAN ================= */}
-        {(activeTab === 'both' || activeTab === 'slip_gaji') && ((submission.jenisPengajuan || '').toLowerCase().includes('gaji') || !!submission.salaryDetails) && (() => {
+        {(activeTab === 'slip_gaji' || (activeTab === 'both' && includeSalarySlipInAll)) && isSalarySubmission && (() => {
           const sd = submission.salaryDetails || {};
           const namaKaryawan = sd.namaKaryawan || submission.dibayarkanKepada;
           const nikJabatan = sd.nikJabatan || 'Staff / Karyawan';
