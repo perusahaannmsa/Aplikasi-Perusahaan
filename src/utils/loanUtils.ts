@@ -105,6 +105,53 @@ export function formatTanggalIndo(dateStr?: string): string {
   }
 }
 
+/**
+ * Ambil tanggal hari ini dalam format lokal YYYY-MM-DD (menghindari pergeseran zona waktu UTC)
+ */
+export function getLocalDateYMD(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Tambahkan sejumlah bulan ke tanggal YYYY-MM-DD secara akurat (aman untuk pergantian tahun & akhir bulan).
+ * Contoh: 2026-12-23 + 1 bulan -> 2027-01-23; 2027-01-31 + 1 bulan -> 2027-02-28.
+ */
+export function addMonthsToDateYMD(dateYMD: string, months: number): string {
+  if (!dateYMD) return '';
+  const clean = dateYMD.includes('T') ? dateYMD.split('T')[0] : dateYMD;
+  const parts = clean.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(n => !Number.isFinite(n))) return dateYMD;
+  const [y, m, d] = parts;
+  const safeMonths = Math.max(0, Math.round(Number(months) || 0));
+  const totalMonthIndex = (m - 1) + safeMonths;
+  const targetYear = y + Math.floor(totalMonthIndex / 12);
+  const targetMonthIndex = ((totalMonthIndex % 12) + 12) % 12;
+  const lastDayOfTargetMonth = new Date(targetYear, targetMonthIndex + 1, 0).getDate();
+  const targetDay = Math.min(d, lastDayOfTargetMonth);
+  return `${targetYear}-${String(targetMonthIndex + 1).padStart(2, '0')}-${String(targetDay).padStart(2, '0')}`;
+}
+
+/**
+ * Ambil tanggal pengembalian pinjaman (tersimpan atau dihitung otomatis dari tanggal pengambilan/permohonan + tenor)
+ */
+export function resolveLoanReturnDate(loan: {
+  tanggalPengembalianPinjaman?: string;
+  tanggalPengambilanPinjaman?: string;
+  tanggalPermohonan?: string;
+  tenorBulan?: number;
+}): string {
+  if (loan.tanggalPengembalianPinjaman) return loan.tanggalPengembalianPinjaman;
+  const baseDate = loan.tanggalPengambilanPinjaman || loan.tanggalPermohonan;
+  const tenor = Number(loan.tenorBulan);
+  if (baseDate && Number.isFinite(tenor) && tenor > 0) {
+    return addMonthsToDateYMD(baseDate, tenor);
+  }
+  return '';
+}
+
 export interface LoanCalculatedSummary {
   totalPinjaman: number;
   totalDibayar: number;

@@ -1,7 +1,7 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { EmployeeLoan, LoanSigner } from '../types';
-import { formatRupiah, terbilang, formatTanggalIndo } from './loanUtils';
+import { formatRupiah, terbilang, formatTanggalIndo, resolveLoanReturnDate } from './loanUtils';
 import { resolveCompanyHeaderMeta, fetchLogoAsDataUrl } from '../utils';
 
 /**
@@ -242,6 +242,13 @@ export async function generateEmployeeLoanPdfBlob(loan: EmployeeLoan): Promise<B
         ':',
         formatTanggalIndo(loan.tanggalPengambilanPinjaman || loan.tanggalPermohonan),
       ],
+      ...(resolveLoanReturnDate(loan)
+        ? [[
+            'Tanggal Pengembalian Dana',
+            ':',
+            `${formatTanggalIndo(resolveLoanReturnDate(loan))}${loan.tenorBulan ? ` (Tenor ${loan.tenorBulan} Bulan)` : ''}`,
+          ]]
+        : []),
     ],
     didDrawCell: (data) => {
       if (data.section === 'body' && data.row.index === 2 && data.column.index === 2) {

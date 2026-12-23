@@ -16,6 +16,9 @@ import {
   markLoanAsLunas,
   reopenLoan,
   manuallyUnlinkVoucherFromLoan,
+  getLocalDateYMD,
+  addMonthsToDateYMD,
+  resolveLoanReturnDate,
   STORAGE_KEY_EMPLOYEE_LOANS
 } from '../utils/loanUtils';
 import { downloadEmployeeLoanPdf } from '../utils/loanPdfGenerator';
@@ -408,7 +411,10 @@ export const EmployeeLoanManager: React.FC<EmployeeLoanManagerProps> = ({
     setSyncMessage(`🔄 Kategori ${targetLoan.namaKaryawan} diubah menjadi Pinjaman ${newCat === 'karyawan' ? 'Karyawan' : 'Perusahaan / Pihak Ketiga'}.`);
     setTimeout(() => setSyncMessage(''), 5000);
   };
-  const [tanggalPengambilanPinjaman, setTanggalPengambilanPinjaman] = useState(() => new Date().toISOString().split('T')[0]);
+  const [tanggalPengambilanPinjaman, setTanggalPengambilanPinjaman] = useState(() => getLocalDateYMD());
+  const [tanggalPengembalianPinjaman, setTanggalPengembalianPinjaman] = useState(() =>
+    addMonthsToDateYMD(getLocalDateYMD(), 5)
+  );
   const [peminjamJabatan, setPeminjamJabatan] = useState('');
   const [atasanNama, setAtasanNama] = useState('Andi Muhammad Rifki');
   const [atasanJabatan, setAtasanJabatan] = useState('Direktur');
@@ -531,7 +537,8 @@ export const EmployeeLoanManager: React.FC<EmployeeLoanManagerProps> = ({
     const nextNo = generateNextLoanNumber(loans);
     setEditingLoan(null);
     setNomorPinjaman(nextNo);
-    setTanggalPermohonan(new Date().toISOString().split('T')[0]);
+    const todayLocal = getLocalDateYMD();
+    setTanggalPermohonan(todayLocal);
     setNamaKaryawan('');
     setDivisi('');
     setAlasanPeminjaman('');
@@ -539,7 +546,8 @@ export const EmployeeLoanManager: React.FC<EmployeeLoanManagerProps> = ({
     setTenorBulan(5);
     setCicilanPerBulan('');
     setCaraPembayaran('');
-    setTanggalPengambilanPinjaman(new Date().toISOString().split('T')[0]);
+    setTanggalPengambilanPinjaman(todayLocal);
+    setTanggalPengembalianPinjaman(addMonthsToDateYMD(todayLocal, 5));
     setPeminjamRole('Diajukan');
     setPeminjamJabatan('Karyawan');
     setAtasanRole('Diverifikasi');
@@ -571,6 +579,10 @@ export const EmployeeLoanManager: React.FC<EmployeeLoanManagerProps> = ({
     setCicilanPerBulan(loan.cicilanPerBulan || '');
     setCaraPembayaran(loan.caraPembayaran);
     setTanggalPengambilanPinjaman(loan.tanggalPengambilanPinjaman);
+    setTanggalPengembalianPinjaman(
+      loan.tanggalPengembalianPinjaman ||
+      addMonthsToDateYMD(loan.tanggalPengambilanPinjaman || loan.tanggalPermohonan, loan.tenorBulan || 5)
+    );
     setPeminjamRole(loan.peminjamRole || 'Diajukan');
     setPeminjamJabatan(loan.peminjamJabatan || 'Karyawan');
     setAtasanRole(loan.atasanRole || 'Diverifikasi');
@@ -617,6 +629,9 @@ export const EmployeeLoanManager: React.FC<EmployeeLoanManagerProps> = ({
             cicilanPerBulan: Number(cicilanPerBulan) || undefined,
             caraPembayaran: caraPembayaran.trim(),
             tanggalPengambilanPinjaman,
+            tanggalPengembalianPinjaman:
+              tanggalPengembalianPinjaman ||
+              addMonthsToDateYMD(tanggalPengambilanPinjaman || tanggalPermohonan, Number(tenorBulan) || 1),
             peminjamRole: peminjamRole.trim() || 'Diajukan',
             peminjamNama: namaKaryawan.trim(),
             peminjamJabatan: peminjamJabatan.trim(),
@@ -653,6 +668,9 @@ export const EmployeeLoanManager: React.FC<EmployeeLoanManagerProps> = ({
         cicilanPerBulan: Number(cicilanPerBulan) || undefined,
         caraPembayaran: caraPembayaran.trim() || `Potong Gaji / Angsuran Bulanan`,
         tanggalPengambilanPinjaman,
+        tanggalPengembalianPinjaman:
+          tanggalPengembalianPinjaman ||
+          addMonthsToDateYMD(tanggalPengambilanPinjaman || tanggalPermohonan, Number(tenorBulan) || 1),
         peminjamRole: peminjamRole.trim() || 'Diajukan',
         peminjamNama: namaKaryawan.trim(),
         peminjamJabatan: peminjamJabatan.trim() || (loanCategory === 'karyawan' ? 'Karyawan' : 'Pimpinan Rekanan'),
@@ -923,6 +941,9 @@ export const EmployeeLoanManager: React.FC<EmployeeLoanManagerProps> = ({
       cicilanPerBulan: typeof cicilanPerBulan === 'number' ? cicilanPerBulan : undefined,
       caraPembayaran: caraPembayaran.trim(),
       tanggalPengambilanPinjaman,
+      tanggalPengembalianPinjaman:
+        tanggalPengembalianPinjaman ||
+        addMonthsToDateYMD(tanggalPengambilanPinjaman || tanggalPermohonan, Number(tenorBulan) || 1),
       peminjamRole,
       peminjamNama: namaKaryawan.trim(),
       peminjamJabatan: peminjamJabatan.trim() || divisi.trim() || 'Karyawan',
@@ -1456,6 +1477,12 @@ export const EmployeeLoanManager: React.FC<EmployeeLoanManagerProps> = ({
                         <span>Skema: <strong>{loan.caraPembayaran || '-'}</strong></span>
                         <span>•</span>
                         <span>Pencairan: <strong>{formatTanggalIndo(loan.tanggalPengambilanPinjaman)}</strong></span>
+                        {resolveLoanReturnDate(loan) && (
+                          <>
+                            <span>•</span>
+                            <span>Pengembalian: <strong className="text-emerald-800">{formatTanggalIndo(resolveLoanReturnDate(loan))}</strong></span>
+                          </>
+                        )}
                         {summary.paymentCount > 0 && (
                           <>
                             <span>•</span>
@@ -1944,7 +1971,14 @@ export const EmployeeLoanManager: React.FC<EmployeeLoanManagerProps> = ({
                     </label>
                     <select
                       value={tenorBulan}
-                      onChange={(e) => setTenorBulan(parseInt(e.target.value, 10) || 1)}
+                      onChange={(e) => {
+                        const nextTenor = parseInt(e.target.value, 10) || 1;
+                        setTenorBulan(nextTenor);
+                        const baseDate = tanggalPengambilanPinjaman || tanggalPermohonan;
+                        if (baseDate) {
+                          setTanggalPengembalianPinjaman(addMonthsToDateYMD(baseDate, nextTenor));
+                        }
+                      }}
                       className="w-full px-3 py-2 text-xs font-bold bg-white border border-stone-300 rounded-xl focus:ring-2 focus:ring-amber-500 focus:outline-none"
                     >
                       {[1, 2, 3, 4, 5, 6, 8, 10, 12, 18, 24].map(m => (
@@ -1973,8 +2007,8 @@ export const EmployeeLoanManager: React.FC<EmployeeLoanManagerProps> = ({
                 </div>
               </div>
 
-              {/* Tanggal Pencairan & Status */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              {/* Tanggal Pencairan, Pengembalian Otomatis & Status */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                 <div>
                   <label className="block text-[11px] font-bold text-stone-700 uppercase mb-1">
                     Tanggal Pengambilan / Pencairan:
@@ -1983,8 +2017,30 @@ export const EmployeeLoanManager: React.FC<EmployeeLoanManagerProps> = ({
                     type="date"
                     required
                     value={tanggalPengambilanPinjaman}
-                    onChange={(e) => setTanggalPengambilanPinjaman(e.target.value)}
+                    onChange={(e) => {
+                      const newDate = e.target.value;
+                      setTanggalPengambilanPinjaman(newDate);
+                      if (newDate) {
+                        setTanggalPengembalianPinjaman(addMonthsToDateYMD(newDate, tenorBulan || 1));
+                      }
+                    }}
                     className="w-full px-3 py-2 text-xs bg-stone-50 border border-stone-300 rounded-xl focus:bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="flex items-center justify-between text-[11px] font-bold text-stone-700 uppercase mb-1 gap-1">
+                    <span>Tanggal Pengembalian:</span>
+                    <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 normal-case">
+                      +{tenorBulan} Bulan
+                    </span>
+                  </label>
+                  <input
+                    type="date"
+                    value={tanggalPengembalianPinjaman}
+                    onChange={(e) => setTanggalPengembalianPinjaman(e.target.value)}
+                    className="w-full px-3 py-2 text-xs bg-emerald-50/40 border border-emerald-300 text-emerald-950 font-semibold rounded-xl focus:bg-white focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                    title="Otomatis mengikuti Tanggal Pencairan + Tenor (Bulan)"
                   />
                 </div>
 

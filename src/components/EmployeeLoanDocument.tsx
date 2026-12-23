@@ -1,6 +1,6 @@
 import React from 'react';
 import { EmployeeLoan } from '../types';
-import { formatRupiah, terbilang, formatTanggalIndo, calculateLoanSummary } from '../utils/loanUtils';
+import { formatRupiah, terbilang, formatTanggalIndo, calculateLoanSummary, resolveLoanReturnDate } from '../utils/loanUtils';
 import { resolveCompanyHeaderMeta } from '../utils';
 import { NusantaraLogo } from './NusantaraLogo';
 
@@ -22,6 +22,7 @@ export const EmployeeLoanDocument: React.FC<EmployeeLoanDocumentProps> = ({
   const summary = calculateLoanSummary(loan);
   const payments = Array.isArray(loan.payments) ? loan.payments : [];
   const companyMeta = resolveCompanyHeaderMeta(loan);
+  const returnDate = resolveLoanReturnDate(loan);
 
   // Kop Surat Banner dinamis mengikuti perusahaan aktif / data pinjaman
   const headerImageUrl = companyMeta.logoUrl;
@@ -197,7 +198,7 @@ export const EmployeeLoanDocument: React.FC<EmployeeLoanDocumentProps> = ({
               </tr>
 
               {/* Baris 5: Tanggal Pengambilan Pinjaman */}
-              <tr>
+              <tr className={returnDate ? 'border-b border-black' : ''}>
                 <td className="py-2 px-3 font-semibold border-r border-black">
                   Tanggal Pengambilan Pinjaman
                 </td>
@@ -208,6 +209,26 @@ export const EmployeeLoanDocument: React.FC<EmployeeLoanDocumentProps> = ({
                   {formatTanggalIndo(loan.tanggalPengambilanPinjaman)}
                 </td>
               </tr>
+
+              {/* Baris 6: Tanggal Pengembalian Dana (Otomatis dari Tenor) */}
+              {returnDate && (
+                <tr>
+                  <td className="py-2 px-3 font-semibold border-r border-black">
+                    Tanggal Pengembalian Dana
+                  </td>
+                  <td className="py-2 px-1 text-center font-bold border-r border-black">
+                    :
+                  </td>
+                  <td className="py-2 px-3">
+                    <span className="font-bold">{formatTanggalIndo(returnDate)}</span>
+                    {loan.tenorBulan ? (
+                      <span className="ml-2 text-stone-600 font-mono text-[9.5pt]">
+                        (Tenor {loan.tenorBulan} Bulan)
+                      </span>
+                    ) : null}
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>

@@ -29,7 +29,9 @@ import {
   getSynchronizedAttendanceWorkers,
   formatRupiah,
   terbilang,
-  formatTanggalIndo 
+  formatTanggalIndo,
+  getLocalDateYMD,
+  addMonthsToDateYMD
 } from '../utils/loanUtils';
 import { downloadEmployeeLoanPdf } from '../utils/loanPdfGenerator';
 import { EmployeeLoanDocument } from './EmployeeLoanDocument';
@@ -61,7 +63,7 @@ export const PublicEmployeeLoanInput: React.FC<PublicEmployeeLoanInputProps> = (
   }, []);
 
   // Form states
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getLocalDateYMD();
   const [namaKaryawan, setNamaKaryawan] = useState('');
   const [peminjamJabatan, setPeminjamJabatan] = useState('');
   const [divisi, setDivisi] = useState('');
@@ -72,6 +74,7 @@ export const PublicEmployeeLoanInput: React.FC<PublicEmployeeLoanInputProps> = (
   const [alasanPeminjaman, setAlasanPeminjaman] = useState('');
   const [caraPembayaran, setCaraPembayaran] = useState('Potong Gaji Bulanan');
   const [tenorBulan, setTenorBulan] = useState<number>(5);
+  const [tanggalPengembalian, setTanggalPengembalian] = useState(() => addMonthsToDateYMD(todayStr, 5));
   const [catatan, setCatatan] = useState('');
 
   // Penyetuju default resmi PT. NMSA
@@ -154,6 +157,9 @@ export const PublicEmployeeLoanInput: React.FC<PublicEmployeeLoanInputProps> = (
       cicilanPerBulan: cicilanPerBulan,
       caraPembayaran: `${caraPembayaran} (${tenorBulan} Bulan)`.trim(),
       tanggalPengambilanPinjaman: tanggalPengambilan || tanggalPermohonan || todayStr,
+      tanggalPengembalianPinjaman:
+        tanggalPengembalian ||
+        addMonthsToDateYMD(tanggalPengambilan || tanggalPermohonan || todayStr, tenorBulan || 1),
       status: 'Menunggu Persetujuan',
       catatan: catatan.trim() || 'Diajukan secara mandiri oleh karyawan melalui portal formulir pinjaman.',
       payments: [],
@@ -176,6 +182,7 @@ export const PublicEmployeeLoanInput: React.FC<PublicEmployeeLoanInputProps> = (
     divisi,
     tanggalPermohonan,
     tanggalPengambilan,
+    tanggalPengembalian,
     jumlahPinjaman,
     tenorBulan,
     cicilanPerBulan,
@@ -401,6 +408,10 @@ export const PublicEmployeeLoanInput: React.FC<PublicEmployeeLoanInputProps> = (
                   type="button"
                   onClick={() => {
                     setSubmittedLoan(null);
+                    const freshToday = getLocalDateYMD();
+                    setTanggalPermohonan(freshToday);
+                    setTanggalPengambilan(freshToday);
+                    setTanggalPengembalian(addMonthsToDateYMD(freshToday, tenorBulan || 1));
                     setNamaKaryawan('');
                     setPeminjamJabatan('');
                     setDivisi('');
@@ -543,7 +554,15 @@ export const PublicEmployeeLoanInput: React.FC<PublicEmployeeLoanInputProps> = (
                     <input
                       type="date"
                       value={tanggalPermohonan}
-                      onChange={(e) => setTanggalPermohonan(e.target.value)}
+                      onChange={(e) => {
+                        const newDate = e.target.value;
+                        const wasSameAsPermohonan = !tanggalPengambilan || tanggalPengambilan === tanggalPermohonan;
+                        setTanggalPermohonan(newDate);
+                        if (wasSameAsPermohonan && newDate) {
+                          setTanggalPengambilan(newDate);
+                          setTanggalPengembalian(addMonthsToDateYMD(newDate, tenorBulan || 1));
+                        }
+                      }}
                       className="w-full px-3 py-2 text-xs border border-stone-250 rounded-xl focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 outline-hidden font-medium"
                     />
                   </div>
@@ -556,7 +575,13 @@ export const PublicEmployeeLoanInput: React.FC<PublicEmployeeLoanInputProps> = (
                     <input
                       type="date"
                       value={tanggalPengambilan}
-                      onChange={(e) => setTanggalPengambilan(e.target.value)}
+                      onChange={(e) => {
+                        const newDate = e.target.value;
+                        setTanggalPengambilan(newDate);
+                        if (newDate) {
+                          setTanggalPengembalian(addMonthsToDateYMD(newDate, tenorBulan || 1));
+                        }
+                      }}
                       className="w-full px-3 py-2 text-xs border border-stone-250 rounded-xl focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 outline-hidden font-medium"
                     />
                   </div>
@@ -637,7 +662,7 @@ export const PublicEmployeeLoanInput: React.FC<PublicEmployeeLoanInputProps> = (
                   </h3>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
                   {/* Cara Pembayaran */}
                   <div className="space-y-1.5 sm:col-span-2">
                     <label className="text-xs font-bold text-stone-700">
@@ -663,25 +688,63 @@ export const PublicEmployeeLoanInput: React.FC<PublicEmployeeLoanInputProps> = (
                         min={1}
                         max={36}
                         value={tenorBulan}
-                        onChange={(e) => setTenorBulan(Math.max(1, parseInt(e.target.value) || 1))}
+                        onChange={(e) => {
+                          const nextTenor = Math.max(1, parseInt(e.target.value, 10) || 1);
+                          setTenorBulan(nextTenor);
+                          const baseDate = tanggalPengambilan || tanggalPermohonan || todayStr;
+                          setTanggalPengembalian(addMonthsToDateYMD(baseDate, nextTenor));
+                        }}
                         className="w-full px-3 py-2 text-xs border border-stone-250 rounded-xl focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 outline-hidden font-mono font-bold"
                       />
-                      <span className="text-xs text-stone-500">Bulan</span>
+                      <span className="text-xs text-stone-500 shrink-0">Bulan</span>
                     </div>
+                  </div>
+
+                  {/* Rencana Tanggal Pengembalian Dana (Otomatis dari Tenor) */}
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-stone-700 flex items-center justify-between gap-1">
+                      <span className="truncate">Tgl. Pengembalian</span>
+                      <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
+                        +{tenorBulan} Bln
+                      </span>
+                    </label>
+                    <input
+                      type="date"
+                      value={tanggalPengembalian}
+                      onChange={(e) => setTanggalPengembalian(e.target.value)}
+                      className="w-full px-3 py-2 text-xs border border-emerald-300 bg-emerald-50/40 rounded-xl focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-hidden font-medium text-emerald-950"
+                      title="Otomatis dihitung dari Tanggal Pengambilan + Tenor (Bulan)"
+                    />
                   </div>
                 </div>
 
-                {/* Cicilan per bulan estimation */}
-                {typeof jumlahPinjaman === 'number' && jumlahPinjaman > 0 && (
-                  <div className="p-3 bg-amber-50/70 border border-amber-200/90 rounded-xl flex items-center justify-between text-xs text-amber-900">
-                    <span className="font-medium">
-                      Estimasi Angsuran per Bulan ({tenorBulan} Bulan) :
-                    </span>
-                    <strong className="text-sm font-mono font-black text-amber-800">
+                {/* Estimasi Angsuran & Tanggal Pengembalian Otomatis */}
+                <div className="p-3 bg-amber-50/70 border border-amber-200/90 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-900">
+                  <div className="space-y-0.5">
+                    <div className="font-medium">
+                      {typeof jumlahPinjaman === 'number' && jumlahPinjaman > 0
+                        ? `Estimasi Angsuran per Bulan (${tenorBulan} Bulan) :`
+                        : `Jadwal Pengembalian Otomatis (${tenorBulan} Bulan) :`}
+                    </div>
+                    {tanggalPengembalian && (
+                      <div className="text-[11px] text-amber-800">
+                        Pengembalian Dana Otomatis:{' '}
+                        <strong className="font-bold text-emerald-800">
+                          {formatTanggalIndo(tanggalPengembalian)}
+                        </strong>
+                      </div>
+                    )}
+                  </div>
+                  {typeof jumlahPinjaman === 'number' && jumlahPinjaman > 0 ? (
+                    <strong className="text-sm font-mono font-black text-amber-800 whitespace-nowrap">
                       {formatRupiah(cicilanPerBulan)} / Bulan
                     </strong>
-                  </div>
-                )}
+                  ) : (
+                    <span className="text-[11px] font-bold text-emerald-700 bg-white px-2 py-0.5 rounded-lg border border-emerald-200 whitespace-nowrap self-start sm:self-center">
+                      +{tenorBulan} Bulan dari Pengambilan
+                    </span>
+                  )}
+                </div>
 
                 {/* Catatan Tambahan */}
                 <div className="space-y-1.5">

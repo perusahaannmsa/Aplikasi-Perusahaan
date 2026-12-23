@@ -700,6 +700,7 @@ export interface EmployeeLoan {
   tenorBulan?: number; // e.g. 5
   cicilanPerBulan?: number; // e.g. 1000000
   tanggalPengambilanPinjaman: string; // YYYY-MM-DD
+  tanggalPengembalianPinjaman?: string; // YYYY-MM-DD (otomatis disesuaikan dengan tenor)
   
   // Persetujuan / Penandatangan Form Resmi Sesuai Template PT NMSA
   peminjamRole?: string; // Default: "Peminjam :" atau "Diajukan"
