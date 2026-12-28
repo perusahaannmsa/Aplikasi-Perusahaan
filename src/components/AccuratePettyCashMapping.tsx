@@ -35,6 +35,11 @@ import {
   maskLockedAccountLabel
 } from '../firebase';
 import { getOrCreateNestedFolder, uploadFileToDrive } from '../lib/googleWorkspaceAbsen';
+import {
+  downloadAccurateCategoryPdf,
+  buildAccurateCategoryPdfBlob,
+  getAccurateCategoryPdfFileName,
+} from '../utils/accurateCategoryPdf';
 
 interface AccuratePettyCashMappingProps {
   pettyCashReports?: PettyCashReport[];
@@ -941,11 +946,12 @@ export function AccuratePettyCashMapping({
     }).catch(() => {});
   }, []);
 
-  // Multi-tier Persistence Engine: Local Cache + Firebase Firestore + Google Drive + Linked Submission
+  // Multi-tier Persistence Engine: Local Cache + Firebase Firestore + Google Drive (PDF Opsi 2) + Linked Submission
   const persistMappingData = async (
     customPayload?: Partial<AccurateMappingReport>,
     explicitSub?: Submission | null,
-    showToast: boolean = false
+    showToast: boolean = false,
+    uploadPdfToDrive: boolean = false
   ) => {
     const currentTransactions = customPayload?.transactions || transactions;
     if (!currentTransactions || currentTransactions.length === 0) return;
@@ -953,6 +959,7 @@ export function AccuratePettyCashMapping({
     const currentTitle = customPayload?.title || reportTitle;
     const currentPeriod = customPayload?.period || period;
     const currentKas = customPayload?.selectedKasCode || selectedKasCode;
+    const currentKasName = accounts.find(a => a.code === currentKas)?.name || 'Petty Cash Lapangan';
     const currentDocUrl = customPayload?.documentUrl !== undefined ? customPayload.documentUrl : activeDocumentUrl;
     const currentDocName = customPayload?.documentName !== undefined ? customPayload.documentName : activeDocumentName;
     const currentCustodian = customPayload?.custodian !== undefined ? customPayload.custodian : activeCustodianName;
@@ -961,6 +968,10 @@ export function AccuratePettyCashMapping({
 
     const reportId = customPayload?.id || (targetSub ? `vh-map-${targetSub.id}` : `acc-map-${Date.now()}`);
     const nowIso = new Date().toISOString();
+    const pdfFileName = getAccurateCategoryPdfFileName(currentTitle, targetSub?.kode);
+    let savedPdfUrl = targetSub?.accurateMappingPdfUrl || customPayload?.driveBackupUrl || '';
+    let savedPdfName = targetSub?.accurateMappingPdfName || pdfFileName;
+    let pdfUploadedNow = false;
 
     const mappingPayload: AccurateMappingReport = {
       id: reportId,
@@ -968,7 +979,7 @@ export function AccuratePettyCashMapping({
       period: currentPeriod,
       selectedKasCode: currentKas,
       kasAccountCode: currentKas,
-      kasAccountName: accounts.find(a => a.code === currentKas)?.name || 'Petty Cash Lapangan',
+      kasAccountName: currentKasName,
       totalExpense: currentTotal,
       transactions: currentTransactions,
       custodian: currentCustodian,
@@ -980,7 +991,7 @@ export function AccuratePettyCashMapping({
       accountsCount: accounts.length,
       savedAt: nowIso,
       updatedAt: nowIso,
-      driveBackupUrl: customPayload?.driveBackupUrl || null,
+      driveBackupUrl: savedPdfUrl || null,
       driveBackupFileId: customPayload?.driveBackupFileId || null
     };
 
@@ -1015,14 +1026,84 @@ export function AccuratePettyCashMapping({
       setIsAutoSaving(false);
     }
 
-    // 3. Link back to Submission object if applicable
+    // 3. Link back to Submission object & auto-archive PDF Opsi 2 into the transaction folder in Google Drive
     if (targetSub) {
+      // Optional Drive PDF Opsi 2 upload on explicit save / after auto-mapping completes
+      if (uploadPdfToDrive) {
+        try {
+          const token = await ensureValidDriveToken();
+          if (token) {
+            const pdfBlob = buildAccurateCategoryPdfBlob({
+              companyName: targetSub.companyName || userProfile?.companyName || 'PT NUSANTARA MINERAL SUKSES ABADI',
+              reportTitle: currentTitle,
+              period: currentPeriod,
+              kasAccountCode: currentKas,
+              kasAccountName: currentKasName,
+              custodianName: currentCustodian || targetSub.pettyCashCustodian || targetSub.dibayarkanKepada,
+              transactions: currentTransactions,
+            });
+
+            const dateParts = (targetSub.tanggal || new Date().toISOString().split('T')[0]).split('-');
+            const INDONESIAN_MONTHS = [
+              'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+              'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+            ];
+            const yearStr = dateParts[0] || String(new Date().getFullYear());
+            const mIdx = Math.max(0, (parseInt(dateParts[1] || '1', 10) || 1) - 1);
+            const monthStr = `${mIdx + 1}. ${INDONESIAN_MONTHS[mIdx] || 'Januari'}`;
+            const dayStr = String(parseInt(dateParts[2] || '1', 10) || 1);
+
+            const targetFolderId = await getOrCreatePettyCashFolderHierarchy(
+              token,
+              targetSub,
+              yearStr,
+              monthStr,
+              dayStr
+            );
+
+            const uploadRes = await uploadFileToGoogleDrive(
+              token,
+              pdfFileName,
+              'application/pdf',
+              pdfBlob,
+              targetFolderId
+            );
+
+            if (uploadRes?.url) {
+              savedPdfUrl = uploadRes.url;
+              savedPdfName = uploadRes.name || pdfFileName;
+              pdfUploadedNow = true;
+              mappingPayload.driveBackupUrl = savedPdfUrl;
+              mappingPayload.driveBackupFileId = uploadRes.fileId || null;
+              await saveAccurateMappingToFirestore(mappingPayload).catch(() => {});
+            }
+          }
+        } catch (drivePdfErr) {
+          console.warn('Arsip otomatis PDF Opsi 2 ke Google Drive dilewati:', drivePdfErr);
+        }
+      }
+
       try {
         localStorage.setItem('accurate_mapping_sub_' + targetSub.id, JSON.stringify(mappingPayload));
         if (targetSub.kode) {
           localStorage.setItem('accurate_mapping_code_' + targetSub.kode, JSON.stringify(mappingPayload));
         }
       } catch (e) {}
+
+      // Merge PDF Opsi 2 entry into googleDriveFiles (replacing previous copy if re-mapped)
+      const existingDriveFiles = Array.isArray(targetSub.googleDriveFiles) ? targetSub.googleDriveFiles : [];
+      const nextDriveFiles = savedPdfUrl
+        ? [
+            ...existingDriveFiles.filter(
+              (f) => f?.docType !== 'accurate_mapping_pdf' && !(f?.name || '').startsWith('Pemetaan_Accurate_Opsi2_')
+            ),
+            {
+              url: savedPdfUrl,
+              name: savedPdfName,
+              docType: 'accurate_mapping_pdf',
+            },
+          ]
+        : existingDriveFiles;
 
       const updatedSub: Submission = {
         ...targetSub,
@@ -1032,8 +1113,15 @@ export function AccuratePettyCashMapping({
         accurateMappedTransactions: currentTransactions,
         accurateTotalExpense: currentTotal,
         accurateKasAccountCode: currentKas,
-        accurateReportTitle: currentTitle
+        accurateKasAccountName: currentKasName,
+        accurateReportTitle: currentTitle,
+        accuratePeriod: currentPeriod,
+        accurateMappingPdfUrl: savedPdfUrl || undefined,
+        accurateMappingPdfName: savedPdfName || undefined,
+        googleDriveFiles: nextDriveFiles.length > 0 ? nextDriveFiles : targetSub.googleDriveFiles,
       };
+
+      setActiveSubmission(updatedSub);
 
       if (onSaveSubmission) {
         try { await onSaveSubmission(updatedSub); } catch (e) {}
@@ -1053,8 +1141,13 @@ export function AccuratePettyCashMapping({
     }
 
     if (showToast) {
-      setSuccessMessage(`Hasil pemetaan akun tersimpan secara permanen di Cloud Database & Cache Aplikasi (${currentTransactions.length} transaksi - Rp ${currentTotal.toLocaleString('id-ID')})!`);
-      setTimeout(() => setSuccessMessage(''), 3500);
+      const pdfSuffix = pdfUploadedNow
+        ? ' & PDF Opsi 2 otomatis tersimpan di transaksi serta Google Drive!'
+        : targetSub
+        ? ' & tampilan PDF Opsi 2 siap dibuka langsung dari menu Cetak / Lihat Voucher!'
+        : '!';
+      setSuccessMessage(`Hasil pemetaan akun tersimpan (${currentTransactions.length} transaksi - Rp ${currentTotal.toLocaleString('id-ID')})${pdfSuffix}`);
+      setTimeout(() => setSuccessMessage(''), 4500);
     }
   };
 
@@ -2328,14 +2421,7 @@ export function AccuratePettyCashMapping({
           submissionCode: sub.kode
         };
 
-        saveAccurateMappingToFirestore(newMapping);
-        setSavedMappings(prev => [newMapping, ...prev.filter(m => m.id !== newMapping.id)]);
-        try {
-          localStorage.setItem('accurate_mapping_sub_' + sub.id, JSON.stringify(newMapping));
-          if (sub.kode) {
-            localStorage.setItem('accurate_mapping_code_' + sub.kode, JSON.stringify(newMapping));
-          }
-        } catch (e) {}
+        await persistMappingData(newMapping, sub, true, true);
 
         setIsProcessing(false);
         return;
@@ -2378,22 +2464,7 @@ export function AccuratePettyCashMapping({
     setSuccessMessage('');
 
     try {
-      const mappingPayload = {
-        id: `acc-map-${Date.now()}`,
-        title: reportTitle,
-        period,
-        selectedKasCode,
-        totalExpense,
-        transactions,
-        custodian: activeCustodianName,
-        documentUrl: activeDocumentUrl,
-        documentName: activeDocumentName,
-        accountsCount: accounts.length,
-        savedAt: new Date().toISOString()
-      };
-
-      await saveAccurateMappingToFirestore(mappingPayload);
-      setSuccessMessage('Hasil pemetaan akun Accurate berhasil tersimpan di Cloud / Penyimpanan Aplikasi! Data tidak akan hilang saat aplikasi di-restart atau di-update.');
+      await persistMappingData(undefined, activeSubmission, true, true);
     } catch (err: any) {
       setErrorMessage('Gagal menyimpan ke cloud: ' + (err.message || String(err)));
     } finally {
@@ -2515,159 +2586,19 @@ export function AccuratePettyCashMapping({
     setShowPrintModal(false);
   };
 
-  // Option 2: Grouped by Category & Sorted by Time/Date Chronologically
+  // Option 2: Grouped by Category & Sorted by Time/Date Chronologically (shared helper)
   const handleExportPDFGroupedByCategory = () => {
     if (transactions.length === 0) return;
 
-    const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-
-    // Header
-    doc.setFontSize(15);
-    doc.setFont('helvetica', 'bold');
-    doc.text('PT NUSANTARA MINERAL SUKSES ABADI', 14, 15);
-    
-    doc.setFontSize(11);
-    doc.setFont('helvetica', 'bold');
-    doc.text('REKAP & PEMETAAN AKUN ACCURATE - PER KATEGORI', 14, 22);
-
-    doc.setFontSize(8.5);
-    doc.setFont('helvetica', 'normal');
-    doc.text(`Judul / Sumber: ${reportTitle}`, 14, 28);
-    doc.text(`Tanggal Cetak: ${new Date().toLocaleDateString('id-ID')} | Periode: ${period}`, 14, 33);
-    doc.text(`Akun Kas (Kredit): [${kasAccount.code}] ${kasAccount.name} | Total Beban: Rp ${totalExpense.toLocaleString('id-ID')}`, 14, 38);
-
-    // 1. Global Summary Table
-    const summaryRows = groupedSummary.map((g, i) => [
-      i + 1,
-      g.accountCode,
-      g.accountName,
-      g.items.length,
-      `Rp ${g.totalAmount.toLocaleString('id-ID')}`
-    ]);
-
-    summaryRows.push([
-      '',
-      'TOTAL',
-      'KESELURUHAN BEBAN',
-      transactions.length,
-      `Rp ${totalExpense.toLocaleString('id-ID')}`
-    ]);
-
-    autoTable(doc, {
-      startY: 42,
-      head: [['No', 'Kode Akun', 'Nama Akun Accurate', 'Jumlah Item', 'Total Nominal (Rp)']],
-      body: summaryRows,
-      theme: 'grid',
-      headStyles: { fillColor: [16, 185, 129], textColor: 255, fontStyle: 'bold' },
-      footStyles: { fillColor: [243, 244, 246], fontStyle: 'bold' },
-      styles: { fontSize: 8, cellPadding: 2 }
+    downloadAccurateCategoryPdf({
+      companyName: activeSubmission?.companyName || userProfile?.companyName || 'PT NUSANTARA MINERAL SUKSES ABADI',
+      reportTitle,
+      period,
+      kasAccountCode: kasAccount.code,
+      kasAccountName: kasAccount.name,
+      custodianName: activeCustodianName,
+      transactions,
     });
-
-    let currentY = (doc as any).lastAutoTable ? (doc as any).lastAutoTable.finalY + 8 : 95;
-
-    // 2. Iterate through each Category in groupedSummary
-    groupedSummary.forEach((group, groupIdx) => {
-      // Sort items chronologically by Date / Time (Oldest to Newest)
-      const sortedGroupItems = [...group.items].sort((a, b) => {
-        const dateA = a.date || '';
-        const dateB = b.date || '';
-        const dateDiff = dateA.localeCompare(dateB);
-        if (dateDiff !== 0) return dateDiff;
-        return a.id.localeCompare(b.id);
-      });
-
-      // Check if page overflow will occur (leave at least 40mm)
-      if (currentY > 250) {
-        doc.addPage();
-        currentY = 15;
-      }
-
-      // Category Header
-      doc.setFontSize(9.5);
-      doc.setFont('helvetica', 'bold');
-      doc.setTextColor(30, 41, 59);
-      doc.text(
-        `${groupIdx + 1}. [${group.accountCode}] ${group.accountName}  —  Subtotal: Rp ${group.totalAmount.toLocaleString('id-ID')} (${sortedGroupItems.length} Transaksi)`,
-        14,
-        currentY
-      );
-      doc.setTextColor(0, 0, 0);
-
-      // Build rows for this category
-      const catRows = sortedGroupItems.map((t, idx) => [
-        idx + 1,
-        t.date || '-',
-        t.description,
-        t.recipient || '-',
-        `Rp ${t.amount.toLocaleString('id-ID')}`
-      ]);
-
-      // Subtotal row
-      catRows.push([
-        '',
-        '',
-        `Subtotal [${group.accountCode}]`,
-        `${sortedGroupItems.length} Item`,
-        `Rp ${group.totalAmount.toLocaleString('id-ID')}`
-      ]);
-
-      autoTable(doc, {
-        startY: currentY + 3,
-        head: [['No', 'Tanggal Transaksi', 'Keterangan / Uraian Belanja', 'Penerima / Toko', 'Nominal (Rp)']],
-        body: catRows,
-        theme: 'striped',
-        headStyles: { fillColor: [44, 62, 80], textColor: 255, fontStyle: 'bold' },
-        styles: { fontSize: 7.5, cellPadding: 1.8 },
-        columnStyles: {
-          0: { cellWidth: 10, halign: 'center' },
-          1: { cellWidth: 26 },
-          2: { cellWidth: 'auto' },
-          3: { cellWidth: 38 },
-          4: { cellWidth: 32, halign: 'right' }
-        },
-        didParseCell: (data) => {
-          if (data.row.index === catRows.length - 1) {
-            data.cell.styles.fontStyle = 'bold';
-            data.cell.styles.fillColor = [240, 245, 245];
-          }
-        }
-      });
-
-      currentY = (doc as any).lastAutoTable.finalY + 8;
-    });
-
-    // 3. Signature Block
-    if (currentY > 235) {
-      doc.addPage();
-      currentY = 20;
-    } else {
-      currentY += 4;
-    }
-
-    doc.setFontSize(8.5);
-    doc.setFont('helvetica', 'bold');
-    const col1X = 14;
-    const col2X = 80;
-    const col3X = 146;
-
-    doc.text('Dibuat Oleh:', col1X, currentY);
-    doc.text('Diverifikasi Oleh:', col2X, currentY);
-    doc.text('Disetujui Oleh:', col3X, currentY);
-
-    doc.setFont('helvetica', 'normal');
-    doc.text('Kasir / Pemegang Petty Cash', col1X, currentY + 4);
-    doc.text('Accounting / Verifikator', col2X, currentY + 4);
-    doc.text('Direktur Keuangan / PM', col3X, currentY + 4);
-
-    doc.line(col1X, currentY + 22, col1X + 45, currentY + 22);
-    doc.line(col2X, currentY + 22, col2X + 45, currentY + 22);
-    doc.line(col3X, currentY + 22, col3X + 45, currentY + 22);
-
-    doc.text(`( ${activeCustodianName || '.....................'} )`, col1X, currentY + 26);
-    doc.text('( ..................... )', col2X, currentY + 26);
-    doc.text('( ..................... )', col3X, currentY + 26);
-
-    doc.save(`Laporan_Pemetaan_Kategori_Accurate_${reportTitle.replace(/[^a-zA-Z0-9]/g, '_')}.pdf`);
     setShowPrintModal(false);
   };
 

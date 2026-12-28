@@ -14,12 +14,14 @@ import {
 import { getVoucherShareLink } from '../utils/appLinks';
 import { NusantaraLogo, VOUCHER_LOGO_IMG_CLASS } from './NusantaraLogo';
 import { Printer, ArrowLeft, Layers, FileText, CheckCircle, Cloud, Loader2, Lock, ShieldAlert, RefreshCw, Share2, Copy, Check, Send, Edit2, Trash, Trash2, RotateCw, Coins, ExternalLink, QrCode, Upload, AlertTriangle, FileSpreadsheet, Receipt } from 'lucide-react';
-import { getStoredGoogleDriveToken, ensureValidDriveToken, googleDriveLogin, saveSubmissionToFirestore, getAllConnectedDriveTokens, getConnectedDrives, ensureGoogleDriveFileSharing, triggerGoogleDriveAutoRefresh, invalidateDriveToken, getMasterDriveEmail, maskLockedAccountLabel } from '../firebase';
+import { getStoredGoogleDriveToken, ensureValidDriveToken, googleDriveLogin, saveSubmissionToFirestore, getAllConnectedDriveTokens, getConnectedDrives, ensureGoogleDriveFileSharing, triggerGoogleDriveAutoRefresh, invalidateDriveToken, getMasterDriveEmail, maskLockedAccountLabel, loadAccurateMappingsFromFirestore } from '../firebase';
 import { SppdSheetContent } from './PrintSppdDocument';
 import { SPPDRecord } from './SppdManager';
 import { SignerSettingsModal, SignerConfigItem } from './SignerSettingsModal';
 import { F1SignaturesBlock } from './F1SignaturesBlock';
 import { F2SignaturesBlock } from './F2SignaturesBlock';
+import { AccurateCategoryReportPages } from './AccurateCategoryReportPages';
+import { groupAccurateTransactionsByCategory } from '../utils/accurateCategoryPdf';
 import { SlidersHorizontal, UserCheck, ChevronDown, ChevronRight, Layout, Settings } from 'lucide-react';
 import {
   normalizeSignerCompanyId,
@@ -180,7 +182,7 @@ interface PrintDocumentProps {
   onOpenSppdEditor?: () => void;
   onNavigateToPettyCashMapping?: (submission: Submission) => void;
   userProfile?: any;
-  initialTab?: 'both' | 'pengajuan' | 'pengeluaran' | 'lampiran' | 'slip_gaji' | 'sppd_sheet' | 'only_invoice_payment' | 'lembar_cicilan';
+  initialTab?: 'both' | 'pengajuan' | 'pengeluaran' | 'lampiran' | 'slip_gaji' | 'sppd_sheet' | 'only_invoice_payment' | 'lembar_cicilan' | 'accurate_mapping';
   onUpdateSubmission?: (updated: Submission) => void;
   isSharedView?: boolean;
 }
@@ -980,16 +982,21 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
   onUpdateSubmission, 
   isSharedView 
 }) => {
-  const [activeTab, setActiveTab] = useState<'both' | 'pengajuan' | 'pengeluaran' | 'slip_gaji' | 'lampiran' | 'sppd_sheet' | 'only_invoice_payment' | 'lembar_cicilan'>(
+  const [activeTab, setActiveTab] = useState<'both' | 'pengajuan' | 'pengeluaran' | 'slip_gaji' | 'lampiran' | 'sppd_sheet' | 'only_invoice_payment' | 'lembar_cicilan' | 'accurate_mapping'>(
     (initialTab as any) || 'both'
   );
   // Secara default Slip Gaji Karyawan tidak ikut tercetak pada mode "Cetak Semua"
   const [includeSalarySlipInAll, setIncludeSalarySlipInAll] = useState<boolean>(false);
+  // Untuk transaksi Petty Cash yang sudah dipetakan, hasil pemetaan Accurate (Opsi 2) otomatis ikut tersedia di Cetak Semua
+  const [includeAccurateMappingInAll, setIncludeAccurateMappingInAll] = useState<boolean>(true);
+  const [fallbackAccurateMapping, setFallbackAccurateMapping] = useState<any | null>(null);
 
   const isCicilan = useMemo(() => isCicilanSubmission(submission), [submission]);
 
   useEffect(() => {
     setIncludeSalarySlipInAll(false);
+    setIncludeAccurateMappingInAll(true);
+    setFallbackAccurateMapping(null);
   }, [submission.id]);
 
   useEffect(() => {
@@ -1001,6 +1008,85 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
   const isPettyCash = useMemo(() => {
     return isPettyCashSubmission(submission) || Boolean(submission.isPettyCash) || (submission.jenisPengajuan?.toLowerCase().includes('petty') ?? false);
   }, [submission]);
+
+  // Fallback load from Firestore accurate_mappings if this Petty Cash voucher was mapped before embedded persistence
+  useEffect(() => {
+    if (!isPettyCash) return;
+    if (Array.isArray(submission.accurateMappedTransactions) && submission.accurateMappedTransactions.length > 0) return;
+    let active = true;
+    loadAccurateMappingsFromFirestore()
+      .then((list) => {
+        if (!active || !Array.isArray(list)) return;
+        const found = list.find((m: any) =>
+          (m?.submissionId && m.submissionId === submission.id) ||
+          (m?.id && submission.accurateMappingReportId && m.id === submission.accurateMappingReportId) ||
+          (m?.submissionCode && submission.kode && m.submissionCode === submission.kode)
+        );
+        if (found && Array.isArray(found.transactions) && found.transactions.length > 0) {
+          setFallbackAccurateMapping(found);
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [isPettyCash, submission.id, submission.kode, submission.accurateMappingReportId, submission.accurateMappedTransactions]);
+
+  const accurateMappingData = useMemo(() => {
+    const companyMeta = resolveVoucherCompanyMeta(submission);
+    const localFromCache = (() => {
+      try {
+        if (submission.id) {
+          const raw = localStorage.getItem(`accurate_mapping_sub_${submission.id}`);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed?.transactions) && parsed.transactions.length > 0) return parsed;
+          }
+        }
+        if (submission.kode) {
+          const raw = localStorage.getItem(`accurate_mapping_code_${submission.kode}`);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed?.transactions) && parsed.transactions.length > 0) return parsed;
+          }
+        }
+      } catch (_) {}
+      return null;
+    })();
+
+    const drivePdfEntry = (submission.googleDriveFiles || []).find(
+      (f: any) => f?.docType === 'accurate_mapping_pdf' || (f?.name || '').startsWith('Pemetaan_Accurate_Opsi2_')
+    );
+
+    const txs =
+      (Array.isArray(submission.accurateMappedTransactions) && submission.accurateMappedTransactions.length > 0
+        ? submission.accurateMappedTransactions
+        : null) ||
+      (Array.isArray(localFromCache?.transactions) && localFromCache.transactions.length > 0
+        ? localFromCache.transactions
+        : null) ||
+      (Array.isArray(fallbackAccurateMapping?.transactions) && fallbackAccurateMapping.transactions.length > 0
+        ? fallbackAccurateMapping.transactions
+        : null);
+
+    if (!txs || txs.length === 0) return null;
+
+    const groups = groupAccurateTransactionsByCategory(txs);
+    const estimatedPages = Math.max(1, Math.ceil((groups.length * 2 + txs.length + 10) / 30));
+
+    return {
+      companyName: (companyMeta.name || submission.companyName || userProfile?.companyName || 'PT NUSANTARA MINERAL SUKSES ABADI').toUpperCase(),
+      reportTitle: submission.accurateReportTitle || localFromCache?.title || fallbackAccurateMapping?.title || `Laporan Petty Cash ${submission.kode || ''}`.trim(),
+      period: submission.accuratePeriod || localFromCache?.period || fallbackAccurateMapping?.period || (submission.tanggal ? submission.tanggal.slice(0, 7) : ''),
+      kasAccountCode: submission.accurateKasAccountCode || localFromCache?.selectedKasCode || localFromCache?.kasAccountCode || fallbackAccurateMapping?.selectedKasCode || fallbackAccurateMapping?.kasAccountCode || '110102',
+      kasAccountName: submission.accurateKasAccountName || localFromCache?.kasAccountName || fallbackAccurateMapping?.kasAccountName || 'Petty Cash Lapangan',
+      custodianName: submission.pettyCashCustodian || localFromCache?.custodian || fallbackAccurateMapping?.custodian || submission.dibayarkanKepada,
+      mappedAt: submission.accurateMappedAt || localFromCache?.updatedAt || localFromCache?.savedAt || fallbackAccurateMapping?.updatedAt || fallbackAccurateMapping?.savedAt,
+      transactions: txs,
+      groupCount: groups.length,
+      estimatedPages,
+      drivePdfUrl: submission.accurateMappingPdfUrl || drivePdfEntry?.url || localFromCache?.driveBackupUrl || fallbackAccurateMapping?.driveBackupUrl || '',
+      drivePdfName: submission.accurateMappingPdfName || drivePdfEntry?.name || '',
+    };
+  }, [submission, fallbackAccurateMapping, userProfile]);
 
   const isSppdSubmission = useMemo(() => {
     const jp = (submission.jenisPengajuan || '').toLowerCase();
@@ -1345,7 +1431,15 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
   const displayFiles = syncedDriveFiles.length > 0 ? syncedDriveFiles : (submission.googleDriveFiles || []);
 
   const billFiles = displayFiles.filter(
-    (f: any) => !f.isF1 && !f.isF2 && !f.isBuktiPembayaran && f.docType !== 'petty_cash_report'
+    (f: any) =>
+      !f.isF1 &&
+      !f.isF2 &&
+      !f.isBuktiPembayaran &&
+      f.docType !== 'petty_cash_report' &&
+      !(
+        accurateMappingData &&
+        (f.docType === 'accurate_mapping_pdf' || (f.name || '').startsWith('Pemetaan_Accurate_Opsi2_'))
+      )
   );
   
   const legacyFiles = !(submission.googleDriveFiles && submission.googleDriveFiles.length > 0) && submission.googleDriveFileUrl
@@ -2273,6 +2367,8 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
 
   const isSalarySubmission = (submission.jenisPengajuan || '').toLowerCase().includes('gaji') || !!submission.salaryDetails;
   const includeSalaryInBoth = isSalarySubmission && includeSalarySlipInAll;
+  const includeAccurateInBoth = Boolean(accurateMappingData) && includeAccurateMappingInAll;
+  const accuratePagesCount = accurateMappingData ? accurateMappingData.estimatedPages : 0;
   const salarySlipPagesCount = isSalarySubmission ? 1 : 0;
   const sppdPagesCount = effectiveSppdRecord ? 2 : 0;
   const cicilanPagesCount = isCicilan ? 1 : 0;
@@ -2285,15 +2381,18 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
     ? sppdPagesCount
     : activeTab === 'lembar_cicilan'
     ? cicilanPagesCount
+    : activeTab === 'accurate_mapping'
+    ? accuratePagesCount
     : (activeTab === 'pengeluaran' || activeTab === 'lampiran' 
         ? visiblePages.length 
-        : basePagesCount + (isCicilan ? cicilanPagesCount : 0) + (includeSalaryInBoth ? salarySlipPagesCount : 0) + (effectiveSppdRecord ? sppdPagesCount : 0) + visiblePages.length);
+        : basePagesCount + (isCicilan ? cicilanPagesCount : 0) + (includeSalaryInBoth ? salarySlipPagesCount : 0) + (effectiveSppdRecord ? sppdPagesCount : 0) + (includeAccurateInBoth ? accuratePagesCount : 0) + visiblePages.length);
 
-  const hasMoreAfterF1 = (activeTab === 'both' && (showF2 || isCicilan || includeSalaryInBoth || !!effectiveSppdRecord || visiblePages.length > 0)) || (activeTab === 'pengajuan' && showF2);
-  const hasMoreAfterF2 = (activeTab === 'both' && (isCicilan || includeSalaryInBoth || !!effectiveSppdRecord || visiblePages.length > 0));
-  const hasMoreAfterCicilan = (activeTab === 'both' && (includeSalaryInBoth || !!effectiveSppdRecord || visiblePages.length > 0));
-  const hasMoreAfterSalarySlip = (activeTab === 'both' && (!!effectiveSppdRecord || visiblePages.length > 0));
-  const hasMoreAfterSppd = (activeTab === 'both' && visiblePages.length > 0);
+  const hasMoreAfterF1 = (activeTab === 'both' && (showF2 || isCicilan || includeSalaryInBoth || !!effectiveSppdRecord || includeAccurateInBoth || visiblePages.length > 0)) || (activeTab === 'pengajuan' && showF2);
+  const hasMoreAfterF2 = (activeTab === 'both' && (isCicilan || includeSalaryInBoth || !!effectiveSppdRecord || includeAccurateInBoth || visiblePages.length > 0));
+  const hasMoreAfterCicilan = (activeTab === 'both' && (includeSalaryInBoth || !!effectiveSppdRecord || includeAccurateInBoth || visiblePages.length > 0));
+  const hasMoreAfterSalarySlip = (activeTab === 'both' && (!!effectiveSppdRecord || includeAccurateInBoth || visiblePages.length > 0));
+  const hasMoreAfterSppd = (activeTab === 'both' && (includeAccurateInBoth || visiblePages.length > 0));
+  const hasMoreAfterAccurate = (activeTab === 'both' && visiblePages.length > 0);
 
   return (
     <div className="space-y-6">
@@ -2411,6 +2510,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                     {activeTab === 'lembar_cicilan' && <Receipt size={14} className={isTabDropdownOpen ? 'text-white' : 'text-amber-600'} />}
                     {activeTab === 'sppd_sheet' && <FileText size={14} className={isTabDropdownOpen ? 'text-white' : 'text-amber-600'} />}
                     {activeTab === 'slip_gaji' && <Coins size={14} className={isTabDropdownOpen ? 'text-white' : 'text-amber-600'} />}
+                    {activeTab === 'accurate_mapping' && <FileSpreadsheet size={14} className={isTabDropdownOpen ? 'text-white' : 'text-emerald-600'} />}
                     {activeTab === 'lampiran' && <Cloud size={14} className={isTabDropdownOpen ? 'text-white' : 'text-amber-600'} />}
 
                     <span className="font-semibold">
@@ -2420,6 +2520,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                       {activeTab === 'lembar_cicilan' && 'Lembar Cicilan'}
                       {activeTab === 'sppd_sheet' && 'Form SPPD & Visum'}
                       {activeTab === 'slip_gaji' && 'Slip Gaji Karyawan'}
+                      {activeTab === 'accurate_mapping' && 'Pemetaan Accurate (Opsi 2)'}
                       {activeTab === 'lampiran' && 'Hanya Lampiran'}
                     </span>
                     <ChevronDown size={14} className={`transition-transform duration-200 ${isTabDropdownOpen ? 'rotate-180' : ''}`} />
@@ -2582,6 +2683,61 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                                 includeSalarySlipInAll ? 'bg-emerald-100 text-emerald-800' : 'bg-stone-200/80 text-stone-600'
                               }`}>
                                 {includeSalarySlipInAll ? 'Aktif' : 'Nonaktif'}
+                              </span>
+                            </label>
+                          </div>
+                        )}
+
+                        {accurateMappingData && (
+                          <div className="rounded-xl border border-emerald-200/90 bg-emerald-50/60 p-1.5 space-y-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveTab('accurate_mapping');
+                                setIsTabDropdownOpen(false);
+                              }}
+                              className={`w-full flex items-center justify-between px-2 py-1.5 rounded-lg text-xs text-left transition cursor-pointer ${
+                                activeTab === 'accurate_mapping' ? 'bg-emerald-700 text-white font-bold' : 'text-emerald-950 hover:bg-white font-semibold'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <FileSpreadsheet size={14} className={activeTab === 'accurate_mapping' ? 'text-white shrink-0' : 'text-emerald-700 shrink-0'} />
+                                <div className="min-w-0">
+                                  <div className="leading-tight truncate">Pemetaan Akun Accurate</div>
+                                  <div className={`text-[10px] font-normal truncate ${activeTab === 'accurate_mapping' ? 'text-emerald-100' : 'text-emerald-700'}`}>
+                                    PDF Opsi 2 &bull; Per Kategori ({accurateMappingData.groupCount} Akun)
+                                  </div>
+                                </div>
+                              </div>
+                              {activeTab === 'accurate_mapping' ? (
+                                <Check size={14} className="text-white shrink-0" />
+                              ) : (
+                                <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-white border border-emerald-200 text-emerald-800 shrink-0">
+                                  Opsi 2
+                                </span>
+                              )}
+                            </button>
+
+                            <label
+                              className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-lg text-[11px] text-emerald-950 hover:bg-white/80 transition cursor-pointer select-none"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  checked={includeAccurateMappingInAll}
+                                  onChange={(e) => {
+                                    setIncludeAccurateMappingInAll(e.target.checked);
+                                    if (activeTab !== 'both') setActiveTab('both');
+                                  }}
+                                  className="w-3.5 h-3.5 rounded border-emerald-400 text-emerald-700 focus:ring-emerald-500 cursor-pointer accent-emerald-700"
+                                />
+                                <span className="font-semibold leading-tight">Ikutkan di Cetak Semua</span>
+                              </div>
+                              <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full shrink-0 ${
+                                includeAccurateMappingInAll ? 'bg-emerald-200 text-emerald-900' : 'bg-stone-200/80 text-stone-600'
+                              }`}>
+                                {includeAccurateMappingInAll ? 'Aktif' : 'Nonaktif'}
                               </span>
                             </label>
                           </div>
@@ -3148,10 +3304,21 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                             </span>
                           )}
                           {isPettyCash && (
-                            <div className="flex items-center gap-1.5 mt-0.5">
+                            <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
                               <span className="inline-block text-[9px] px-1 bg-sky-50 text-sky-700 border border-sky-200 rounded font-semibold">
                                 LPJ Petty Cash
                               </span>
+                              {accurateMappingData && (
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveTab('accurate_mapping')}
+                                  className="inline-flex items-center gap-1 text-[9px] px-1.5 py-0.2 bg-emerald-700 hover:bg-emerald-800 text-white rounded font-bold transition cursor-pointer"
+                                  title="Lihat hasil Pemetaan Akun Accurate (PDF Opsi 2) langsung di sini"
+                                >
+                                  <FileSpreadsheet size={10} />
+                                  <span>Lihat Pemetaan (Opsi 2)</span>
+                                </button>
+                              )}
                               {onNavigateToPettyCashMapping && (
                                 <button
                                   type="button"
@@ -3160,7 +3327,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                                   title="Petakan LPJ berkas ini ke Pemetaan Akun Accurate"
                                 >
                                   <FileSpreadsheet size={10} className="text-emerald-700" />
-                                  <span>Petakan Akun</span>
+                                  <span>{accurateMappingData ? 'Ubah Pemetaan' : 'Petakan Akun'}</span>
                                 </button>
                               )}
                             </div>
@@ -4562,6 +4729,39 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
               </div>
             )}
             <SppdSheetContent sppd={effectiveSppdRecord} includeVisum={true} isLastPage={activeTab === 'sppd_sheet' || !hasMoreAfterSppd} />
+          </div>
+        )}
+
+        {/* ================= PAGE: HASIL PEMETAAN AKUN ACCURATE (PDF OPSI 2 - PER KATEGORI) ================= */}
+        {(activeTab === 'accurate_mapping' || (activeTab === 'both' && includeAccurateInBoth)) && accurateMappingData && (
+          <div className="w-full flex flex-col items-center">
+            {activeTab === 'both' && (
+              <div className="w-full max-w-[210mm] border-t-2 border-dashed border-emerald-400 py-2 print:hidden flex justify-center">
+                <span className="text-xs bg-emerald-100 text-emerald-900 px-3 py-1 rounded-full font-bold">
+                  PEMETAAN AKUN ACCURATE &bull; FORMAT OPSI 2 (PER KATEGORI, URUT WAKTU)
+                </span>
+              </div>
+            )}
+            <AccurateCategoryReportPages
+              companyName={accurateMappingData.companyName}
+              reportTitle={accurateMappingData.reportTitle}
+              period={accurateMappingData.period}
+              kasAccountCode={accurateMappingData.kasAccountCode}
+              kasAccountName={accurateMappingData.kasAccountName}
+              custodianName={accurateMappingData.custodianName}
+              mappedAt={accurateMappingData.mappedAt}
+              submissionCode={submission.kode}
+              transactions={accurateMappingData.transactions}
+              drivePdfUrl={accurateMappingData.drivePdfUrl}
+              drivePdfName={accurateMappingData.drivePdfName}
+              onEditMapping={
+                onNavigateToPettyCashMapping
+                  ? () => onNavigateToPettyCashMapping(submission)
+                  : undefined
+              }
+              isLastPage={activeTab === 'accurate_mapping' || !hasMoreAfterAccurate}
+              isSharedView={isSharedView}
+            />
           </div>
         )}
 

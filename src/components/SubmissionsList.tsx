@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Submission, ActivityLog, AgendaCategory, AgendaPriority } from '../types';
 import { formatRupiah, formatDateIndonesian, isPettyCashSubmission, getPettyCashCustodian, isInvoiceSubmission, sortSubmissionsDescending, resolveVoucherCompanyMeta } from '../utils';
+import { hasSubmissionAccurateMapping } from '../utils/accurateCategoryPdf';
 import { getVoucherShareLink } from '../utils/appLinks';
 import { Search, Eye, Edit2, Trash2, Calendar, CalendarDays, MapPin, DollarSign, Plus, Copy, RefreshCw, Cloud, CloudUpload, FileText, Database, History, FileSpreadsheet, CheckCircle, AlertCircle, Printer, Check, ExternalLink, Coins, User, Bell, ChevronDown, Sparkles, Share2, Send, MoreVertical, Receipt, Building2, X, AlertTriangle, Info, Layers, Filter, CreditCard, Star, Download, RotateCcw, SlidersHorizontal, EyeOff, ArrowLeftRight, Loader2 } from 'lucide-react';
 import { loadActivityLogsFromFirestore, isFirebaseConfigured, triggerGoogleDriveAutoRefresh } from '../firebase';
@@ -22,7 +23,7 @@ import type { VoucherListViewStyle, VoucherPageSize } from '../utils/displaySett
 
 interface SubmissionsListProps {
   submissions: Submission[];
-  onSelect: (submission: Submission, initialTab?: 'both' | 'pengajuan' | 'pengeluaran' | 'lampiran' | 'only_invoice_payment') => void;
+  onSelect: (submission: Submission, initialTab?: 'both' | 'pengajuan' | 'pengeluaran' | 'lampiran' | 'slip_gaji' | 'sppd_sheet' | 'only_invoice_payment' | 'lembar_cicilan' | 'accurate_mapping') => void;
   onEdit: (submission: Submission) => void;
   onOpenSppdEditor?: (submission: Submission) => void;
   onOpenSppdManager?: () => void;
@@ -3462,6 +3463,21 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
                           </span>
                         )}
 
+                        {sub.isPettyCash && hasSubmissionAccurateMapping(sub) && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelect(sub, 'accurate_mapping');
+                            }}
+                            className="inline-flex items-center gap-1 text-[9px] font-mono bg-emerald-600 hover:bg-emerald-700 text-white font-black px-2 py-0.5 rounded-md shadow-3xs uppercase cursor-pointer"
+                            title="Lihat Pemetaan Akun Accurate (Opsi 2)"
+                          >
+                            <FileSpreadsheet size={10} />
+                            <span>Pemetaan Accurate</span>
+                          </button>
+                        )}
+
                         {(sub.loanNumber || sub.jenisPengajuan === 'Pinjaman Karyawan' || sub.notes?.includes('PK-')) && (
                           <button
                             type="button"
@@ -3885,6 +3901,21 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
                               <span className="inline-block text-[9px] font-mono bg-violet-600 text-white font-black px-2 py-0.5 rounded-md shadow-3xs uppercase tracking-wider" title={`Custodian: ${sub.pettyCashCustodian}`}>
                                 Petty Cash
                               </span>
+                            )}
+
+                            {sub.isPettyCash && hasSubmissionAccurateMapping(sub) && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSelect(sub, 'accurate_mapping');
+                                }}
+                                className="inline-flex items-center gap-1 text-[9px] font-mono bg-emerald-600 hover:bg-emerald-700 text-white font-black px-2 py-0.5 rounded-md shadow-3xs uppercase tracking-wider cursor-pointer"
+                                title="Lihat Pemetaan Akun Accurate (Opsi 2)"
+                              >
+                                <FileSpreadsheet size={10} />
+                                <span>Pemetaan Accurate</span>
+                              </button>
                             )}
 
                             {(sub.loanNumber || sub.jenisPengajuan === 'Pinjaman Karyawan' || sub.notes?.includes('PK-')) && (
@@ -5732,6 +5763,18 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
                                 </button>
                               )}
 
+                              {hasSubmissionAccurateMapping(sub) && (
+                                <button
+                                  type="button"
+                                  title="Lihat Hasil Pemetaan Akun Accurate (Opsi 2)"
+                                  onClick={() => onSelect(sub, 'accurate_mapping')}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 rounded-xl text-[11px] font-bold transition cursor-pointer shadow-3xs"
+                                >
+                                  <FileText size={13} />
+                                  <span>Lihat Pemetaan</span>
+                                </button>
+                              )}
+
                               <button
                                 title="Buka Detail / Cetak PDF"
                                 onClick={() => onSelect(sub)}
@@ -7379,6 +7422,24 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
               >
                 <FileSpreadsheet size={15} className="text-emerald-600 shrink-0" />
                 <span>Petakan Akun Petty Cash</span>
+              </button>
+            )}
+
+            {isPettyCashSubmission(activeActionSub) && hasSubmissionAccurateMapping(activeActionSub) && (
+              <button
+                type="button"
+                id={`btn-pettycash-view-map-${activeActionSub.id}`}
+                onClick={() => {
+                  const target = activeActionSub;
+                  setOpenActionMenuId(null);
+                  setActionMenuPosition(null);
+                  onSelect(target, 'accurate_mapping');
+                }}
+                className="w-full px-3.5 py-2 text-xs font-bold text-emerald-900 bg-emerald-50/60 hover:bg-emerald-100 flex items-center gap-2.5 transition text-left cursor-pointer"
+                title="Lihat langsung halaman PDF Pemetaan Akun Accurate (Opsi 2) pada menu cetak/voucher"
+              >
+                <FileText size={15} className="text-emerald-700 shrink-0" />
+                <span>Lihat Pemetaan Accurate (Opsi 2)</span>
               </button>
             )}
 

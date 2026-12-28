@@ -2085,7 +2085,7 @@ export default function App() {
     }
     setView('sppd');
   };
-  const [printInitialTab, setPrintInitialTab] = useState<'both' | 'pengajuan' | 'pengeluaran' | 'lampiran' | 'slip_gaji' | 'sppd_sheet' | 'only_invoice_payment' | 'lembar_cicilan'>('both');
+  const [printInitialTab, setPrintInitialTab] = useState<'both' | 'pengajuan' | 'pengeluaran' | 'lampiran' | 'slip_gaji' | 'sppd_sheet' | 'only_invoice_payment' | 'lembar_cicilan' | 'accurate_mapping'>('both');
   const [editingSubmission, setEditingSubmission] = useState<Submission | null>(null);
   const [userProfile, setUserProfile] = useState<any>(null);
   const [isProfileOpen, setIsProfileOpen] = useState(false);

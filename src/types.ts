@@ -114,7 +114,11 @@ export interface Submission {
   accurateMappedTransactions?: AccurateMappedTransaction[];
   accurateTotalExpense?: number;
   accurateKasAccountCode?: string;
+  accurateKasAccountName?: string;
   accurateReportTitle?: string;
+  accuratePeriod?: string;
+  accurateMappingPdfUrl?: string;
+  accurateMappingPdfName?: string;
 
   // Google Drive attachment support
   googleDriveFileUrl?: string;

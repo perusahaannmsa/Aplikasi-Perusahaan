@@ -324,7 +324,11 @@ export const mapFirestoreToSubmission = (docId: string, data: any): Submission =
     accurateMappedTransactions: Array.isArray(data.accurateMappedTransactions) ? data.accurateMappedTransactions : undefined,
     accurateTotalExpense: typeof data.accurateTotalExpense === 'number' ? data.accurateTotalExpense : undefined,
     accurateKasAccountCode: data.accurateKasAccountCode || '',
+    accurateKasAccountName: data.accurateKasAccountName || '',
     accurateReportTitle: data.accurateReportTitle || '',
+    accuratePeriod: data.accuratePeriod || '',
+    accurateMappingPdfUrl: data.accurateMappingPdfUrl || '',
+    accurateMappingPdfName: data.accurateMappingPdfName || '',
 
     // Company & Project / Loan / Monthly links
     companyId: (data.companyId || data.company_id || 'nmsa').toLowerCase().trim(),
@@ -567,7 +571,11 @@ export const mapSubmissionToFirestore = (
     accurateMappedTransactions: Array.isArray(sub.accurateMappedTransactions) ? sub.accurateMappedTransactions : null,
     accurateTotalExpense: typeof sub.accurateTotalExpense === 'number' ? sub.accurateTotalExpense : null,
     accurateKasAccountCode: sub.accurateKasAccountCode || '',
+    accurateKasAccountName: sub.accurateKasAccountName || '',
     accurateReportTitle: sub.accurateReportTitle || '',
+    accuratePeriod: sub.accuratePeriod || '',
+    accurateMappingPdfUrl: sub.accurateMappingPdfUrl ? sanitizeUrlForFirestore(sub.accurateMappingPdfUrl, sub.accurateMappingPdfName || 'Pemetaan Accurate Opsi 2.pdf') : '',
+    accurateMappingPdfName: sub.accurateMappingPdfName || '',
 
     lokasi: sub.lokasi || 'Lt. 1',
     tanggal: sub.tanggal || '',
