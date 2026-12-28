@@ -62,6 +62,9 @@ export function getVoucherShareLink(
     companyName?: string;
     companyLogoUrl?: string;
     v?: string;
+    pc?: string;
+    pt?: string;
+    lm?: string;
   },
   options?: { origin?: string }
 ): string {
@@ -84,6 +87,9 @@ export function getVoucherShareLink(
   ) {
     params.set('companyLogoUrl', meta.companyLogoUrl);
   }
+  if (meta?.pc) params.set('pc', meta.pc);
+  if (meta?.pt) params.set('pt', meta.pt);
+  if (meta?.lm) params.set('lm', meta.lm);
   if (meta?.v) params.set('v', meta.v);
   return `${origin}/shared-view?${params.toString()}`;
 }

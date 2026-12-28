@@ -4,6 +4,7 @@ import { Submission, ActivityLog, AgendaCategory, AgendaPriority } from '../type
 import { formatRupiah, formatDateIndonesian, isPettyCashSubmission, getPettyCashCustodian, isInvoiceSubmission, sortSubmissionsDescending, resolveVoucherCompanyMeta } from '../utils';
 import { hasSubmissionAccurateMapping } from '../utils/accurateCategoryPdf';
 import { getVoucherShareLink } from '../utils/appLinks';
+import { resolveEffectivePrintConfig, encodePrintConfigToQuery, summarizePrintConfigLabels } from '../utils/printConfig';
 import { Search, Eye, Edit2, Trash2, Calendar, CalendarDays, MapPin, DollarSign, Plus, Copy, RefreshCw, Cloud, CloudUpload, FileText, Database, History, FileSpreadsheet, CheckCircle, AlertCircle, Printer, Check, ExternalLink, Coins, User, Bell, ChevronDown, Sparkles, Share2, Send, MoreVertical, Receipt, Building2, X, AlertTriangle, Info, Layers, Filter, CreditCard, Star, Download, RotateCcw, SlidersHorizontal, EyeOff, ArrowLeftRight, Loader2 } from 'lucide-react';
 import { loadActivityLogsFromFirestore, isFirebaseConfigured, triggerGoogleDriveAutoRefresh } from '../firebase';
 import { LiveClock } from './LiveClock';
@@ -6349,6 +6350,8 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
           } catch (_) {}
         }
 
+        const effectivePrintCfg = resolveEffectivePrintConfig(shareModalSub);
+        const encodedPrintCfg = encodePrintConfigToQuery(effectivePrintCfg);
         const shareUrl = getVoucherShareLink(shareModalSub.id, {
           kode: shareModalSub.kode,
           transaksi: shareSlug,
@@ -6360,16 +6363,22 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
           companyId: companyMeta.companyId,
           companyName: companyMeta.name,
           companyLogoUrl: companyMeta.logoUrl,
+          pc: encodedPrintCfg.pc,
+          pt: encodedPrintCfg.pt,
+          lm: encodedPrintCfg.lm,
           v: shareModalSub.updatedAt
         });
         const shareImageUrl = `/api/share-image?${shareParams.toString()}`;
 
-        // Ensure backend memory and persistent store has the latest submission record for share-image
+        // Ensure backend memory and persistent store has the latest submission record (including printConfig)
         try {
+          const syncedSub = shareModalSub.printConfig
+            ? shareModalSub
+            : { ...shareModalSub, printConfig: effectivePrintCfg };
           fetch('/api/sync-submissions', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ submission: shareModalSub })
+            body: JSON.stringify({ submission: syncedSub })
           }).catch(() => {});
         } catch (_) {}
 
@@ -6455,6 +6464,28 @@ export const SubmissionsList: React.FC<SubmissionsListProps> = ({
                         </p>
                       </div>
                     </div>
+                  </div>
+                </div>
+
+                {/* Active Link View Summary */}
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 space-y-1.5">
+                  <span className="block text-[10px] font-bold text-emerald-900 uppercase tracking-wider">
+                    Tampilan Link Mengikuti Pengaturan Cetak
+                  </span>
+                  <div className="flex flex-wrap gap-1">
+                    {summarizePrintConfigLabels(effectivePrintCfg, {
+                      hasPettyCash: Boolean(shareModalSub.isPettyCash),
+                      hasAccurateMapping: hasSubmissionAccurateMapping(shareModalSub),
+                      isSalary: (shareModalSub.jenisPengajuan || '').toLowerCase().includes('gaji') || Boolean(shareModalSub.salaryDetails),
+                      hasSppd: Boolean(shareModalSub.sppdRecord || shareModalSub.isSppd),
+                    }).map((lbl) => (
+                      <span
+                        key={lbl}
+                        className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white border border-emerald-250 text-emerald-900"
+                      >
+                        {lbl}
+                      </span>
+                    ))}
                   </div>
                 </div>
 

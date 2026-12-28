@@ -5,6 +5,7 @@ import { INITIAL_AGENDA_ITEMS } from './data/initialAgenda';
 import { SubmissionsList } from './components/SubmissionsList';
 import { SubmissionForm } from './components/SubmissionForm';
 import { PrintDocument } from './components/PrintDocument';
+import { decodePrintConfigFromSearchParams, resolveEffectivePrintConfig, summarizePrintConfigLabels } from './utils/printConfig';
 import { JsonBackup } from './components/JsonBackup';
 import { DriveSyncMass } from './components/DriveSyncMass';
 import { NusantaraLogo } from './components/NusantaraLogo';
@@ -68,6 +69,7 @@ import {
 import { getSynchronizedAttendanceWorkers, getSavedEmployeeLoans, saveEmployeeLoans, isLoanSubmission, syncLoansWithSubmissions } from './utils/loanUtils';
 import {
   isPettyCashSubmission,
+  isCicilanSubmission,
   getPettyCashCustodian,
   isInvoiceSubmission,
   isExplicitBuktiPotongInvoice,
@@ -4800,46 +4802,69 @@ export default function App() {
                 </button>
               </div>
             </div>
-          ) : sharedSubmission ? (
-            <div className="space-y-6">
-              {/* Informative notification pill */}
-              <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 text-xs text-emerald-900 leading-relaxed flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden shadow-xs">
-                <div className="flex items-center gap-3">
-                  <div className="p-2 bg-emerald-100 rounded-xl text-emerald-700">
-                    <ShieldCheck size={18} />
+          ) : sharedSubmission ? (() => {
+            const urlPrintConfig = decodePrintConfigFromSearchParams(searchParams);
+            const effectiveSharedCfg = resolveEffectivePrintConfig(sharedSubmission, {
+              isSharedView: true,
+              urlOverride: urlPrintConfig || undefined,
+            });
+            const sharedSummaryLabels = summarizePrintConfigLabels(effectiveSharedCfg, {
+              hasPettyCash: Boolean(sharedSubmission.isPettyCash),
+              hasAccurateMapping: Array.isArray(sharedSubmission.accurateMappedTransactions) && sharedSubmission.accurateMappedTransactions.length > 0,
+              isSalary: (sharedSubmission.jenisPengajuan || '').toLowerCase().includes('gaji') || Boolean(sharedSubmission.salaryDetails),
+              hasSppd: Boolean(sharedSubmission.sppdRecord || sharedSubmission.isSppd),
+              isCicilan: isCicilanSubmission(sharedSubmission),
+            });
+            return (
+              <div className="space-y-6">
+                {/* Informative notification pill */}
+                <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 text-xs text-emerald-900 leading-relaxed flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden shadow-xs">
+                  <div className="flex items-center gap-3">
+                    <div className="p-2 bg-emerald-100 rounded-xl text-emerald-700">
+                      <ShieldCheck size={18} />
+                    </div>
+                    <div>
+                      <div className="font-bold text-emerald-950">
+                        Voucher Transaksi Resmi: {sharedSubmission.kode}
+                      </div>
+                      <div className="text-[11px] text-emerald-800 font-mono">
+                        {sharedSubmission.jenisPengajuan} • Total: Rp {((sharedSubmission.items && sharedSubmission.items.reduce((acc, it) => acc + (it.total || 0), 0)) || (sharedSubmission as any).total || 0).toLocaleString('id-ID')} • Status: {sharedSubmission.status || 'Lunas'}
+                      </div>
+                    </div>
                   </div>
-                  <div>
-                    <div className="font-bold text-emerald-950">
-                      Voucher Transaksi Resmi: {sharedSubmission.kode}
-                    </div>
-                    <div className="text-[11px] text-emerald-800 font-mono">
-                      {sharedSubmission.jenisPengajuan} • Total: Rp {((sharedSubmission.items && sharedSubmission.items.reduce((acc, it) => acc + (it.total || 0), 0)) || (sharedSubmission as any).total || 0).toLocaleString('id-ID')} • Status: {sharedSubmission.status || 'Lunas'}
-                    </div>
+                  <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                    <span className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider">Tampilan:</span>
+                    {sharedSummaryLabels.map((lbl) => (
+                      <span key={lbl} className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white border border-emerald-250 text-emerald-900 shadow-3xs">
+                        {lbl}
+                      </span>
+                    ))}
                   </div>
                 </div>
-              </div>
 
-              <PrintDocument
-                submission={sharedSubmission}
-                userProfile={{
-                  companyId: sharedCompanyMeta.companyId,
-                  companyName: sharedCompanyMeta.name,
-                  companyLogoUrl: sharedCompanyMeta.logoUrl,
-                  companyDetails: {
-                    id: sharedCompanyMeta.companyId,
-                    name: sharedCompanyMeta.name,
-                    fullName: sharedCompanyMeta.name,
-                    displayName: sharedCompanyMeta.name,
-                    logoUrl: sharedCompanyMeta.logoUrl
-                  }
-                }}
-                initialTab="both"
-                isSharedView={true}
-                onBack={() => navigateTo('/')}
-                onUpdateSubmission={(updated) => setSharedSubmission(updated)}
-              />
-            </div>
-          ) : (
+                <PrintDocument
+                  submission={sharedSubmission}
+                  userProfile={{
+                    companyId: sharedCompanyMeta.companyId,
+                    companyName: sharedCompanyMeta.name,
+                    companyLogoUrl: sharedCompanyMeta.logoUrl,
+                    companyDetails: {
+                      id: sharedCompanyMeta.companyId,
+                      name: sharedCompanyMeta.name,
+                      fullName: sharedCompanyMeta.name,
+                      displayName: sharedCompanyMeta.name,
+                      logoUrl: sharedCompanyMeta.logoUrl
+                    }
+                  }}
+                  initialTab={effectiveSharedCfg.defaultTab}
+                  sharedPrintConfigOverride={urlPrintConfig || undefined}
+                  isSharedView={true}
+                  onBack={() => navigateTo('/')}
+                  onUpdateSubmission={(updated) => setSharedSubmission(updated)}
+                />
+              </div>
+            );
+          })() : (
             <div className="flex-1 flex flex-col items-center justify-center py-20 text-center max-w-md mx-auto space-y-4">
               <p className="text-xs font-mono text-stone-500">Menyiapkan pratinjau dokumen transaksi...</p>
               <button

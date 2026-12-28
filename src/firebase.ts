@@ -352,6 +352,7 @@ export const mapFirestoreToSubmission = (docId: string, data: any): Submission =
     f1Signers: Array.isArray(data.f1Signers) ? data.f1Signers : undefined,
     f2Signers: Array.isArray(data.f2Signers) ? data.f2Signers : undefined,
     signatureStyle: (data.signatureStyle === 'table' || data.signatureStyle === 'line') ? data.signatureStyle : undefined,
+    printConfig: data.printConfig && typeof data.printConfig === 'object' ? data.printConfig : undefined,
 
     items: mappedItems,
     createdAt: createdAtStr,
@@ -607,6 +608,7 @@ export const mapSubmissionToFirestore = (
     f1Signers: Array.isArray(sub.f1Signers) ? sub.f1Signers : null,
     f2Signers: Array.isArray(sub.f2Signers) ? sub.f2Signers : null,
     signatureStyle: (sub.signatureStyle === 'table' || sub.signatureStyle === 'line') ? sub.signatureStyle : null,
+    printConfig: sub.printConfig && typeof sub.printConfig === 'object' ? sub.printConfig : null,
     deletedPageIds: sub.deletedPageIds || []
   };
 };

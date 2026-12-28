@@ -22,7 +22,16 @@ import { F1SignaturesBlock } from './F1SignaturesBlock';
 import { F2SignaturesBlock } from './F2SignaturesBlock';
 import { AccurateCategoryReportPages } from './AccurateCategoryReportPages';
 import { groupAccurateTransactionsByCategory } from '../utils/accurateCategoryPdf';
-import { SlidersHorizontal, UserCheck, ChevronDown, ChevronRight, Layout, Settings } from 'lucide-react';
+import {
+  resolveEffectivePrintConfig,
+  saveGlobalPrintConfig,
+  loadGlobalPrintConfig,
+  encodePrintConfigToQuery,
+  summarizePrintConfigLabels,
+  isPrintConfigEqual,
+} from '../utils/printConfig';
+import { PrintTabMode, SubmissionPrintConfig } from '../types';
+import { SlidersHorizontal, UserCheck, ChevronDown, ChevronRight, Layout, Settings, EyeOff, Save, Globe } from 'lucide-react';
 import {
   normalizeSignerCompanyId,
   resolveF1SignersForSubmission,
@@ -47,6 +56,7 @@ export const VoucherOnlineQr: React.FC<{
   const cleanSlug = (submission.jenisPengajuan || 'transaksi').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
   const grandTotal = (submission.items || []).reduce((sum, item) => sum + (item.total || 0), 0);
   const companyMeta = resolveVoucherCompanyMeta(submission);
+  const encodedQrPrintCfg = encodePrintConfigToQuery(resolveEffectivePrintConfig(submission));
   const targetUrl = getVoucherShareLink(
     submission.id,
     {
@@ -56,6 +66,9 @@ export const VoucherOnlineQr: React.FC<{
       companyId: companyMeta.companyId,
       companyName: companyMeta.name,
       companyLogoUrl: companyMeta.logoUrl,
+      pc: encodedQrPrintCfg.pc,
+      pt: encodedQrPrintCfg.pt,
+      lm: encodedQrPrintCfg.lm,
       v: submission.updatedAt
     },
     { origin }
@@ -182,9 +195,10 @@ interface PrintDocumentProps {
   onOpenSppdEditor?: () => void;
   onNavigateToPettyCashMapping?: (submission: Submission) => void;
   userProfile?: any;
-  initialTab?: 'both' | 'pengajuan' | 'pengeluaran' | 'lampiran' | 'slip_gaji' | 'sppd_sheet' | 'only_invoice_payment' | 'lembar_cicilan' | 'accurate_mapping';
+  initialTab?: PrintTabMode;
   onUpdateSubmission?: (updated: Submission) => void;
   isSharedView?: boolean;
+  sharedPrintConfigOverride?: Partial<SubmissionPrintConfig>;
 }
 
 const getGoogleDriveEmbedUrl = (url: string): string => {
@@ -980,23 +994,61 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
   userProfile, 
   initialTab, 
   onUpdateSubmission, 
-  isSharedView 
+  isSharedView,
+  sharedPrintConfigOverride
 }) => {
-  const [activeTab, setActiveTab] = useState<'both' | 'pengajuan' | 'pengeluaran' | 'slip_gaji' | 'lampiran' | 'sppd_sheet' | 'only_invoice_payment' | 'lembar_cicilan' | 'accurate_mapping'>(
-    (initialTab as any) || 'both'
+  const initialResolvedPrintCfg = useMemo(
+    () =>
+      resolveEffectivePrintConfig(submission, {
+        isSharedView,
+        urlOverride: sharedPrintConfigOverride,
+      }),
+    [submission.id]
   );
-  // Secara default Slip Gaji Karyawan tidak ikut tercetak pada mode "Cetak Semua"
-  const [includeSalarySlipInAll, setIncludeSalarySlipInAll] = useState<boolean>(false);
-  // Untuk transaksi Petty Cash yang sudah dipetakan, hasil pemetaan Accurate (Opsi 2) otomatis ikut tersedia di Cetak Semua
-  const [includeAccurateMappingInAll, setIncludeAccurateMappingInAll] = useState<boolean>(true);
+
+  const [activeTab, setActiveTab] = useState<PrintTabMode>(
+    (initialTab as PrintTabMode) || initialResolvedPrintCfg.defaultTab || 'both'
+  );
+  // Pengaturan default cetak per bagian dokumen (sinkron dengan link yang dibagikan & server)
+  const [includeF1InAll, setIncludeF1InAll] = useState<boolean>(initialResolvedPrintCfg.includeF1);
+  const [includeBuktiBayarInAll, setIncludeBuktiBayarInAll] = useState<boolean>(initialResolvedPrintCfg.includeBuktiBayar);
+  const [includeInvoiceDocsInAll, setIncludeInvoiceDocsInAll] = useState<boolean>(initialResolvedPrintCfg.includeInvoiceDocs);
+  const [includePettyCashFileInAll, setIncludePettyCashFileInAll] = useState<boolean>(initialResolvedPrintCfg.includePettyCashFile);
+  const [includeSalarySlipInAll, setIncludeSalarySlipInAll] = useState<boolean>(initialResolvedPrintCfg.includeSalarySlip);
+  const [includeAccurateMappingInAll, setIncludeAccurateMappingInAll] = useState<boolean>(initialResolvedPrintCfg.includeAccurateMapping);
+  const [includeSppdInAll, setIncludeSppdInAll] = useState<boolean>(initialResolvedPrintCfg.includeSppd);
+  const [includeCicilanInAll, setIncludeCicilanInAll] = useState<boolean>(initialResolvedPrintCfg.includeCicilan);
+  const [isSavingPrintConfig, setIsSavingPrintConfig] = useState<boolean>(false);
+  const [printConfigNotice, setPrintConfigNotice] = useState<{ type: 'tx' | 'global' | 'reset'; text: string } | null>(null);
   const [fallbackAccurateMapping, setFallbackAccurateMapping] = useState<any | null>(null);
 
   const isCicilan = useMemo(() => isCicilanSubmission(submission), [submission]);
 
   useEffect(() => {
-    setIncludeSalarySlipInAll(false);
-    setIncludeAccurateMappingInAll(true);
+    const resolved = resolveEffectivePrintConfig(submission, {
+      isSharedView,
+      urlOverride: sharedPrintConfigOverride,
+    });
+    setIncludeF1InAll(resolved.includeF1);
+    setShowF2(resolved.includeF2);
+    setPrintLayoutMode(resolved.layoutMode);
+    setIncludeBuktiBayarInAll(resolved.includeBuktiBayar);
+    setIncludeInvoiceDocsInAll(resolved.includeInvoiceDocs);
+    setIncludePettyCashFileInAll(resolved.includePettyCashFile);
+    setIncludeSalarySlipInAll(resolved.includeSalarySlip);
+    setIncludeAccurateMappingInAll(resolved.includeAccurateMapping);
+    setIncludeSppdInAll(resolved.includeSppd);
+    setIncludeCicilanInAll(resolved.includeCicilan);
+    if (isSharedView) {
+      setActiveTab(resolved.defaultTab);
+    } else if (!initialTab) {
+      setActiveTab(resolved.defaultTab);
+    }
     setFallbackAccurateMapping(null);
+  }, [submission.id, submission.printConfig, isSharedView]);
+
+  useEffect(() => {
+    setPrintConfigNotice(null);
   }, [submission.id]);
 
   useEffect(() => {
@@ -1162,18 +1214,13 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
   );
   const effectiveLogoUrl = voucherCompanyMeta.logoUrl;
 
-  const [printLayoutMode, setPrintLayoutMode] = useState<'standard' | 'compact_70' | 'eco_1page'>('standard');
+  const [printLayoutMode, setPrintLayoutMode] = useState<'standard' | 'compact_70' | 'eco_1page'>(
+    initialResolvedPrintCfg.layoutMode
+  );
   const [signatureTableStyle, setSignatureTableStyle] = useState<'table' | 'line'>(() =>
     resolveSignatureStyleForSubmission(submission, { companyId: activeCompanyId, userProfile })
   );
-  const [showF2, setShowF2] = useState<boolean>(() => {
-    if (submission.showF2 !== undefined) return !!submission.showF2;
-    try {
-      const saved = localStorage.getItem('nmsa_voucher_show_f2');
-      if (saved !== null) return saved === 'true';
-    } catch (e) {}
-    return false;
-  });
+  const [showF2, setShowF2] = useState<boolean>(initialResolvedPrintCfg.includeF2);
   const [f1Verifier, setF1Verifier] = useState<'rifki' | 'nursyam'>(() => {
     if (submission.diverifikasiOleh?.toLowerCase().includes('nursyam')) return 'nursyam';
     return 'rifki';
@@ -2350,31 +2397,157 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
     }
   };
 
+  const isAttachmentCategoryVisible = (fileObj: any): boolean => {
+    if (!fileObj) return false;
+    if (activeTab === 'pengeluaran') return fileObj.isBuktiPembayaran === true;
+    if (activeTab === 'lampiran') return !fileObj.isBuktiPembayaran;
+    if (fileObj.isBuktiPembayaran) return includeBuktiBayarInAll;
+    if (fileObj.docType === 'petty_cash_report') return includePettyCashFileInAll;
+    return includeInvoiceDocsInAll;
+  };
+
   const visiblePages = renderedPages.filter(page => {
     const savedDeletedIds = submission.deletedPageIds || [];
     if (savedDeletedIds.includes(page.id) || deletedPageIds.includes(page.id)) {
       return false;
     }
     const fileObj = attachmentFiles[page.fileIndex];
-    if (activeTab === 'pengeluaran') {
-      return fileObj?.isBuktiPembayaran === true;
-    }
-    if (activeTab === 'lampiran') {
-      return !fileObj?.isBuktiPembayaran;
-    }
-    return true;
+    return isAttachmentCategoryVisible(fileObj);
   });
 
   const isSalarySubmission = (submission.jenisPengajuan || '').toLowerCase().includes('gaji') || !!submission.salaryDetails;
   const includeSalaryInBoth = isSalarySubmission && includeSalarySlipInAll;
   const includeAccurateInBoth = Boolean(accurateMappingData) && includeAccurateMappingInAll;
+  const includeSppdInBoth = Boolean(effectiveSppdRecord) && includeSppdInAll;
+  const includeCicilanInBoth = isCicilan && includeCicilanInAll;
+
+  const currentPrintConfig: Required<Omit<SubmissionPrintConfig, 'updatedAt'>> = {
+    defaultTab: activeTab,
+    includeF1: includeF1InAll,
+    includeF2: showF2,
+    layoutMode: printLayoutMode,
+    includeBuktiBayar: includeBuktiBayarInAll,
+    includeInvoiceDocs: includeInvoiceDocsInAll,
+    includePettyCashFile: includePettyCashFileInAll,
+    includeAccurateMapping: includeAccurateMappingInAll,
+    includeSalarySlip: includeSalarySlipInAll,
+    includeSppd: includeSppdInAll,
+    includeCicilan: includeCicilanInAll,
+  };
+
+  const savedEffectiveConfig = resolveEffectivePrintConfig(submission, {
+    isSharedView,
+    urlOverride: sharedPrintConfigOverride,
+  });
+  const hasUnsavedPrintConfigChanges = !isSharedView && !isPrintConfigEqual(currentPrintConfig, savedEffectiveConfig);
+  const currentPrintSummaryLabels = summarizePrintConfigLabels(currentPrintConfig, {
+    hasPettyCash: isPettyCash,
+    hasAccurateMapping: Boolean(accurateMappingData),
+    isSalary: isSalarySubmission,
+    hasSppd: Boolean(effectiveSppdRecord),
+    isCicilan,
+  });
+
+  const handleSavePrintConfigToTransaction = async () => {
+    setIsSavingPrintConfig(true);
+    try {
+      const nextCfg: SubmissionPrintConfig = {
+        ...currentPrintConfig,
+        updatedAt: new Date().toISOString(),
+      };
+      const updatedSub: Submission = {
+        ...submission,
+        showF2: nextCfg.includeF2,
+        printConfig: nextCfg,
+        updatedAt: new Date().toISOString(),
+      };
+      if (onUpdateSubmission) {
+        onUpdateSubmission(updatedSub);
+      }
+      await Promise.allSettled([
+        saveSubmissionToFirestore(
+          updatedSub,
+          activeCompanyId,
+          submission.companyName || userProfile?.companyName || 'PT Nusantara Mineral Sukses Abadi'
+        ),
+        fetch('/api/sync-submissions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ submission: updatedSub }),
+        }),
+      ]);
+      setPrintConfigNotice({ type: 'tx', text: 'Tersimpan ke transaksi & link!' });
+      setTimeout(() => setPrintConfigNotice(null), 3500);
+    } catch (err: any) {
+      alert('Gagal menyimpan pengaturan cetak: ' + (err?.message || String(err)));
+    } finally {
+      setIsSavingPrintConfig(false);
+    }
+  };
+
+  const handleSaveGlobalPrintDefault = () => {
+    saveGlobalPrintConfig(currentPrintConfig);
+    setPrintConfigNotice({ type: 'global', text: 'Disimpan sebagai default global!' });
+    setTimeout(() => setPrintConfigNotice(null), 3500);
+  };
+
+  const handleResetSubmissionPrintConfig = async () => {
+    const globalCfg = loadGlobalPrintConfig();
+    const nextResolved = resolveEffectivePrintConfig(
+      { ...submission, printConfig: undefined },
+      { isSharedView: false }
+    );
+    setIncludeF1InAll(nextResolved.includeF1);
+    setShowF2(nextResolved.includeF2);
+    setPrintLayoutMode(nextResolved.layoutMode);
+    setIncludeBuktiBayarInAll(nextResolved.includeBuktiBayar);
+    setIncludeInvoiceDocsInAll(nextResolved.includeInvoiceDocs);
+    setIncludePettyCashFileInAll(nextResolved.includePettyCashFile);
+    setIncludeSalarySlipInAll(nextResolved.includeSalarySlip);
+    setIncludeAccurateMappingInAll(nextResolved.includeAccurateMapping);
+    setIncludeSppdInAll(nextResolved.includeSppd);
+    setIncludeCicilanInAll(nextResolved.includeCicilan);
+    setActiveTab(nextResolved.defaultTab);
+
+    if (submission.printConfig) {
+      const cleanedSub: Submission = {
+        ...submission,
+        printConfig: undefined,
+        updatedAt: new Date().toISOString(),
+      };
+      if (onUpdateSubmission) onUpdateSubmission(cleanedSub);
+      Promise.allSettled([
+        saveSubmissionToFirestore(
+          cleanedSub,
+          activeCompanyId,
+          submission.companyName || userProfile?.companyName || 'PT Nusantara Mineral Sukses Abadi'
+        ),
+        fetch('/api/sync-submissions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ submission: cleanedSub }),
+        }),
+      ]).catch(() => {});
+    }
+    setPrintConfigNotice({
+      type: 'reset',
+      text: globalCfg ? 'Kembali ke default global.' : 'Kembali ke standar aplikasi.',
+    });
+    setTimeout(() => setPrintConfigNotice(null), 3000);
+  };
+
+  const showF1InCurrentView = activeTab === 'pengajuan' || (activeTab === 'both' && includeF1InAll);
+  const showF2InCurrentView = showF2 && (activeTab === 'pengajuan' || activeTab === 'both');
   const accuratePagesCount = accurateMappingData ? accurateMappingData.estimatedPages : 0;
   const salarySlipPagesCount = isSalarySubmission ? 1 : 0;
   const sppdPagesCount = effectiveSppdRecord ? 2 : 0;
   const cicilanPagesCount = isCicilan ? 1 : 0;
-  const basePagesCount = showF2 ? (printLayoutMode === 'eco_1page' ? 1 : 2) : 1;
+  const basePagesCount =
+    printLayoutMode === 'eco_1page'
+      ? (showF1InCurrentView || showF2InCurrentView ? 1 : 0)
+      : (showF1InCurrentView ? 1 : 0) + (showF2InCurrentView ? 1 : 0);
   const totalPagesCount = activeTab === 'pengajuan'
-    ? basePagesCount
+    ? (printLayoutMode === 'eco_1page' ? 1 : 1 + (showF2 ? 1 : 0))
     : activeTab === 'slip_gaji'
     ? salarySlipPagesCount
     : activeTab === 'sppd_sheet'
@@ -2385,12 +2558,12 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
     ? accuratePagesCount
     : (activeTab === 'pengeluaran' || activeTab === 'lampiran' 
         ? visiblePages.length 
-        : basePagesCount + (isCicilan ? cicilanPagesCount : 0) + (includeSalaryInBoth ? salarySlipPagesCount : 0) + (effectiveSppdRecord ? sppdPagesCount : 0) + (includeAccurateInBoth ? accuratePagesCount : 0) + visiblePages.length);
+        : basePagesCount + (includeCicilanInBoth ? cicilanPagesCount : 0) + (includeSalaryInBoth ? salarySlipPagesCount : 0) + (includeSppdInBoth ? sppdPagesCount : 0) + (includeAccurateInBoth ? accuratePagesCount : 0) + visiblePages.length);
 
-  const hasMoreAfterF1 = (activeTab === 'both' && (showF2 || isCicilan || includeSalaryInBoth || !!effectiveSppdRecord || includeAccurateInBoth || visiblePages.length > 0)) || (activeTab === 'pengajuan' && showF2);
-  const hasMoreAfterF2 = (activeTab === 'both' && (isCicilan || includeSalaryInBoth || !!effectiveSppdRecord || includeAccurateInBoth || visiblePages.length > 0));
-  const hasMoreAfterCicilan = (activeTab === 'both' && (includeSalaryInBoth || !!effectiveSppdRecord || includeAccurateInBoth || visiblePages.length > 0));
-  const hasMoreAfterSalarySlip = (activeTab === 'both' && (!!effectiveSppdRecord || includeAccurateInBoth || visiblePages.length > 0));
+  const hasMoreAfterF1 = (activeTab === 'both' && (showF2 || includeCicilanInBoth || includeSalaryInBoth || includeSppdInBoth || includeAccurateInBoth || visiblePages.length > 0)) || (activeTab === 'pengajuan' && showF2);
+  const hasMoreAfterF2 = (activeTab === 'both' && (includeCicilanInBoth || includeSalaryInBoth || includeSppdInBoth || includeAccurateInBoth || visiblePages.length > 0));
+  const hasMoreAfterCicilan = (activeTab === 'both' && (includeSalaryInBoth || includeSppdInBoth || includeAccurateInBoth || visiblePages.length > 0));
+  const hasMoreAfterSalarySlip = (activeTab === 'both' && (includeSppdInBoth || includeAccurateInBoth || visiblePages.length > 0));
   const hasMoreAfterSppd = (activeTab === 'both' && (includeAccurateInBoth || visiblePages.length > 0));
   const hasMoreAfterAccurate = (activeTab === 'both' && visiblePages.length > 0);
 
@@ -2528,9 +2701,16 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
 
                   {/* Menu Pilihan Tab Dokumen */}
                   {isTabDropdownOpen && (
-                    <div className="absolute left-0 top-full mt-1.5 w-72 bg-white rounded-2xl shadow-xl border border-stone-200 p-2 z-50 animate-in fade-in zoom-in-95 duration-100">
-                      <div className="text-[10px] font-bold text-stone-400 uppercase tracking-wider px-2.5 py-1.5 border-b border-stone-100 mb-1">
-                        Pilihan Lembar / Dokumen Cetak
+                    <div className="absolute left-0 top-full mt-1.5 w-80 max-w-[calc(100vw-2rem)] max-h-[78vh] overflow-y-auto bg-white rounded-2xl shadow-xl border border-stone-200 p-2 z-50 animate-in fade-in zoom-in-95 duration-100 text-left">
+                      <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-stone-100 mb-1">
+                        <span className="text-[10px] font-bold text-stone-400 uppercase tracking-wider">
+                          Pilihan Lembar / Dokumen Cetak
+                        </span>
+                        {submission.printConfig && (
+                          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                            Tersimpan
+                          </span>
+                        )}
                       </div>
                       <div className="space-y-1">
                         <button
@@ -2766,6 +2946,194 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                             </span>
                           </button>
                         )}
+                      </div>
+
+                      {/* PENGATURAN DEFAULT CETAK (Berlaku untuk Cetak & Link yang Dibagikan) */}
+                      <div className="mt-2 pt-2 border-t border-stone-200/80">
+                        <div className="flex items-center justify-between px-2 mb-1.5">
+                          <div className="flex items-center gap-1.5">
+                            <Settings size={12} className="text-stone-500" />
+                            <span className="text-[10px] font-bold text-stone-600 uppercase tracking-wider">
+                              Pengaturan Default Cetak
+                            </span>
+                          </div>
+                          {submission.printConfig && (
+                            <button
+                              type="button"
+                              onClick={handleResetSubmissionPrintConfig}
+                              className="text-[10px] font-semibold text-stone-400 hover:text-rose-600 transition cursor-pointer"
+                              title="Hapus pengaturan khusus transaksi ini dan kembali ke default global"
+                            >
+                              Reset
+                            </button>
+                          )}
+                        </div>
+                        <p className="text-[10px] text-stone-500 px-2 mb-2 leading-snug">
+                          Pilih halaman yang ikut dicetak pada <b>Cetak Semua</b> &amp; <b>link yang dibagikan</b>:
+                        </p>
+
+                        <div className="space-y-1 bg-stone-50/90 border border-stone-200/80 rounded-xl p-1.5">
+                          {[
+                            {
+                              key: 'f1',
+                              label: 'Formulir F1 (Bukti Kas/Bank)',
+                              checked: includeF1InAll,
+                              toggle: (v: boolean) => {
+                                setIncludeF1InAll(v);
+                                if (activeTab !== 'both') setActiveTab('both');
+                              },
+                              show: true,
+                            },
+                            {
+                              key: 'f2',
+                              label: 'Formulir F2 (Pengajuan Dana)',
+                              checked: showF2,
+                              toggle: (v: boolean) => {
+                                setShowF2(v);
+                                if (activeTab !== 'both') setActiveTab('both');
+                              },
+                              show: true,
+                            },
+                            {
+                              key: 'bb',
+                              label: 'Bukti Pembayaran / Transfer',
+                              checked: includeBuktiBayarInAll,
+                              toggle: (v: boolean) => {
+                                setIncludeBuktiBayarInAll(v);
+                                if (activeTab !== 'both') setActiveTab('both');
+                              },
+                              show: true,
+                            },
+                            {
+                              key: 'inv',
+                              label: 'Invoice / Dokumen B1',
+                              checked: includeInvoiceDocsInAll,
+                              toggle: (v: boolean) => {
+                                setIncludeInvoiceDocsInAll(v);
+                                if (activeTab !== 'both') setActiveTab('both');
+                              },
+                              show: true,
+                            },
+                            {
+                              key: 'lpj',
+                              label: 'Berkas LPJ Petty Cash',
+                              checked: includePettyCashFileInAll,
+                              toggle: (v: boolean) => {
+                                setIncludePettyCashFileInAll(v);
+                                if (activeTab !== 'both') setActiveTab('both');
+                              },
+                              show: isPettyCash || Boolean(pettyCashReportFile),
+                            },
+                            {
+                              key: 'am',
+                              label: 'Pemetaan Accurate (Opsi 2)',
+                              checked: includeAccurateMappingInAll,
+                              toggle: (v: boolean) => {
+                                setIncludeAccurateMappingInAll(v);
+                                if (activeTab !== 'both') setActiveTab('both');
+                              },
+                              show: Boolean(accurateMappingData),
+                            },
+                            {
+                              key: 'sg',
+                              label: 'Slip Gaji Karyawan',
+                              checked: includeSalarySlipInAll,
+                              toggle: (v: boolean) => {
+                                setIncludeSalarySlipInAll(v);
+                                if (activeTab !== 'both') setActiveTab('both');
+                              },
+                              show: isSalarySubmission,
+                            },
+                            {
+                              key: 'sp',
+                              label: 'SPPD & Lembar Visum',
+                              checked: includeSppdInAll,
+                              toggle: (v: boolean) => {
+                                setIncludeSppdInAll(v);
+                                if (activeTab !== 'both') setActiveTab('both');
+                              },
+                              show: Boolean(effectiveSppdRecord),
+                            },
+                            {
+                              key: 'cc',
+                              label: 'Lembar Rincian Cicilan',
+                              checked: includeCicilanInAll,
+                              toggle: (v: boolean) => {
+                                setIncludeCicilanInAll(v);
+                                if (activeTab !== 'both') setActiveTab('both');
+                              },
+                              show: isCicilan,
+                            },
+                          ]
+                            .filter((item) => item.show)
+                            .map((item) => (
+                              <label
+                                key={item.key}
+                                className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg hover:bg-white transition cursor-pointer select-none"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <span className="flex items-center gap-2 min-w-0">
+                                  <input
+                                    type="checkbox"
+                                    checked={item.checked}
+                                    onChange={(e) => item.toggle(e.target.checked)}
+                                    className="w-3.5 h-3.5 rounded border-stone-300 accent-emerald-700 cursor-pointer shrink-0"
+                                  />
+                                  <span className="text-[11px] font-semibold text-stone-800 truncate">
+                                    {item.label}
+                                  </span>
+                                </span>
+                                <span
+                                  className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full shrink-0 ${
+                                    item.checked
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'bg-stone-200 text-stone-500'
+                                  }`}
+                                >
+                                  {item.checked ? 'Ikut' : 'Lewati'}
+                                </span>
+                              </label>
+                            ))}
+                        </div>
+
+                        {printConfigNotice && (
+                          <div className="mt-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-800 flex items-center gap-1.5">
+                            <Check size={12} className="shrink-0" />
+                            <span>{printConfigNotice.text}</span>
+                          </div>
+                        )}
+
+                        {hasUnsavedPrintConfigChanges && !printConfigNotice && (
+                          <div className="mt-1.5 px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-[10px] font-semibold text-amber-800">
+                            Ada perubahan belum disimpan ke link transaksi.
+                          </div>
+                        )}
+
+                        <div className="mt-2 flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={isSavingPrintConfig}
+                            onClick={handleSavePrintConfigToTransaction}
+                            className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-[11px] font-bold transition cursor-pointer shadow-3xs"
+                            title="Simpan ke transaksi ini & sinkronkan otomatis dengan link yang dibagikan"
+                          >
+                            {isSavingPrintConfig ? (
+                              <Loader2 size={12} className="animate-spin" />
+                            ) : (
+                              <Save size={12} />
+                            )}
+                            <span>Simpan ke Link</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleSaveGlobalPrintDefault}
+                            className="flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 border border-stone-250 text-stone-800 text-[11px] font-bold transition cursor-pointer"
+                            title="Jadikan default untuk semua transaksi lain yang belum diatur khusus"
+                          >
+                            <Globe size={12} />
+                            <span>Default Global</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
                   )}
@@ -3298,11 +3666,24 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                               {file.name}
                             </a>
                           </div>
-                          {isBuktiTransfer && (
-                            <span className="inline-block mt-0.5 text-[9px] px-1 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded font-semibold">
-                              Bukti Transfer
-                            </span>
-                          )}
+                          <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                            {isBuktiTransfer && (
+                              <span className="inline-block text-[9px] px-1 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded font-semibold">
+                                Bukti Transfer
+                              </span>
+                            )}
+                            {!isBuktiTransfer && !isPettyCash && (
+                              <span className="inline-block text-[9px] px-1 bg-stone-100 text-stone-600 border border-stone-200 rounded font-semibold">
+                                Invoice / Dokumen B1
+                              </span>
+                            )}
+                            {!isAttachmentCategoryVisible(file) && (
+                              <span className="inline-flex items-center gap-0.5 text-[9px] px-1.5 bg-amber-50 text-amber-800 border border-amber-200 rounded font-bold" title="Berkas tetap aman di Drive, namun dilewati saat cetak & di link berbagi">
+                                <EyeOff size={9} />
+                                <span>Tidak Dicetak</span>
+                              </span>
+                            )}
+                          </div>
                           {isPettyCash && (
                             <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
                               <span className="inline-block text-[9px] px-1 bg-sky-50 text-sky-700 border border-sky-200 rounded font-semibold">
@@ -3578,6 +3959,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
           } catch (_) {}
         }
 
+        const encodedSharePrintCfg = encodePrintConfigToQuery(currentPrintConfig);
         const shareUrl = getVoucherShareLink(submission.id, {
           kode: submission.kode,
           transaksi: shareSlug,
@@ -3589,16 +3971,24 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
           companyId: voucherCompanyMeta.companyId,
           companyName: voucherCompanyMeta.name,
           companyLogoUrl: voucherCompanyMeta.logoUrl,
+          pc: encodedSharePrintCfg.pc,
+          pt: encodedSharePrintCfg.pt,
+          lm: encodedSharePrintCfg.lm,
           v: submission.updatedAt
         });
         const shareImageUrl = `/api/share-image?${shareParams.toString()}`;
 
-        // Ensure backend memory and persistent store has the latest submission record for share-image
+        // Ensure backend memory and persistent store has the latest submission record & printConfig for shared view
         try {
+          const syncedSub = {
+            ...submission,
+            showF2: currentPrintConfig.includeF2,
+            printConfig: currentPrintConfig,
+          };
           fetch('/api/sync-submissions', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ submission })
+            body: JSON.stringify({ submission: syncedSub })
           }).catch(() => {});
         } catch (_) {}
 
@@ -3683,6 +4073,43 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
                       </div>
                     </div>
                   </div>
+                </div>
+
+                {/* Tampilan Link Info & Sync */}
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 flex flex-col gap-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="space-y-1">
+                      <span className="block text-[10px] font-bold text-emerald-900 uppercase tracking-wider">
+                        Isi Tampilan Link Mengikuti Pengaturan Cetak
+                      </span>
+                      <div className="flex flex-wrap gap-1">
+                        {currentPrintSummaryLabels.map((lbl) => (
+                          <span
+                            key={lbl}
+                            className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white border border-emerald-250 text-emerald-900"
+                          >
+                            {lbl}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    {hasUnsavedPrintConfigChanges && (
+                      <button
+                        type="button"
+                        disabled={isSavingPrintConfig}
+                        onClick={handleSavePrintConfigToTransaction}
+                        className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[10px] font-bold cursor-pointer transition"
+                      >
+                        {isSavingPrintConfig ? <Loader2 size={11} className="animate-spin" /> : <Save size={11} />}
+                        <span>Simpan ke Server</span>
+                      </button>
+                    )}
+                  </div>
+                  {hasUnsavedPrintConfigChanges && (
+                    <p className="text-[10px] text-amber-800 font-medium leading-tight">
+                      Klik <b>Simpan ke Server</b> agar tautan yang sudah/akan dibagikan selalu memuat tampilan yang sama di semua perangkat.
+                    </p>
+                  )}
                 </div>
 
                 {/* Shareable Link Input */}
@@ -3809,7 +4236,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
           <div className="flex flex-col items-center space-y-8 print:space-y-0 print:bg-white">
             {/* ================= PAGE 1: BUKTI PENGELUARAN KAS / BANK ================= */}
             {/* ================= PAGE 1: BUKTI PENGELUARAN KAS / BANK (STANDARD 100% LAYOUT) ================= */}
-            {printLayoutMode === 'standard' && (activeTab === 'both' || activeTab === 'pengajuan') && (
+            {printLayoutMode === 'standard' && showF1InCurrentView && (
               <PageScaleWrapper isLandscape={false} isLastPage={!hasMoreAfterF1}>
                 <div className={`w-[210mm] max-w-full print:!w-full print:!max-w-full ${isUltraDenseF1 ? 'min-h-[297mm] p-[8mm] sm:p-[10mm]' : isDenseF1 ? 'min-h-[297mm] p-[10mm] sm:p-[12mm]' : 'min-h-[297mm] p-[14mm] sm:p-[15mm]'} bg-white border border-stone-250 shadow-md rounded-xl print:shadow-none print:border-none print:rounded-none print:!py-[8mm] print:!px-[12mm] print:!m-0 print:!min-h-0 print:!h-auto print:!max-h-[288mm] print:!overflow-hidden page-break flex flex-col justify-between box-border`}>
                   
@@ -3956,7 +4383,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
             )}
 
         {/* ================= PAGE 1: BUKTI PENGELUARAN KAS / BANK (COMPACT TOP LAYOUT) ================= */}
-        {printLayoutMode === 'compact_70' && (activeTab === 'both' || activeTab === 'pengajuan') && (
+        {printLayoutMode === 'compact_70' && showF1InCurrentView && (
           <PageScaleWrapper isLandscape={false} isLastPage={!hasMoreAfterF1}>
             <div className="w-[210mm] print:w-full min-h-[297mm] print:!min-h-0 print:!h-auto print:!max-h-[288mm] bg-white p-[8mm] print:!py-[8mm] print:!px-[12mm] border border-stone-250 shadow-md rounded-xl print:shadow-none print:border-none print:rounded-none page-break flex flex-col justify-between box-border overflow-hidden print:!overflow-hidden">
               
@@ -4072,7 +4499,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
         )}
 
         {/* Divider for Screen View, hidden during printing */}
-        {showF2 && (printLayoutMode === 'standard' || printLayoutMode === 'compact_70') && activeTab === 'both' && (
+        {showF1InCurrentView && showF2 && (printLayoutMode === 'standard' || printLayoutMode === 'compact_70') && activeTab === 'both' && (
           <div className="w-[210mm] border-t-2 border-dashed border-stone-300 py-2 print:hidden flex justify-center">
             <span className="text-xs bg-stone-100 text-stone-500 px-3 py-1 rounded-full font-semibold">BATAS HALAMAN CETAK (PAGE BREAK)</span>
           </div>
@@ -4302,7 +4729,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
         )}
 
         {/* ================= ECO 1-PAGE COMBINED LAYOUT (50% F1 / 50% F2) ================= */}
-        {printLayoutMode === 'eco_1page' && (activeTab === 'both' || activeTab === 'pengajuan') && (
+        {printLayoutMode === 'eco_1page' && (showF1InCurrentView || showF2InCurrentView) && (
           <PageScaleWrapper isLandscape={false} isLastPage={!hasMoreAfterF2}>
             <div className="w-[210mm] print:w-full min-h-[297mm] print:!min-h-0 print:!h-auto print:!max-h-[288mm] bg-white p-[8mm] print:!py-[8mm] print:!px-[12mm] border border-stone-250 shadow-md rounded-xl print:shadow-none print:border-none print:rounded-none page-break flex flex-col justify-between box-border overflow-hidden">
               
@@ -4508,7 +4935,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
         )}
 
         {/* ================= PAGE: LEMBAR RINCIAN PEMBAYARAN BERTAHAP / CICILAN ================= */}
-        {(activeTab === 'both' || activeTab === 'lembar_cicilan') && isCicilan && (
+        {(activeTab === 'lembar_cicilan' || (activeTab === 'both' && includeCicilanInBoth)) && isCicilan && (
           <>
             {activeTab === 'both' && (
               <div className="w-[210mm] border-t-2 border-dashed border-amber-300 py-2 print:hidden flex justify-center">
@@ -4719,7 +5146,7 @@ export const PrintDocument: React.FC<PrintDocumentProps> = ({
         })()}
 
         {/* ================= PAGE: FORMULIR SPPD RESMI & LEMBAR VISUM ================= */}
-        {(activeTab === 'both' || activeTab === 'sppd_sheet') && effectiveSppdRecord && (
+        {(activeTab === 'sppd_sheet' || (activeTab === 'both' && includeSppdInBoth)) && effectiveSppdRecord && (
           <div className="w-full flex flex-col items-center">
             {activeTab === 'both' && (
               <div className="w-[210mm] border-t-2 border-dashed border-amber-400 py-2 print:hidden flex justify-center">

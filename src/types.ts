@@ -179,6 +179,33 @@ export interface Submission {
   f1Signers?: Array<{ title: string; name: string; role: string; enabled?: boolean }>;
   f2Signers?: Array<{ title: string; name: string; role: string; enabled?: boolean }>;
   signatureStyle?: 'table' | 'line';
+  printConfig?: SubmissionPrintConfig;
+}
+
+export type PrintTabMode =
+  | 'both'
+  | 'pengajuan'
+  | 'pengeluaran'
+  | 'lampiran'
+  | 'slip_gaji'
+  | 'sppd_sheet'
+  | 'only_invoice_payment'
+  | 'lembar_cicilan'
+  | 'accurate_mapping';
+
+export interface SubmissionPrintConfig {
+  defaultTab?: PrintTabMode;
+  includeF1?: boolean;
+  includeF2?: boolean;
+  layoutMode?: 'standard' | 'compact_70' | 'eco_1page';
+  includeBuktiBayar?: boolean;
+  includeInvoiceDocs?: boolean;
+  includePettyCashFile?: boolean;
+  includeAccurateMapping?: boolean;
+  includeSalarySlip?: boolean;
+  includeSppd?: boolean;
+  includeCicilan?: boolean;
+  updatedAt?: string;
 }
 
 export interface ActivityLog {
