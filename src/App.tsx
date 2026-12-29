@@ -37,6 +37,7 @@ import { NpwpManager } from './components/NpwpManager';
 import { AccuratePettyCashMapping } from './components/AccuratePettyCashMapping';
 import { AccountMappingContainer } from './components/AccountMappingContainer';
 import { AgendaReminderBanner } from './components/AgendaReminderBanner';
+import { AgendaManager } from './components/AgendaManager';
 import { GeneralLedger } from './components/GeneralLedger';
 import { WhatsAppBaileysModal } from './components/WhatsAppBaileysModal';
 import { LiveClock } from './components/LiveClock';
@@ -172,7 +173,7 @@ import { loadAttendanceFromFirestore, loadWorkersFromFirestore, mergeWorkerLists
 
 import { CleanFirestoreModal } from './components/CleanFirestoreModal';
 import { DriveDeduplicateModal } from './components/DriveDeduplicateModal';
-import { Database, FileText, CheckSquare, ShieldCheck, Heart, Cloud, Loader2, ArrowRight, ArrowLeftRight, LogIn, Printer, Users, Receipt, FileSpreadsheet, ChevronDown, LogOut, LayoutGrid, Settings, Check, Coins, History, AlertCircle, X, Briefcase, Layers, Calendar, CalendarClock, MessageSquare, Bot, BookOpen, Wrench, Building2, Plus, HandCoins, ExternalLink, RefreshCw, FolderSync, Trash2 } from 'lucide-react';
+import { Database, FileText, CheckSquare, ShieldCheck, Heart, Cloud, Loader2, ArrowRight, ArrowLeftRight, LogIn, Printer, Users, Receipt, FileSpreadsheet, ChevronDown, LogOut, LayoutGrid, Settings, Check, Coins, History, AlertCircle, X, Briefcase, Layers, Calendar, CalendarClock, CalendarDays, MessageSquare, Bot, BookOpen, Wrench, Building2, Plus, HandCoins, ExternalLink, RefreshCw, FolderSync, Trash2 } from 'lucide-react';
 
 export default function App() {
   const [theme, setTheme] = useState<AppTheme>(() => {
@@ -5123,11 +5124,33 @@ export default function App() {
                 <LiveClock variant="badge" className="hidden sm:inline-flex min-w-0 max-w-[160px] sm:max-w-[220px]" />
               )}
 
-              {/* Direct Dedicated Button: Bulanan & Agenda Pengingat */}
+              {/* Direct Dedicated Button: Kalender & Rekap Aktivitas (Standalone) */}
+              <button
+                type="button"
+                onClick={() => setView(view === 'agenda' ? 'list' : 'agenda')}
+                className={`relative flex items-center gap-1.5 py-1.5 px-3 rounded-xl border transition cursor-pointer shadow-3xs text-xs font-bold font-sans whitespace-nowrap shrink-0 ${
+                  view === 'agenda'
+                    ? 'bg-amber-500 text-stone-950 border-amber-600'
+                    : agendaDueCount > 0
+                    ? 'bg-rose-50 hover:bg-rose-100 border-rose-300 text-rose-900'
+                    : 'bg-stone-50 hover:bg-stone-100 border-stone-200 text-stone-800'
+                }`}
+                title={`Kalender & Rekap Aktivitas (${agendaDueCount} agenda jatuh tempo)`}
+              >
+                <CalendarDays size={14} className={view === 'agenda' ? 'text-stone-950' : agendaDueCount > 0 ? 'text-rose-600' : 'text-emerald-600'} />
+                <span className="hidden lg:inline">Kalender</span>
+                {agendaDueCount > 0 && (
+                  <span className="inline-flex h-4 min-w-[16px] px-1 items-center justify-center rounded-full bg-rose-600 text-[10px] font-mono font-bold text-white tabular-nums">
+                    {agendaDueCount}
+                  </span>
+                )}
+              </button>
+
+              {/* Direct Dedicated Button: Bulanan & Pajak DJP */}
               {(() => {
-                const totalBulananBadge = pendingMonthlySummary.pendingCount + pendingBupotDjpCount + agendaDueCount;
-                const hasUrgent = pendingMonthlySummary.overdueCount > 0 || pendingBupotDjpCount > 0 || agendaDueCount > 0;
-                const isBulananActive = view === 'bulanan' || view === 'agenda';
+                const totalBulananBadge = pendingMonthlySummary.pendingCount + pendingBupotDjpCount;
+                const hasUrgent = pendingMonthlySummary.overdueCount > 0 || pendingBupotDjpCount > 0;
+                const isBulananActive = view === 'bulanan';
                 return (
                   <button
                     type="button"
@@ -5142,7 +5165,7 @@ export default function App() {
                         ? 'bg-rose-50 hover:bg-rose-100 border-rose-300 text-rose-900'
                         : 'bg-stone-50 hover:bg-stone-100 border-stone-200 text-stone-800'
                     }`}
-                    title={`Transaksi Bulanan (${pendingMonthlySummary.pendingCount} belum bayar), Wajib Bukti Potong DJP < Tgl 5 (${pendingBupotDjpCount}), & Agenda Kerja (${agendaDueCount} jatuh tempo)`}
+                    title={`Transaksi Bulanan (${pendingMonthlySummary.pendingCount} belum bayar) & Wajib Bukti Potong DJP < Tgl 5 (${pendingBupotDjpCount})`}
                   >
                     <CalendarClock size={14} className={isBulananActive ? 'text-stone-950' : hasUrgent ? 'text-rose-600' : 'text-amber-600'} />
                     <span className="hidden lg:inline">Bulanan</span>
@@ -5756,8 +5779,8 @@ export default function App() {
           />
         )}
 
-        {/* VIEW 14: Modul Jadwal Bulanan & Pengingat Agenda (Terpadu) */}
-        {(view === 'bulanan' || view === 'agenda') && (
+        {/* VIEW 14: Modul Jadwal Bulanan & Pajak DJP */}
+        {view === 'bulanan' && (
           <MonthlyTransactionsManager
             items={monthlyTransactions}
             submissions={submissions}
@@ -5797,6 +5820,7 @@ export default function App() {
               } catch (_) {}
             }}
             onOpenPph23View={() => setView('pph23')}
+            onOpenCalendar={() => setView('agenda')}
             onBackToList={() => setView('list')}
             agendaItems={agendaItems}
             onSaveAgendaItems={handleSaveAgendaItems}
@@ -5809,8 +5833,54 @@ export default function App() {
             onSavePph23Classification={handleSavePph23Classification}
             pph23CacheMeta={pph23CacheMeta}
             onRefreshPph23FromFirebase={handleRefreshPph23FromFirebase}
-            initialSubTab={view === 'agenda' ? 'all' : bulananInitialTab}
+            initialSubTab={bulananInitialTab}
             onSubTabChange={(tab) => setBulananInitialTab(tab)}
+          />
+        )}
+
+        {/* VIEW 14B: Menu Mandiri Kalender & Rekap Aktivitas Harian */}
+        {view === 'agenda' && (
+          <AgendaManager
+            agendaItems={agendaItems}
+            onSaveAgendaItems={handleSaveAgendaItems}
+            submissions={submissions}
+            npwpRecords={npwpRecords}
+            onSaveNpwpRecords={handleSaveNpwpRecords}
+            userProfile={userProfile}
+            onOpenSubmissionForPrint={(sub) => {
+              setActiveSubmission(sub);
+              setPrintInitialTab('both');
+              setPreviousView('agenda');
+              setView('print', { preservePrevious: true });
+            }}
+            onUnmarkSpecialTransaction={async (subIdOrKode) => {
+              const target = submissions.find((s) => s.id === subIdOrKode || s.kode === subIdOrKode);
+              if (!target || !target.specialAgendaReminder) return;
+              const updated = {
+                ...target,
+                specialAgendaReminder: false,
+                agendaItemId: undefined,
+                updatedAt: new Date().toISOString(),
+              };
+              const updatedList = submissions.map((s) => (s.id === updated.id ? updated : s));
+              saveSubmissionsToStorage(updatedList);
+              if (isFirebaseConfigured()) {
+                try {
+                  await saveSubmissionToFirestore(updated, userProfile?.companyId, userProfile?.companyName);
+                } catch {}
+              }
+              try {
+                fetch('/api/sync-submissions', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ submission: updated }),
+                }).catch(() => {});
+              } catch (_) {}
+            }}
+            onOpenAbsen={() => setView('absen')}
+            onOpenCuti={() => setView('cuti')}
+            onBackToDashboard={() => setView('list')}
+            onClose={() => setView('list')}
           />
         )}
 

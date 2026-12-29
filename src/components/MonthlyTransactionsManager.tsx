@@ -35,7 +35,6 @@ import {
   isExplicitBuktiPotongInvoice,
   isInvoiceDjpReported,
 } from '../utils/agendaTaxSync';
-import { AgendaManager } from './AgendaManager';
 import { CoretaxVoucherViewerModal } from './CoretaxVoucherViewerModal';
 import { BupotExemptCompaniesModal } from './BupotExemptCompaniesModal';
 import { calculateInvoiceDpp } from './Pph23BupotRecap';
@@ -81,6 +80,7 @@ interface MonthlyTransactionsManagerProps {
   onUploadPaymentProof?: (submission: Submission) => void;
   onUpdateSubmission?: (submission: Submission) => Promise<void> | void;
   onOpenPph23View?: () => void;
+  onOpenCalendar?: () => void;
   onBackToList: () => void;
   agendaItems?: AgendaItem[];
   onSaveAgendaItems?: (items: AgendaItem[]) => void;
@@ -155,6 +155,7 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
   onUploadPaymentProof,
   onUpdateSubmission,
   onOpenPph23View,
+  onOpenCalendar,
   onBackToList,
   agendaItems = [],
   onSaveAgendaItems,
@@ -171,11 +172,10 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
   onSubTabChange,
 }) => {
   const today = useMemo(() => getJakartaTodayParts(), []);
-  const [activeSubTab, setActiveSubTab] = useState<'all' | 'recurring' | 'bupot_djp' | 'agenda'>(initialSubTab || 'all');
+  const [activeSubTab, setActiveSubTab] = useState<'all' | 'recurring' | 'bupot_djp' | 'agenda'>(initialSubTab === 'agenda' ? 'all' : (initialSubTab || 'all'));
   const [selectedMonth, setSelectedMonth] = useState<string>(today.monthKey);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'executed' | 'overdue' | 'paused'>('all');
-  const [agendaAddTrigger, setAgendaAddTrigger] = useState(0);
   const [coretaxPreviewSub, setCoretaxPreviewSub] = useState<Submission | null>(null);
 
   // States for DJP Bukti Potong (< Tgl 5)
@@ -928,11 +928,10 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
     }
   };
 
-  const totalActionNeeded = stats.pendingCount + bupotStats.pending + agendaStats.dueOrOverdueCount;
-  const totalOverdueCombined = stats.overdueCount + bupotStats.overdue + agendaStats.overdueCount;
+  const totalActionNeeded = stats.pendingCount + bupotStats.pending;
+  const totalOverdueCombined = stats.overdueCount + bupotStats.overdue;
   const showRecurring = activeSubTab === 'all' || activeSubTab === 'recurring';
   const showBupotDjp = activeSubTab === 'all' || activeSubTab === 'bupot_djp';
-  const showAgenda = (activeSubTab === 'all' || activeSubTab === 'agenda') && Boolean(onSaveAgendaItems);
 
   return (
     <div className="space-y-6 font-sans">
@@ -951,14 +950,14 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
               </button>
               <span className="inline-flex items-center gap-1 text-[11px] font-mono font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-xl">
                 <Repeat size={12} />
-                Pusat Pantau Terpadu · Bulanan, Pajak DJP &amp; Agenda
+                Pusat Pantau Terpadu · Bulanan &amp; Pajak DJP
               </span>
             </div>
             <h2 className="text-xl sm:text-2xl font-black text-stone-900 tracking-tight font-display">
-              Jadwal Bulanan, Pajak DJP &amp; Pengingat Agenda
+              Jadwal Bulanan &amp; Pajak DJP
             </h2>
             <p className="text-xs sm:text-sm text-stone-500 max-w-3xl">
-              Seluruh kewajiban transaksi rutin (<strong className="text-stone-800">&lt; Tgl 15</strong>), wajib buat &amp; lapor Bukti Potong DJP (<strong className="text-rose-700">&lt; Tgl 5 bulan berikutnya</strong>), dan agenda kerja terpantau langsung dalam satu layar.
+              Seluruh kewajiban transaksi rutin (<strong className="text-stone-800">&lt; Tgl 15</strong>) dan wajib buat &amp; lapor Bukti Potong DJP (<strong className="text-rose-700">&lt; Tgl 5 bulan berikutnya</strong>) terpantau dalam satu layar. Kalender &amp; Agenda kini tersedia di menu <strong className="text-stone-800">Kalender</strong> tersendiri.
             </p>
           </div>
 
@@ -1005,19 +1004,15 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
               <span>Tambah Bulanan</span>
             </button>
 
-            {onSaveAgendaItems && (
+            {onOpenCalendar && (
               <button
                 type="button"
-                onClick={() => {
-                  if (activeSubTab !== 'all' && activeSubTab !== 'agenda') {
-                    handleSwitchSubTab('all');
-                  }
-                  setTimeout(() => setAgendaAddTrigger((c) => c + 1), 0);
-                }}
+                onClick={onOpenCalendar}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white font-black text-xs shadow-3xs transition cursor-pointer"
+                title="Buka Menu Kalender & Rekap Aktivitas Harian"
               >
-                <Plus size={15} />
-                <span>Tambah Agenda</span>
+                <CalendarDays size={15} />
+                <span>Buka Kalender</span>
               </button>
             )}
           </div>
@@ -1095,36 +1090,11 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
             )}
           </button>
 
-          {onSaveAgendaItems && (
-            <button
-              type="button"
-              onClick={() => handleSwitchSubTab('agenda')}
-              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer border ${
-                activeSubTab === 'agenda'
-                  ? 'bg-amber-500 text-stone-950 border-amber-600 shadow-3xs font-black'
-                  : 'bg-stone-50 hover:bg-stone-100 text-stone-700 border-stone-200'
-              }`}
-            >
-              <CalendarDays size={14} />
-              <span>Agenda &amp; Tugas Kerja</span>
-              {agendaStats.activeCount > 0 && (
-                <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold tabular-nums ${
-                  activeSubTab === 'agenda'
-                    ? 'bg-stone-950 text-amber-300'
-                    : agendaStats.dueOrOverdueCount > 0
-                    ? 'bg-rose-600 text-white'
-                    : 'bg-stone-200 text-stone-800'
-                }`}>
-                  {agendaStats.activeCount}
-                </span>
-              )}
-            </button>
-          )}
         </div>
       </div>
 
       {/* Unified Top KPI Overview Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 print:hidden">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4 print:hidden">
         <div className={`rounded-2xl border p-4 shadow-3xs ${totalActionNeeded > 0 ? 'bg-rose-50/70 border-rose-200' : 'bg-white border-emerald-200'}`}>
           <div className={`text-[11px] font-mono font-bold uppercase tracking-wider ${totalActionNeeded > 0 ? 'text-rose-800' : 'text-emerald-700'}`}>
             Perlu Dipantau Sekarang
@@ -1138,7 +1108,7 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
             </span>
           </div>
           <div className="mt-1 text-[11px] text-stone-500 truncate">
-            Gabungan Bulanan, Bupot DJP &amp; Agenda
+            Gabungan Rutin Bulanan &amp; Bupot DJP
           </div>
         </div>
 
@@ -1186,27 +1156,6 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
             {bupotPeriodFilter === 'ALL'
               ? 'Semua Bulan · Seluruh Invoice wajib lapor Coretax'
               : `Masa Pajak ${formatMonthKeyIndonesian(bupotPeriodFilter)} · Wajib lapor Coretax`}
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => scrollToSection('section-agenda', 'agenda')}
-          className="text-left bg-white hover:border-amber-400 rounded-2xl border border-stone-200 p-4 shadow-3xs transition cursor-pointer"
-        >
-          <div className="text-[11px] font-mono font-bold text-stone-700 uppercase tracking-wider">
-            Agenda &amp; Pengingat Tugas
-          </div>
-          <div className="mt-2 flex items-baseline justify-between gap-2">
-            <span className="text-2xl sm:text-3xl font-black text-stone-900 tabular-nums">
-              {agendaStats.activeCount}
-            </span>
-            <span className={`text-[11px] font-mono font-bold ${agendaStats.dueOrOverdueCount > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
-              {agendaStats.dueOrOverdueCount > 0 ? `${agendaStats.dueOrOverdueCount} Jatuh Tempo` : `${agendaStats.completedCount} Selesai`}
-            </span>
-          </div>
-          <div className="mt-1 text-[11px] text-stone-500 truncate">
-            Tugas manual &amp; transaksi khusus ditandai
           </div>
         </button>
       </div>
@@ -2234,37 +2183,7 @@ export const MonthlyTransactionsManager: React.FC<MonthlyTransactionsManagerProp
         </section>
       )}
 
-      {/* SECTION 3: AGENDA & PENGINGAT TUGAS KERJA */}
-      {showAgenda && onSaveAgendaItems && (
-        <section id="section-agenda">
-          <AgendaManager
-            embedded
-            hideKpiStrip
-            defaultTab="all_active"
-            coveredBupotPeriods={bupotAvailablePeriods}
-            externalAddTrigger={agendaAddTrigger}
-            agendaItems={agendaItems}
-            onSaveAgendaItems={onSaveAgendaItems}
-            submissions={submissions}
-            npwpRecords={npwpRecords}
-            onSaveNpwpRecords={onSaveNpwpRecords}
-            userProfile={userProfile}
-            onOpenSubmissionForPrint={onViewVoucher}
-            onUnmarkSpecialTransaction={async (subIdOrKode) => {
-              if (!onUpdateSubmission) return;
-              const target = submissions.find((s) => s.id === subIdOrKode || s.kode === subIdOrKode);
-              if (!target || !target.specialAgendaReminder) return;
-              await onUpdateSubmission({
-                ...target,
-                specialAgendaReminder: false,
-                agendaItemId: undefined,
-                updatedAt: new Date().toISOString(),
-              });
-            }}
-            onClose={onBackToList}
-          />
-        </section>
-      )}
+      {/* Agenda / Kalender kini berdiri sebagai menu mandiri ('agenda') */}
 
       {/* Modal: Add / Edit Recurring Monthly Transaction */}
       {isFormOpen && (

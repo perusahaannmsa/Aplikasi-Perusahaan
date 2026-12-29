@@ -7,6 +7,7 @@ import {
   Briefcase,
   CalendarCheck,
   CalendarClock,
+  CalendarDays,
   Cloud,
   Database,
   ExternalLink,
@@ -96,15 +97,26 @@ export const MenuAlatView: React.FC<MenuAlatViewProps> = ({
         onClick: () => onNavigateView('list'),
       },
       {
+        id: 'kalender',
+        group: 'keuangan',
+        title: 'Kalender & Rekap Aktivitas',
+        description: 'Tanggalan mandiri merekap libur nasional, absen & jadwal cuti karyawan, transaksi harian, serta agenda.',
+        tag: 'Kalender',
+        badgeCount: agendaDueCount,
+        icon: <CalendarDays size={18} />,
+        accentBg: agendaDueCount > 0 ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800',
+        onClick: () => onNavigateView('agenda'),
+      },
+      {
         id: 'bulanan',
         group: 'keuangan',
-        title: 'Transaksi Bulanan & Agenda Kerja',
-        description: 'Deteksi tagihan rutin sebelum Tgl 15, wajib Bukti Potong DJP < Tgl 5, dan pengingat agenda.',
+        title: 'Transaksi Bulanan & Pajak DJP',
+        description: 'Deteksi tagihan rutin sebelum Tgl 15 dan wajib Bukti Potong DJP < Tgl 5.',
         tag: 'Jadwal & Pajak',
-        badgeCount: pendingMonthlySummary.pendingCount + pendingBupotDjpCount + agendaDueCount,
+        badgeCount: pendingMonthlySummary.pendingCount + pendingBupotDjpCount,
         icon: <CalendarClock size={18} />,
         accentBg:
-          pendingMonthlySummary.overdueCount > 0 || pendingBupotDjpCount > 0 || agendaDueCount > 0
+          pendingMonthlySummary.overdueCount > 0 || pendingBupotDjpCount > 0
             ? 'bg-rose-100 text-rose-800'
             : 'bg-amber-100 text-amber-800',
         onClick: () => onNavigateView('bulanan'),
