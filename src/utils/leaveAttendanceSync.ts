@@ -512,3 +512,276 @@ export const computeAnnualLeaveSummary = (params: {
     clampedRemaining,
   };
 };
+
+export const INDONESIAN_MONTH_NAMES = [
+  'Januari',
+  'Februari',
+  'Maret',
+  'April',
+  'Mei',
+  'Juni',
+  'Juli',
+  'Agustus',
+  'September',
+  'Oktober',
+  'November',
+  'Desember',
+] as const;
+
+export const INDONESIAN_MONTH_SHORT = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'Mei',
+  'Jun',
+  'Jul',
+  'Agu',
+  'Sep',
+  'Okt',
+  'Nov',
+  'Des',
+] as const;
+
+export interface ManualAttendanceLeaveEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  month: number; // 1..12
+  year: string;
+  workerId: string;
+  workerName: string;
+  role: string;
+  division: string;
+  kind: 'cuti' | 'alfa';
+  rawStatus: string;
+  reason: string;
+  hasFormalLetter: boolean;
+  formalLetterNo?: string;
+}
+
+export interface MonthlyEmployeeLeaveRecap {
+  workerId: string;
+  workerName: string;
+  role: string;
+  division: string;
+  cutiByMonth: number[]; // index 0..11
+  alfaByMonth: number[]; // index 0..11
+  totalManualCuti: number; // all Cuti marked in manual attendance (incl. covered)
+  totalUncoveredCuti: number; // Cuti marked in manual attendance without formal letter
+  totalAlfa: number;
+  totalFormalLeaveDays: number;
+  totalUsed: number;
+  remaining: number;
+  quota: number;
+}
+
+export interface ManualAttendanceLeaveData {
+  availableYears: string[];
+  entries: ManualAttendanceLeaveEntry[];
+  employeeRecaps: MonthlyEmployeeLeaveRecap[];
+}
+
+/**
+ * Mengumpulkan seluruh catatan `Cuti` (dan `Alfa/Alpa`) dari Absensi Harian manual
+ * untuk tahun terpilih, lengkap dengan pengelompokan per bulan dan per karyawan.
+ * Tanda `-`, kosong, atau `Absen` biasa tidak dihitung.
+ */
+export const collectManualAttendanceLeaveData = (params: {
+  year: string;
+  workers: Worker[];
+  attendanceRecords: AttendanceRecord[];
+  leaveLetters: EmployeeLeaveLetter[];
+  quota?: number;
+  todayIso?: string;
+}): ManualAttendanceLeaveData => {
+  const {
+    year,
+    workers = [],
+    attendanceRecords = [],
+    leaveLetters = [],
+    quota = DEFAULT_ANNUAL_LEAVE_QUOTA,
+    todayIso = getJakartaTodayIso(),
+  } = params;
+
+  const yearSet = new Set<string>([todayIso.slice(0, 4), year]);
+  attendanceRecords.forEach((rec) => {
+    if (!rec) return;
+    Object.keys(rec.customStatus || {}).forEach((d) => {
+      if (/^\d{4}-\d{2}-\d{2}$/.test(d)) yearSet.add(d.slice(0, 4));
+    });
+    Object.keys(rec.attendance || {}).forEach((d) => {
+      if (/^\d{4}-\d{2}-\d{2}$/.test(d)) yearSet.add(d.slice(0, 4));
+    });
+  });
+  leaveLetters.forEach((l) => {
+    const ref = l?.tanggalMulai || l?.tanggalSurat || '';
+    if (/^\d{4}/.test(ref)) yearSet.add(ref.slice(0, 4));
+  });
+  const availableYears = Array.from(yearSet)
+    .filter((y) => /^\d{4}$/.test(y))
+    .sort((a, b) => b.localeCompare(a));
+
+  // Build map of approved formal leave dates per normalized employee name
+  const coveredDateToLetterNo = new Map<string, string>();
+  leaveLetters.forEach((l) => {
+    if (!isLeaveLetterCountedAsUsed(l)) return;
+    const normName = normalizePersonName(l.namaKaryawan || '');
+    if (!normName) return;
+    const expanded = expandDateRangeYmd(l.tanggalMulai, l.tanggalSelesai);
+    expanded.forEach((d) => {
+      if (d.startsWith(`${year}-`)) {
+        coveredDateToLetterNo.set(`${normName}__${d}`, l.nomorSurat || 'Surat Cuti');
+      }
+    });
+  });
+
+  // Index HO workers by id and normalized name
+  const workerById = new Map<string, Worker>();
+  const workerByNormName = new Map<string, Worker>();
+  workers.forEach((w) => {
+    if (!w) return;
+    if (w.id) workerById.set(String(w.id).trim(), w);
+    if (w.name) workerByNormName.set(normalizePersonName(w.name), w);
+  });
+
+  const entries: ManualAttendanceLeaveEntry[] = [];
+  const seenKeys = new Set<string>();
+
+  attendanceRecords.forEach((rec) => {
+    if (!rec) return;
+    const recId = String(rec.workerId || '').trim();
+    const matchedWorker =
+      workerById.get(recId) ||
+      (rec.workerName ? workerByNormName.get(normalizePersonName(rec.workerName)) : undefined);
+    const workerName = (matchedWorker?.name || rec.workerName || recId || '').trim();
+    if (!workerName) return;
+    const normName = normalizePersonName(workerName);
+    const role = matchedWorker?.role && matchedWorker.role !== 'Karyawan' ? matchedWorker.role : '';
+    const division = matchedWorker?.division || '';
+    const deactivatedDate =
+      matchedWorker?.deactivatedDate && /^\d{4}-\d{2}-\d{2}$/.test(matchedWorker.deactivatedDate)
+        ? matchedWorker.deactivatedDate
+        : null;
+
+    Object.entries(rec.customStatus || {}).forEach(([d, rawVal]) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return;
+      if (!d.startsWith(`${year}-`)) return;
+      if (isHolidayOrWeekend(d)) return;
+      if (deactivatedDate && d >= deactivatedDate) return;
+      if (rec.attendance?.[d] === true) return;
+
+      const statusStr = String(rawVal || '').trim();
+      const statusLower = statusStr.toLowerCase();
+      if (isDashOrEmptyStatus(statusStr)) return;
+
+      let kind: 'cuti' | 'alfa' | null = null;
+      if (statusLower === 'cuti') {
+        kind = 'cuti';
+      } else if (isExplicitUnexcusedStatus(statusStr)) {
+        kind = 'alfa';
+      }
+      if (!kind) return;
+
+      const dedupeKey = `${normName}__${d}`;
+      if (seenKeys.has(dedupeKey)) return;
+      seenKeys.add(dedupeKey);
+
+      const formalNo = coveredDateToLetterNo.get(dedupeKey);
+      const monthNum = parseInt(d.slice(5, 7), 10) || 1;
+      entries.push({
+        id: `manual_${recId || normName}_${d}`,
+        date: d,
+        month: monthNum,
+        year,
+        workerId: matchedWorker?.id || recId,
+        workerName,
+        role,
+        division,
+        kind,
+        rawStatus: statusStr,
+        reason: String(rec.reasons?.[d] || '').trim(),
+        hasFormalLetter: Boolean(formalNo),
+        formalLetterNo: formalNo,
+      });
+    });
+  });
+
+  // Sort newest date first, then by worker name
+  entries.sort((a, b) => {
+    const dc = b.date.localeCompare(a.date);
+    if (dc !== 0) return dc;
+    return a.workerName.localeCompare(b.workerName, 'id');
+  });
+
+  // Build per-employee recap (all active HO workers + any extra worker appearing in entries)
+  const recapMap = new Map<string, MonthlyEmployeeLeaveRecap>();
+
+  const ensureRecap = (worker: Worker | undefined, fallbackId: string, fallbackName: string, fallbackRole: string, fallbackDiv: string) => {
+    const name = (worker?.name || fallbackName || fallbackId).trim();
+    const norm = normalizePersonName(name);
+    if (!norm) return null;
+    if (!recapMap.has(norm)) {
+      const summary = computeAnnualLeaveSummary({
+        worker: worker || null,
+        workerName: name,
+        year,
+        quota,
+        requestDays: 0,
+        leaveLetters,
+        attendanceRecords,
+        todayIso,
+      });
+      recapMap.set(norm, {
+        workerId: worker?.id || fallbackId,
+        workerName: name,
+        role: (worker?.role && worker.role !== 'Karyawan' ? worker.role : fallbackRole) || '',
+        division: worker?.division || fallbackDiv || '',
+        cutiByMonth: Array(12).fill(0),
+        alfaByMonth: Array(12).fill(0),
+        totalManualCuti: 0,
+        totalUncoveredCuti: 0,
+        totalAlfa: 0,
+        totalFormalLeaveDays: summary.usedLeaveDays,
+        totalUsed:
+          summary.usedLeaveDays +
+          summary.manualCutiAbsenDays +
+          summary.absenTanpaKeteranganDays,
+        remaining: summary.rawRemaining,
+        quota: summary.quota,
+      });
+    }
+    return recapMap.get(norm)!;
+  };
+
+  workers.forEach((w) => {
+    if (!w || !w.name) return;
+    ensureRecap(w, w.id, w.name, w.role || '', w.division || '');
+  });
+
+  entries.forEach((entry) => {
+    const w = workerById.get(entry.workerId) || workerByNormName.get(normalizePersonName(entry.workerName));
+    const recap = ensureRecap(w, entry.workerId, entry.workerName, entry.role, entry.division);
+    if (!recap) return;
+    const mIdx = Math.max(0, Math.min(11, entry.month - 1));
+    if (entry.kind === 'cuti') {
+      recap.cutiByMonth[mIdx] += 1;
+      recap.totalManualCuti += 1;
+      if (!entry.hasFormalLetter) recap.totalUncoveredCuti += 1;
+    } else {
+      recap.alfaByMonth[mIdx] += 1;
+      recap.totalAlfa += 1;
+    }
+  });
+
+  const employeeRecaps = Array.from(recapMap.values()).sort((a, b) => {
+    const diff = b.totalManualCuti + b.totalAlfa - (a.totalManualCuti + a.totalAlfa);
+    if (diff !== 0) return diff;
+    return a.workerName.localeCompare(b.workerName, 'id');
+  });
+
+  return {
+    availableYears,
+    entries,
+    employeeRecaps,
+  };
+};

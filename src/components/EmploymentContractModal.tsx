@@ -11,10 +11,12 @@ import {
   Lock,
   Loader2,
   FileSignature,
+  Download,
 } from 'lucide-react';
 import { EmployeePrivateProfile, Worker } from '../types';
 import { apiFetch } from '../utils/backendApi';
 import { getFirebaseAuthIdToken } from '../firebase';
+import { exportPkwtToDocx, exportPkwtToPdf } from '../utils/pkwtExport';
 
 interface EmploymentContractModalProps {
   isOpen: boolean;
@@ -205,7 +207,7 @@ function createEmptyForm(): ContractFormData {
     alamatKtp: '',
     phoneNumber: '',
     tempatPenerimaan: 'Jakarta',
-    durasiKontrak: '6 bulan',
+    durasiKontrak: '',
     tanggalMulai: '',
     tanggalSelesai: '',
     posisi: '',
@@ -237,6 +239,42 @@ function extractMonthsFromDuration(durasi: string): number {
   return val;
 }
 
+function computeDurationLabel(startYmd: string, endYmd: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startYmd) || !/^\d{4}-\d{2}-\d{2}$/.test(endYmd)) {
+    return '';
+  }
+  const [sy, sm, sd] = startYmd.split('-').map(Number);
+  const [ey, em, ed] = endYmd.split('-').map(Number);
+  const start = new Date(sy, sm - 1, sd);
+  const end = new Date(ey, em - 1, ed);
+  if (isNaN(start.getTime()) || isNaN(end.getTime()) || end < start) return '';
+
+  // Inclusive end (+1 day) so 01 Jan - 30 Jun = exact 6 months, 01 Jan - 31 Dec = exact 1 year
+  const endPlusOne = new Date(ey, em - 1, ed + 1);
+  let months =
+    (endPlusOne.getFullYear() - start.getFullYear()) * 12 +
+    (endPlusOne.getMonth() - start.getMonth());
+  let anchor = new Date(start.getFullYear(), start.getMonth() + months, start.getDate());
+  if (anchor > endPlusOne) {
+    months -= 1;
+    anchor = new Date(start.getFullYear(), start.getMonth() + months, start.getDate());
+  }
+  const remainingDays = Math.round(
+    (endPlusOne.getTime() - anchor.getTime()) / (1000 * 60 * 60 * 24)
+  );
+
+  if (months > 0 && remainingDays === 0) {
+    if (months % 12 === 0) return `${months / 12} tahun`;
+    return `${months} bulan`;
+  }
+  if (months > 0 && remainingDays > 0) {
+    return `${months} bulan ${remainingDays} hari`;
+  }
+  const totalDays =
+    Math.round((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)) + 1;
+  return `${totalDays} hari`;
+}
+
 export const EmploymentContractModal: React.FC<EmploymentContractModalProps> = ({
   isOpen,
   initialWorker,
@@ -250,6 +288,7 @@ export const EmploymentContractModal: React.FC<EmploymentContractModalProps> = (
   const [privateNotice, setPrivateNotice] = useState('');
   const [zoom, setZoom] = useState<number>(0.72);
   const [isBlankMode, setIsBlankMode] = useState(false);
+  const [isExportingDocx, setIsExportingDocx] = useState(false);
   const previewContainerRef = useRef<HTMLDivElement>(null);
 
   const loadWorkerIntoContract = async (worker: Worker | null) => {
@@ -300,18 +339,24 @@ export const EmploymentContractModal: React.FC<EmploymentContractModalProps> = (
       const p: EmployeePrivateProfile | null = data?.profile || null;
       if (p) {
         const startDate = p.tanggalMasuk || '';
-        const endDate = startDate ? addMonthsMinusOneDay(startDate, 6) : '';
-        setForm((prev) => ({
-          ...prev,
-          jenisKelamin: normalizeGenderDisplay(p.jenisKelamin),
-          noKtp: p.nikKtp || '',
-          tempatLahir: p.tempatLahir || '',
-          tanggalLahir: p.tanggalLahir || '',
-          alamatKtp: p.alamatKtp || p.alamatDomisili || '',
-          tanggalMulai: startDate || prev.tanggalMulai,
-          tanggalSelesai: endDate || prev.tanggalSelesai,
-          gajiPokok: Number(p.gajiPokok) || 0,
-        }));
+        setForm((prev) => {
+          const nextStart = startDate || prev.tanggalMulai;
+          const nextEnd = prev.tanggalSelesai;
+          const autoDurasi =
+            nextStart && nextEnd ? computeDurationLabel(nextStart, nextEnd) : '';
+          return {
+            ...prev,
+            jenisKelamin: normalizeGenderDisplay(p.jenisKelamin),
+            noKtp: p.nikKtp || '',
+            tempatLahir: p.tempatLahir || '',
+            tanggalLahir: p.tanggalLahir || '',
+            alamatKtp: p.alamatKtp || p.alamatDomisili || '',
+            tanggalMulai: nextStart,
+            tanggalSelesai: nextEnd,
+            durasiKontrak: autoDurasi,
+            gajiPokok: Number(p.gajiPokok) || 0,
+          };
+        });
         setPrivateNotice('Data diri & gaji otomatis dimuat dari server privat.');
       } else {
         setPrivateNotice(
@@ -337,7 +382,20 @@ export const EmploymentContractModal: React.FC<EmploymentContractModalProps> = (
   const updateField = <K extends keyof ContractFormData>(key: K, val: ContractFormData[K]) => {
     setForm((prev) => {
       const next = { ...prev, [key]: val };
-      if (key === 'tanggalMulai' || key === 'durasiKontrak') {
+      if (key === 'tanggalMulai' || key === 'tanggalSelesai') {
+        if (next.tanggalMulai && next.tanggalSelesai) {
+          next.durasiKontrak = computeDurationLabel(next.tanggalMulai, next.tanggalSelesai);
+        } else if (key === 'tanggalMulai' && next.tanggalMulai && prev.durasiKontrak.trim()) {
+          const months = extractMonthsFromDuration(prev.durasiKontrak);
+          if (months > 0) {
+            next.tanggalSelesai = addMonthsMinusOneDay(next.tanggalMulai, months);
+          } else {
+            next.durasiKontrak = '';
+          }
+        } else {
+          next.durasiKontrak = '';
+        }
+      } else if (key === 'durasiKontrak') {
         const months = extractMonthsFromDuration(String(next.durasiKontrak || ''));
         if (next.tanggalMulai && months > 0) {
           next.tanggalSelesai = addMonthsMinusOneDay(next.tanggalMulai, months);
@@ -377,7 +435,7 @@ export const EmploymentContractModal: React.FC<EmploymentContractModalProps> = (
       tanggalLahirText,
       alamatKtp,
       tempatPenerimaan: form.tempatPenerimaan.trim() || 'Jakarta',
-      durasiKontrak: form.durasiKontrak.trim() || '6 bulan',
+      durasiKontrak: empty ? '' : form.durasiKontrak.trim(),
       tglMulai: tglMulai || '...',
       tglSelesai: tglSelesai || '...',
       posisi,
@@ -473,6 +531,20 @@ ${htmlPages}
         iframe.remove();
       }, 2000);
     }, 300);
+  };
+
+  const handleDownloadWord = async () => {
+    if (isExportingDocx) return;
+    setIsExportingDocx(true);
+    try {
+      await exportPkwtToDocx(displayValues);
+    } finally {
+      setIsExportingDocx(false);
+    }
+  };
+
+  const handleDownloadPdf = () => {
+    exportPkwtToPdf(displayValues);
   };
 
   if (!isOpen) return null;
@@ -670,7 +742,8 @@ ${htmlPages}
             <tr>
               <td style={{ width: '32px', verticalAlign: 'top', paddingBottom: '14px' }}>2.1</td>
               <td style={{ verticalAlign: 'top', paddingBottom: '14px' }}>
-                Perjanjian ini berlaku selama {displayValues.durasiKontrak} sejak{' '}
+                Perjanjian ini berlaku selama{' '}
+                {displayValues.durasiKontrak ? displayValues.durasiKontrak : '........'} sejak{' '}
                 {displayValues.tglMulai} sampai {displayValues.tglSelesai}
               </td>
             </tr>
@@ -1215,11 +1288,35 @@ ${htmlPages}
             )}
             <button
               type="button"
+              onClick={handleDownloadWord}
+              disabled={isExportingDocx}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:bg-blue-800 text-white text-xs font-bold transition cursor-pointer shadow-xs"
+              title="Unduh file Microsoft Word (.docx) 4 halaman A4 untuk dikirim ke HRD"
+            >
+              {isExportingDocx ? (
+                <Loader2 size={14} className="animate-spin" />
+              ) : (
+                <FileText size={14} />
+              )}
+              <span>Unduh Word (.docx)</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadPdf}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold transition cursor-pointer shadow-xs"
+              title="Unduh langsung file PDF 4 halaman A4"
+            >
+              <Download size={14} />
+              <span>Unduh PDF</span>
+            </button>
+            <button
+              type="button"
               onClick={handlePrint}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer shadow-xs"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer shadow-xs"
+              title="Cetak langsung ke printer"
             >
               <Printer size={14} />
-              <span>Cetak / PDF (4 Hal A4)</span>
+              <span>Cetak</span>
             </button>
             <button
               type="button"
@@ -1462,18 +1559,6 @@ ${htmlPages}
                   <div className="grid grid-cols-3 gap-2">
                     <div>
                       <label className="block text-[10px] font-semibold text-slate-600 mb-1">
-                        Durasi
-                      </label>
-                      <input
-                        type="text"
-                        value={form.durasiKontrak}
-                        onChange={(e) => updateField('durasiKontrak', e.target.value)}
-                        placeholder="6 bulan"
-                        className="w-full bg-slate-50 border border-slate-200 rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-semibold text-slate-600 mb-1">
                         Mulai
                       </label>
                       <input
@@ -1494,7 +1579,22 @@ ${htmlPages}
                         className="w-full bg-slate-50 border border-slate-200 rounded-lg px-1.5 py-1.5 text-[11px] focus:outline-none focus:ring-1 focus:ring-indigo-500"
                       />
                     </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold text-slate-600 mb-1">
+                        Jangka Waktu
+                      </label>
+                      <input
+                        type="text"
+                        value={form.durasiKontrak}
+                        onChange={(e) => updateField('durasiKontrak', e.target.value)}
+                        placeholder="Otomatis"
+                        className="w-full bg-slate-50 border border-slate-200 rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                      />
+                    </div>
                   </div>
+                  <p className="text-[10px] text-slate-500 -mt-1">
+                    Jangka waktu terhitung otomatis dari tanggal Mulai &amp; Selesai (kosong bila tanggal belum diisi).
+                  </p>
                   <div>
                     <label className="block text-[10px] font-semibold text-slate-600 mb-1">
                       Upah Bulanan Net / Gaji Pokok (IDR)

@@ -22,10 +22,15 @@ import { normalizePersonName, getSynchronizedAttendanceWorkers } from '../utils/
 import { getPublicLeaveFormLink } from '../utils/appLinks';
 import {
   DEFAULT_ANNUAL_LEAVE_QUOTA,
+  INDONESIAN_MONTH_NAMES,
+  INDONESIAN_MONTH_SHORT,
+  type ManualAttendanceLeaveEntry,
   applySignerCountPreset,
+  collectManualAttendanceLeaveData,
   computeAnnualLeaveSummary,
   countWorkingDaysMonFri,
   getActiveLeaveSigners,
+  getJakartaTodayIso,
   getLocalAttendanceRecords,
   getSignerFlags,
 } from '../utils/leaveAttendanceSync';
@@ -472,8 +477,12 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'editor' | 'history'>('editor');
   const [historyFilter, setHistoryFilter] = useState<
-    'all' | 'pending' | 'approved' | 'rejected' | 'blank'
+    'all' | 'manual' | 'pending' | 'approved' | 'rejected' | 'blank'
   >('all');
+  const [manualYear, setManualYear] = useState<string>(() => getJakartaTodayIso().slice(0, 4));
+  const [manualMonthFilter, setManualMonthFilter] = useState<'all' | number>('all');
+  const [manualKindFilter, setManualKindFilter] = useState<'cuti' | 'all'>('cuti');
+  const [manualWorkerFilter, setManualWorkerFilter] = useState<string>('');
   const [liveWorkers, setLiveWorkers] = useState<Worker[]>(() => {
     const sync = getSynchronizedAttendanceWorkers();
     return propWorkers.length > 0 ? propWorkers : sync;
@@ -1046,6 +1055,7 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
   const filteredHistory = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return letters.filter((l) => {
+      if (historyFilter === 'manual') return false;
       if (historyFilter === 'pending' && l.status !== 'Menunggu Persetujuan') return false;
       if (historyFilter === 'approved' && l.status !== 'Disetujui' && l.status !== 'Selesai' && !(l.status === 'Diajukan' && l.source !== 'employee_link')) return false;
       if (historyFilter === 'rejected' && l.status !== 'Ditolak') return false;
@@ -1056,6 +1066,113 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
         .some((v) => String(v).toLowerCase().includes(q));
     });
   }, [letters, searchQuery, historyFilter]);
+
+  const manualLeaveData = useMemo(() => {
+    return collectManualAttendanceLeaveData({
+      year: manualYear,
+      workers: hoWorkers,
+      attendanceRecords,
+      leaveLetters: letters,
+      quota: DEFAULT_ANNUAL_LEAVE_QUOTA,
+    });
+  }, [manualYear, hoWorkers, attendanceRecords, letters]);
+
+  const manualCutiYearCount = useMemo(
+    () => manualLeaveData.entries.filter((e) => e.kind === 'cuti').length,
+    [manualLeaveData.entries]
+  );
+
+  const manualAlfaYearCount = useMemo(
+    () => manualLeaveData.entries.filter((e) => e.kind === 'alfa').length,
+    [manualLeaveData.entries]
+  );
+
+  const filteredManualEntries = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const normWorkerFilter = manualWorkerFilter ? normalizePersonName(manualWorkerFilter) : '';
+    return manualLeaveData.entries.filter((entry) => {
+      if (manualKindFilter === 'cuti' && entry.kind !== 'cuti') return false;
+      if (manualMonthFilter !== 'all' && entry.month !== manualMonthFilter) return false;
+      if (normWorkerFilter && normalizePersonName(entry.workerName) !== normWorkerFilter) return false;
+      if (!q) return true;
+      return [entry.workerName, entry.role, entry.division, entry.reason, entry.rawStatus, entry.date, formatDateDdMmYyyy(entry.date)]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q));
+    });
+  }, [manualLeaveData.entries, searchQuery, manualKindFilter, manualMonthFilter, manualWorkerFilter]);
+
+  const filteredEmployeeRecaps = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return manualLeaveData.employeeRecaps.filter((recap) => {
+      if (!q) return true;
+      return [recap.workerName, recap.role, recap.division]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q));
+    });
+  }, [manualLeaveData.employeeRecaps, searchQuery]);
+
+  const manualEntriesByMonth = useMemo(() => {
+    const map = new Map<number, ManualAttendanceLeaveEntry[]>();
+    filteredManualEntries.forEach((entry) => {
+      const arr = map.get(entry.month) || [];
+      arr.push(entry);
+      map.set(entry.month, arr);
+    });
+    return Array.from(map.entries()).sort((a, b) => b[0] - a[0]);
+  }, [filteredManualEntries]);
+
+  const manualSummaryStats = useMemo(() => {
+    const scopeEntries = manualLeaveData.entries.filter((entry) =>
+      manualMonthFilter === 'all' ? true : entry.month === manualMonthFilter
+    );
+    const cutiEntries = scopeEntries.filter((e) => e.kind === 'cuti');
+    const alfaEntries = scopeEntries.filter((e) => e.kind === 'alfa');
+    const uniqueCutiWorkers = new Set(cutiEntries.map((e) => normalizePersonName(e.workerName))).size;
+    const withLetterCount = cutiEntries.filter((e) => e.hasFormalLetter).length;
+    return {
+      cutiDays: cutiEntries.length,
+      alfaDays: alfaEntries.length,
+      uniqueCutiWorkers,
+      withLetterCount,
+    };
+  }, [manualLeaveData.entries, manualMonthFilter]);
+
+  const handleCreateLetterFromManualEntry = (entry: ManualAttendanceLeaveEntry) => {
+    const matched = hoWorkers.find(
+      (w) => normalizePersonName(w.name) === normalizePersonName(entry.workerName)
+    );
+    const roleVal =
+      (matched?.role && matched.role !== 'Karyawan' ? matched.role : entry.role) || '';
+    const divVal = matched?.division || entry.division || roleVal;
+    const base = createFilledDraft(letters);
+    setDraft({
+      ...base,
+      nomorSurat: getNextLeaveLetterNumber(letters, entry.date),
+      tanggalSurat: entry.date,
+      namaKaryawan: matched?.name || entry.workerName,
+      jabatanPemohon: roleVal,
+      divisi: divVal,
+      tanggalMulai: entry.date,
+      tanggalSelesai: entry.date,
+      jumlahHariCuti: 1,
+      alasanCuti: entry.reason || 'Cuti (sinkron dari absen harian manual)',
+      autoCalculateSisaCuti: true,
+    });
+    setActiveTab('editor');
+    showToast(
+      `Formulir cuti disiapkan untuk ${entry.workerName} tanggal ${formatDateDdMmYyyy(entry.date)}.`
+    );
+  };
+
+  const formatDayShortId = (ymd: string): string => {
+    try {
+      const dt = new Date(`${ymd}T00:00:00`);
+      if (isNaN(dt.getTime())) return '';
+      return new Intl.DateTimeFormat('id-ID', { weekday: 'short' }).format(dt);
+    } catch {
+      return '';
+    }
+  };
 
 
   return (
@@ -1110,7 +1227,7 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
               }`}
             >
               <History size={14} />
-              Riwayat ({letters.length})
+              Riwayat ({letters.length + manualCutiYearCount})
               {pendingApprovalCount > 0 && (
                 <span className="ml-0.5 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-white text-[10px] font-bold">
                   {pendingApprovalCount}
@@ -1967,6 +2084,16 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                onClick={() => refreshAttendanceSync(true)}
+                disabled={isSyncingAttendance}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-violet-200 bg-violet-50 hover:bg-violet-100 text-violet-800 text-xs font-semibold transition-colors disabled:opacity-60"
+                title="Tarik ulang data Cuti & Alfa terbaru dari Absensi Harian"
+              >
+                <RefreshCw size={13} className={isSyncingAttendance ? 'animate-spin' : ''} />
+                Sinkron Absen
+              </button>
+              <button
+                type="button"
                 onClick={() => refreshLeaveRequests(true)}
                 disabled={isCheckingNewRequests}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-stone-200 bg-stone-50 hover:bg-stone-100 text-stone-700 text-xs font-semibold"
@@ -1989,7 +2116,8 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
-                { id: 'all', label: `Semua (${letters.length})` },
+                { id: 'all', label: `Semua (${letters.length + manualCutiYearCount})` },
+                { id: 'manual', label: `Dari Absen Manual (${manualCutiYearCount})` },
                 { id: 'pending', label: `Menunggu Persetujuan (${pendingApprovalCount})` },
                 { id: 'approved', label: 'Disetujui' },
                 { id: 'rejected', label: 'Ditolak' },
@@ -2004,9 +2132,13 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                   historyFilter === tab.id
                     ? tab.id === 'pending'
                       ? 'bg-amber-600 border-amber-600 text-white'
+                      : tab.id === 'manual'
+                      ? 'bg-violet-700 border-violet-700 text-white'
                       : 'bg-stone-900 border-stone-900 text-white'
                     : tab.id === 'pending' && pendingApprovalCount > 0
                     ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
+                    : tab.id === 'manual' && manualCutiYearCount > 0
+                    ? 'bg-violet-50 border-violet-200 text-violet-800 hover:bg-violet-100'
                     : 'bg-stone-50 border-stone-200 text-stone-600 hover:bg-stone-100'
                 }`}
               >
@@ -2015,29 +2147,38 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
             ))}
           </div>
 
-          {filteredHistory.length === 0 ? (
-            <div className="py-12 text-center border border-dashed border-stone-200 rounded-2xl bg-stone-50/50 space-y-2.5">
-              <CalendarCheck size={32} className="mx-auto text-stone-300" />
-              <div>
-                <p className="text-sm font-semibold text-stone-700">
-                  Tidak ada surat cuti pada filter ini
-                </p>
-                <p className="text-xs text-stone-500 mt-1">
-                  Pengajuan mandiri dari karyawan akan otomatis muncul di filter Menunggu Persetujuan.
-                </p>
+          {/* Surat Cuti Formal Section (tampil pada semua filter kecuali 'manual') */}
+          {historyFilter !== 'manual' &&
+            (filteredHistory.length === 0 && historyFilter !== 'all' ? (
+              <div className="py-12 text-center border border-dashed border-stone-200 rounded-2xl bg-stone-50/50 space-y-2.5">
+                <CalendarCheck size={32} className="mx-auto text-stone-300" />
+                <div>
+                  <p className="text-sm font-semibold text-stone-700">
+                    Tidak ada surat cuti pada filter ini
+                  </p>
+                  <p className="text-xs text-stone-500 mt-1">
+                    Pengajuan mandiri dari karyawan akan otomatis muncul di filter Menunggu Persetujuan.
+                  </p>
+                </div>
+                {(letters.length > 0 || manualCutiYearCount > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => setHistoryFilter('all')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-semibold transition-colors"
+                  >
+                    Lihat Semua ({letters.length + manualCutiYearCount})
+                  </button>
+                )}
               </div>
-              {historyFilter !== 'all' && letters.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setHistoryFilter('all')}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-semibold transition-colors"
-                >
-                  Lihat Semua ({letters.length})
-                </button>
-              )}
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+            ) : filteredHistory.length > 0 ? (
+              <div className="space-y-3">
+                {historyFilter === 'all' && (
+                  <div className="flex items-center gap-2 text-xs font-bold text-stone-700">
+                    <FileText size={14} className="text-amber-700" />
+                    <span>Surat Permohonan Cuti ({filteredHistory.length})</span>
+                  </div>
+                )}
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
               {filteredHistory.map((item) => {
                 const startDisp = formatDateDdMmYyyy(item.tanggalMulai);
                 const endDisp = formatDateDdMmYyyy(item.tanggalSelesai);
@@ -2233,6 +2374,467 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                   </div>
                 );
               })}
+                </div>
+              </div>
+            ) : null)}
+
+          {/* Rekap & Daftar Cuti dari Absen Harian Manual (Per Bulan s/d 1 Tahun) */}
+          {(historyFilter === 'all' || historyFilter === 'manual') && (
+            <div
+              className={`space-y-4 ${
+                historyFilter === 'all' && filteredHistory.length > 0
+                  ? 'pt-4 border-t border-stone-200'
+                  : ''
+              }`}
+            >
+              {/* Header Bar + Controls */}
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-xl bg-violet-50/60 border border-violet-200/80 p-3.5">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-violet-100 text-violet-800">
+                      <Calendar size={15} />
+                    </span>
+                    <h3 className="text-sm font-bold text-stone-900">
+                      Daftar Cuti dari Absen Harian Manual ({manualYear})
+                    </h3>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-violet-100 text-violet-800 border border-violet-200">
+                      Tersambung Otomatis
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-stone-600 pl-9">
+                    Rekap per bulan hingga 1 tahun untuk seluruh karyawan yang ditandai <strong>Cuti</strong> langsung di Absensi Harian (tanda <strong>-</strong> tidak dihitung).
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pl-9 lg:pl-0">
+                  <select
+                    value={manualYear}
+                    onChange={(e) => {
+                      setManualYear(e.target.value);
+                      setManualMonthFilter('all');
+                      setManualWorkerFilter('');
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-stone-200 bg-white text-xs font-bold text-stone-800 focus:outline-none focus:ring-2 focus:ring-violet-400/30"
+                    title="Pilih tahun rekap absen"
+                  >
+                    {manualLeaveData.availableYears.map((yr) => (
+                      <option key={yr} value={yr}>
+                        Tahun {yr}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    value={manualMonthFilter === 'all' ? 'all' : String(manualMonthFilter)}
+                    onChange={(e) =>
+                      setManualMonthFilter(e.target.value === 'all' ? 'all' : Number(e.target.value))
+                    }
+                    className="px-2.5 py-1.5 rounded-lg border border-stone-200 bg-white text-xs font-semibold text-stone-800 focus:outline-none focus:ring-2 focus:ring-violet-400/30"
+                    title="Filter per bulan atau 1 tahun penuh"
+                  >
+                    <option value="all">Semua Bulan (1 Tahun)</option>
+                    {INDONESIAN_MONTH_NAMES.map((mName, idx) => (
+                      <option key={mName} value={String(idx + 1)}>
+                        {mName} {manualYear}
+                      </option>
+                    ))}
+                  </select>
+
+                  <div className="inline-flex rounded-lg bg-white p-0.5 border border-stone-200">
+                    <button
+                      type="button"
+                      onClick={() => setManualKindFilter('cuti')}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
+                        manualKindFilter === 'cuti'
+                          ? 'bg-violet-700 text-white'
+                          : 'text-stone-600 hover:text-stone-900'
+                      }`}
+                    >
+                      Hanya Cuti ({manualCutiYearCount})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setManualKindFilter('all')}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
+                        manualKindFilter === 'all'
+                          ? 'bg-stone-900 text-white'
+                          : 'text-stone-600 hover:text-stone-900'
+                      }`}
+                    >
+                      Cuti &amp; Alfa ({manualCutiYearCount + manualAlfaYearCount})
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Compact Summary Cards */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+                <div className="rounded-xl border border-violet-200 bg-white p-3">
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-violet-700">
+                    Cuti Absen Manual
+                  </div>
+                  <div className="text-lg font-extrabold text-violet-900 mt-0.5">
+                    {manualSummaryStats.cutiDays} Hari
+                  </div>
+                  <div className="text-[10px] text-stone-500">
+                    {manualMonthFilter === 'all'
+                      ? `Sepanjang tahun ${manualYear}`
+                      : `${INDONESIAN_MONTH_NAMES[manualMonthFilter - 1]} ${manualYear}`}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-stone-200 bg-white p-3">
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-stone-500">
+                    Karyawan yang Cuti
+                  </div>
+                  <div className="text-lg font-extrabold text-stone-900 mt-0.5">
+                    {manualSummaryStats.uniqueCutiWorkers} Orang
+                  </div>
+                  <div className="text-[10px] text-stone-500">
+                    Dari {hoWorkers.length} karyawan HO aktif
+                  </div>
+                </div>
+                <div className="rounded-xl border border-rose-200 bg-white p-3">
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-rose-700">
+                    Tanda Alfa / Alpa
+                  </div>
+                  <div className="text-lg font-extrabold text-rose-800 mt-0.5">
+                    {manualSummaryStats.alfaDays} Hari
+                  </div>
+                  <div className="text-[10px] text-stone-500">
+                    Ikut memotong jatah cuti tahunan
+                  </div>
+                </div>
+                <div className="rounded-xl border border-emerald-200 bg-white p-3">
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700">
+                    Sudah Ada Surat
+                  </div>
+                  <div className="text-lg font-extrabold text-emerald-800 mt-0.5">
+                    {manualSummaryStats.withLetterCount} Hari
+                  </div>
+                  <div className="text-[10px] text-stone-500">
+                    Tidak terhitung ganda
+                  </div>
+                </div>
+              </div>
+
+              {/* Monthly Recap Matrix Table (Jan - Des) */}
+              <div className="rounded-xl border border-stone-200 overflow-hidden bg-white">
+                <div className="px-3.5 py-2.5 bg-stone-50 border-b border-stone-200 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-stone-800">
+                    <Users size={14} className="text-violet-700" />
+                    <span>Rekap Jumlah Cuti per Bulan — Tahun {manualYear}</span>
+                  </div>
+                  <span className="text-[10px] text-stone-500">
+                    Klik nama atau angka bulan untuk memfilter daftar tanggal di bawah
+                  </span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-[11px] border-collapse min-w-[820px]">
+                    <thead>
+                      <tr className="bg-stone-50/70 border-b border-stone-200 text-stone-600">
+                        <th className="text-left font-bold px-3 py-2 sticky left-0 bg-stone-50 z-10 min-w-[180px]">
+                          Karyawan
+                        </th>
+                        {INDONESIAN_MONTH_SHORT.map((mLabel, mIdx) => {
+                          const isSelectedMonth = manualMonthFilter === mIdx + 1;
+                          return (
+                            <th
+                              key={mLabel}
+                              onClick={() =>
+                                setManualMonthFilter((cur) => (cur === mIdx + 1 ? 'all' : mIdx + 1))
+                              }
+                              className={`text-center font-bold px-1.5 py-2 cursor-pointer transition-colors ${
+                                isSelectedMonth
+                                  ? 'bg-violet-700 text-white'
+                                  : 'hover:bg-violet-50 hover:text-violet-800'
+                              }`}
+                              title={`Filter bulan ${INDONESIAN_MONTH_NAMES[mIdx]}`}
+                            >
+                              {mLabel}
+                            </th>
+                          );
+                        })}
+                        <th className="text-center font-bold px-2 py-2 bg-violet-50 text-violet-900 border-l border-stone-200">
+                          Total Cuti
+                        </th>
+                        <th className="text-center font-bold px-2 py-2 bg-rose-50/60 text-rose-800">
+                          Alfa
+                        </th>
+                        <th className="text-center font-bold px-2.5 py-2 bg-emerald-50/70 text-emerald-900">
+                          Sisa / {DEFAULT_ANNUAL_LEAVE_QUOTA}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-stone-100">
+                      {filteredEmployeeRecaps.map((recap) => {
+                        const isWorkerSelected =
+                          manualWorkerFilter &&
+                          normalizePersonName(manualWorkerFilter) === normalizePersonName(recap.workerName);
+                        return (
+                          <tr
+                            key={recap.workerId || recap.workerName}
+                            className={`transition-colors ${
+                              isWorkerSelected ? 'bg-violet-50/70' : 'hover:bg-stone-50/70'
+                            }`}
+                          >
+                            <td className="px-3 py-2 sticky left-0 bg-white z-10 border-r border-stone-100">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setManualWorkerFilter((cur) =>
+                                    normalizePersonName(cur) === normalizePersonName(recap.workerName)
+                                      ? ''
+                                      : recap.workerName
+                                  );
+                                }}
+                                className="text-left group w-full"
+                              >
+                                <div className="font-bold text-stone-900 group-hover:text-violet-700 truncate">
+                                  {recap.workerName}
+                                </div>
+                                {(recap.role || recap.division) && (
+                                  <div className="text-[10px] text-stone-500 truncate">
+                                    {recap.role || recap.division}
+                                  </div>
+                                )}
+                              </button>
+                            </td>
+                            {recap.cutiByMonth.map((cnt, mIdx) => {
+                              const alfaCnt = recap.alfaByMonth[mIdx] || 0;
+                              const isCellActive =
+                                isWorkerSelected && manualMonthFilter === mIdx + 1;
+                              return (
+                                <td
+                                  key={mIdx}
+                                  className={`text-center px-1 py-1.5 ${
+                                    manualMonthFilter === mIdx + 1 ? 'bg-violet-50/60' : ''
+                                  }`}
+                                >
+                                  {cnt > 0 || (manualKindFilter === 'all' && alfaCnt > 0) ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (isCellActive) {
+                                          setManualWorkerFilter('');
+                                          setManualMonthFilter('all');
+                                        } else {
+                                          setManualWorkerFilter(recap.workerName);
+                                          setManualMonthFilter(mIdx + 1);
+                                        }
+                                      }}
+                                      className={`inline-flex flex-col items-center justify-center min-w-[26px] px-1 py-0.5 rounded-md font-bold transition-colors ${
+                                        isCellActive
+                                          ? 'bg-violet-700 text-white'
+                                          : cnt > 0
+                                          ? 'bg-violet-100 text-violet-900 hover:bg-violet-200'
+                                          : 'bg-rose-100 text-rose-800 hover:bg-rose-200'
+                                      }`}
+                                      title={`${recap.workerName} — ${INDONESIAN_MONTH_NAMES[mIdx]} ${manualYear}: ${cnt} cuti${alfaCnt > 0 ? `, ${alfaCnt} alfa` : ''}`}
+                                    >
+                                      <span>{cnt > 0 ? cnt : `${alfaCnt}A`}</span>
+                                      {manualKindFilter === 'all' && cnt > 0 && alfaCnt > 0 && (
+                                        <span className="text-[8px] leading-none text-rose-700">
+                                          +{alfaCnt}A
+                                        </span>
+                                      )}
+                                    </button>
+                                  ) : (
+                                    <span className="text-stone-300">-</span>
+                                  )}
+                                </td>
+                              );
+                            })}
+                            <td className="text-center font-extrabold px-2 py-2 border-l border-stone-200 text-violet-900 bg-violet-50/40">
+                              {recap.totalManualCuti > 0 ? recap.totalManualCuti : 0}
+                            </td>
+                            <td className="text-center font-bold px-2 py-2 text-rose-700 bg-rose-50/30">
+                              {recap.totalAlfa > 0 ? recap.totalAlfa : 0}
+                            </td>
+                            <td
+                              className={`text-center font-extrabold px-2.5 py-2 ${
+                                recap.remaining <= 0
+                                  ? 'text-rose-700 bg-rose-50'
+                                  : 'text-emerald-800 bg-emerald-50/40'
+                              }`}
+                            >
+                              {recap.remaining}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {filteredEmployeeRecaps.length === 0 && (
+                        <tr>
+                          <td colSpan={16} className="text-center py-6 text-xs text-stone-400">
+                            Tidak ada karyawan yang cocok dengan pencarian.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Active Filter Banner */}
+              {(manualMonthFilter !== 'all' || manualWorkerFilter) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-violet-50 border border-violet-200 text-xs text-violet-900">
+                  <span>
+                    Menampilkan rincian{' '}
+                    <strong>{manualKindFilter === 'cuti' ? 'Cuti' : 'Cuti & Alfa'}</strong>
+                    {manualWorkerFilter ? (
+                      <>
+                        {' '}
+                        untuk <strong>{manualWorkerFilter}</strong>
+                      </>
+                    ) : null}
+                    {manualMonthFilter !== 'all' ? (
+                      <>
+                        {' '}
+                        bulan <strong>{INDONESIAN_MONTH_NAMES[manualMonthFilter - 1]} {manualYear}</strong>
+                      </>
+                    ) : (
+                      <>
+                        {' '}
+                        tahun <strong>{manualYear}</strong>
+                      </>
+                    )}{' '}
+                    ({filteredManualEntries.length} catatan).
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManualMonthFilter('all');
+                      setManualWorkerFilter('');
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-violet-300 text-violet-800 font-bold text-[11px] hover:bg-violet-100"
+                  >
+                    <X size={12} />
+                    Reset Filter
+                  </button>
+                </div>
+              )}
+
+              {/* Grouped Monthly Detail List */}
+              {manualEntriesByMonth.length === 0 ? (
+                <div className="py-10 text-center border border-dashed border-stone-200 rounded-2xl bg-stone-50/50 space-y-2">
+                  <CalendarCheck size={30} className="mx-auto text-stone-300" />
+                  <p className="text-sm font-semibold text-stone-700">
+                    Belum ada tanda {manualKindFilter === 'cuti' ? 'Cuti' : 'Cuti / Alfa'} di Absensi Harian{' '}
+                    {manualMonthFilter === 'all'
+                      ? `tahun ${manualYear}`
+                      : `bulan ${INDONESIAN_MONTH_NAMES[manualMonthFilter - 1]} ${manualYear}`}
+                  </p>
+                  <p className="text-xs text-stone-500 max-w-md mx-auto">
+                    Setiap karyawan yang ditandai <strong>Cuti</strong> saat mengisi Absensi Harian manual akan otomatis tampil dan terhitung di sini. Klik <strong>Sinkron Absen</strong> untuk memuat data terbaru.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {manualEntriesByMonth.map(([monthNum, monthEntries]) => {
+                    const monthName = INDONESIAN_MONTH_NAMES[monthNum - 1] || `Bulan ${monthNum}`;
+                    const cutiCnt = monthEntries.filter((e) => e.kind === 'cuti').length;
+                    const alfaCnt = monthEntries.filter((e) => e.kind === 'alfa').length;
+                    return (
+                      <div
+                        key={monthNum}
+                        className="rounded-xl border border-stone-200 bg-white overflow-hidden"
+                      >
+                        <div className="px-4 py-2.5 bg-stone-50 border-b border-stone-200 flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <Calendar size={14} className="text-violet-700" />
+                            <h4 className="text-xs font-extrabold text-stone-900">
+                              {monthName} {manualYear}
+                            </h4>
+                          </div>
+                          <div className="flex items-center gap-1.5 text-[10px] font-bold">
+                            {cutiCnt > 0 && (
+                              <span className="px-2 py-0.5 rounded-md bg-violet-100 text-violet-800 border border-violet-200">
+                                {cutiCnt} Hari Cuti
+                              </span>
+                            )}
+                            {alfaCnt > 0 && (
+                              <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 border border-rose-200">
+                                {alfaCnt} Hari Alfa
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="divide-y divide-stone-100">
+                          {monthEntries.map((entry) => (
+                            <div
+                              key={entry.id}
+                              className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 hover:bg-stone-50/70 transition-colors"
+                            >
+                              <div className="flex items-start gap-3 min-w-0">
+                                <div
+                                  className={`shrink-0 text-center rounded-lg px-2.5 py-1.5 border min-w-[78px] ${
+                                    entry.kind === 'cuti'
+                                      ? 'bg-violet-50 border-violet-200 text-violet-900'
+                                      : 'bg-rose-50 border-rose-200 text-rose-900'
+                                  }`}
+                                >
+                                  <div className="text-[11px] font-extrabold leading-tight">
+                                    {formatDateDdMmYyyy(entry.date)}
+                                  </div>
+                                  <div className="text-[10px] font-semibold opacity-75">
+                                    {formatDayShortId(entry.date)}
+                                  </div>
+                                </div>
+
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-xs font-bold text-stone-900">
+                                      {entry.workerName}
+                                    </span>
+                                    <span
+                                      className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                                        entry.kind === 'cuti'
+                                          ? 'bg-violet-100 text-violet-800 border-violet-200'
+                                          : 'bg-rose-100 text-rose-800 border-rose-200'
+                                      }`}
+                                    >
+                                      {entry.kind === 'cuti' ? 'Cuti (Absen Manual)' : `${entry.rawStatus} (Absen)`}
+                                    </span>
+                                    {entry.hasFormalLetter && (
+                                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200">
+                                        Sudah Ada Surat{entry.formalLetterNo ? `: ${entry.formalLetterNo}` : ''}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {(entry.role || entry.division) && (
+                                    <div className="text-[11px] text-stone-500">
+                                      {[entry.role, entry.division].filter(Boolean).join(' • ')}
+                                    </div>
+                                  )}
+                                  {entry.reason && (
+                                    <div className="text-[11px] text-stone-600">
+                                      Catatan absen: <span className="font-medium">{entry.reason}</span>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-2 shrink-0">
+                                {!entry.hasFormalLetter && entry.kind === 'cuti' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCreateLetterFromManualEntry(entry)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-[11px] font-bold transition-colors"
+                                    title="Buatkan surat cuti resmi untuk tanggal ini agar tersimpan sebagai arsip"
+                                  >
+                                    <FileText size={12} />
+                                    Buat Surat Cuti
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </div>
