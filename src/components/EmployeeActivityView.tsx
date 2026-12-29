@@ -37,6 +37,8 @@ export type EditableCellStatus =
   | "Sakit"
   | "Izin"
   | "Cuti"
+  | "Alpa"
+  | "Alfa"
   | "Absen"
   | "Meeting"
   | "CLEAR";
@@ -159,13 +161,21 @@ const classifyWorkerDay = (
     if (customLower.includes("meeting") || customLower.includes("dinas"))
       return { code: "M", label: "Meeting / Dinas", reason, holidayName };
     if (
-      customLower === "absen" ||
+      customLower === "alfa" ||
       customLower === "alpa" ||
       customLower === "alpha" ||
-      customLower === "mangkir" ||
-      customLower.includes("tanpa keterangan")
+      customLower === "mangkir"
     ) {
-      return { code: "A", label: "Alpha / Absen", reason, holidayName };
+      return { code: "A", label: "Alfa / Alpa", reason, holidayName };
+    }
+    if (
+      customLower === "-" ||
+      customLower === "–" ||
+      customLower === "—" ||
+      customLower === "n/a" ||
+      customLower === "absen"
+    ) {
+      return { code: "EMPTY", label: "Tanda - (Tidak Potong Cuti)", reason, holidayName };
     }
   }
 
@@ -1402,7 +1412,7 @@ export const EmployeeActivityView: React.FC<EmployeeActivityViewProps> = ({
                   { id: "Sakit", label: "Sakit (S)", cls: "bg-amber-400 hover:bg-amber-500 text-slate-900" },
                   { id: "Izin", label: "Izin (I)", cls: "bg-sky-500 hover:bg-sky-600 text-white" },
                   { id: "Cuti", label: "Cuti (C)", cls: "bg-purple-500 hover:bg-purple-600 text-white" },
-                  { id: "Absen", label: "Alpha / Absen (A)", cls: "bg-rose-500 hover:bg-rose-600 text-white" },
+                  { id: "Alpa", label: "Alfa / Alpa (A)", cls: "bg-rose-500 hover:bg-rose-600 text-white" },
                 ] as const
               ).map((opt) => (
                 <button
@@ -1438,7 +1448,7 @@ export const EmployeeActivityView: React.FC<EmployeeActivityViewProps> = ({
               className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold transition cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              Kosongkan / Hapus Tanggal Ini
+              Tanda - / Kosongkan (Tidak Potong Cuti)
             </button>
           </div>
         </div>

@@ -632,9 +632,16 @@ export function AgendaManager({
         } else if (customLower.includes('meeting') || customLower.includes('dinas')) {
           kind = 'meeting';
           statusLabel = customRaw || 'Meeting';
-        } else if (customLower.includes('absen') || customLower.includes('alpa')) {
+        } else if (customLower === '-' || customLower === '–' || customLower === '—') {
+          return;
+        } else if (
+          customLower.includes('alfa') ||
+          customLower.includes('alpha') ||
+          customLower.includes('alpa') ||
+          customLower.includes('absen')
+        ) {
           kind = 'absent';
-          statusLabel = customRaw || 'Absen';
+          statusLabel = customRaw || 'Alfa / Alpa';
         } else if (isPresentFlag) {
           kind = 'present';
           statusLabel = 'Hadir';

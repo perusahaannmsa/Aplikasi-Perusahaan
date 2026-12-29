@@ -9502,7 +9502,11 @@ export function AbsensiHarianNmsa({
                                        </button>
                                      </td>
                                    );
-                                 } else if (cStatus === "Absen" || cStatus === "Alpa") {
+                                 } else if (
+                                   cStatus === "Alpa" ||
+                                   cStatus === "Alfa" ||
+                                   cStatus === "Alpha"
+                                 ) {
                                    return (
                                      <td key={dateStr} className={`py-4 px-3 text-center ${holidayTdCls}`}>
                                        <button
@@ -9510,13 +9514,31 @@ export function AbsensiHarianNmsa({
                                            workerId: worker.id,
                                            workerName: worker.name,
                                            date: dateStr,
-                                           status: "Absen",
+                                           status: "Alfa / Alpa",
                                            reason: reasonText || ""
                                          })}
                                          className="w-8 h-8 rounded-xl bg-rose-500 text-white font-extrabold flex items-center justify-center transition cursor-pointer mx-auto shadow-sm hover:scale-105 hover:bg-rose-400"
-                                         title="Absen / Alpa (Klik untuk melihat detail)"
+                                         title="Alfa / Alpa (Memotong jatah cuti tahunan — klik untuk ubah)"
                                        >
                                         A
+                                       </button>
+                                     </td>
+                                   );
+                                 } else if (cStatus === "-" || cStatus === "–" || cStatus === "—" || cStatus === "Absen") {
+                                   return (
+                                     <td key={dateStr} className={`py-4 px-3 text-center ${holidayTdCls}`}>
+                                       <button
+                                         onClick={() => setManageStatusModal({
+                                           workerId: worker.id,
+                                           workerName: worker.name,
+                                           date: dateStr,
+                                           status: "Belum Ditandai Alfa (-)",
+                                           reason: reasonText || ""
+                                         })}
+                                         className="w-8 h-8 rounded-xl bg-slate-100 border border-slate-200 text-slate-400 font-bold flex items-center justify-center transition cursor-pointer mx-auto hover:border-slate-400 hover:text-slate-600"
+                                         title="Tanda - / Belum Ditandai Alfa (Tidak memotong jatah cuti tahunan)"
+                                       >
+                                        -
                                        </button>
                                      </td>
                                    );
@@ -11684,10 +11706,14 @@ export function AbsensiHarianNmsa({
                   delete newAtt[dateYmd];
                   delete newCs[dateYmd];
                   delete newReasons[dateYmd];
+                } else if (status === "Alpa" || status === "Alfa") {
+                  delete newAtt[dateYmd];
+                  newCs[dateYmd] = "Alpa";
+                  newReasons[dateYmd] = reason || "Alfa / Alpa";
                 } else if (status === "Absen") {
                   delete newAtt[dateYmd];
                   newCs[dateYmd] = "Absen";
-                  newReasons[dateYmd] = reason || "Absen tanpa keterangan";
+                  newReasons[dateYmd] = reason || "Belum ditandai Alfa";
                 } else {
                   delete newAtt[dateYmd];
                   newCs[dateYmd] = status;
@@ -13922,7 +13948,7 @@ export function AbsensiHarianNmsa({
                   <div className="space-y-2 pt-2 border-t border-slate-100">
                      <span className="text-[10px] uppercase font-bold tracking-wider text-slate-400 mb-1 block">Ubah Status Menjadi</span>
                      {(() => {
-                       const handleApplyStatus = (statusType: "Hadir" | "Absen" | "Sakit" | "Izin" | "Cuti" | "Meeting" | "CLEAR") => {
+                       const handleApplyStatus = (statusType: "Hadir" | "Alpa" | "Absen" | "Sakit" | "Izin" | "Cuti" | "Meeting" | "CLEAR") => {
                          const now = Date.now();
                          lastUserInteractionTimeRef.current = now;
                          const dateToChange = manageStatusModal.date;
@@ -13949,10 +13975,14 @@ export function AbsensiHarianNmsa({
                                delete newAtt[dateToChange];
                                delete newCustomStatus[dateToChange];
                                delete newReasons[dateToChange];
+                             } else if (statusType === "Alpa") {
+                               delete newAtt[dateToChange];
+                               newCustomStatus[dateToChange] = "Alpa";
+                               newReasons[dateToChange] = "Alfa / Alpa";
                              } else if (statusType === "Absen") {
                                delete newAtt[dateToChange];
                                newCustomStatus[dateToChange] = "Absen";
-                               newReasons[dateToChange] = "Absen tanpa keterangan";
+                               newReasons[dateToChange] = "Belum ditandai Alfa";
                              } else {
                                delete newAtt[dateToChange];
                                newCustomStatus[dateToChange] = statusType as any;
@@ -14003,10 +14033,10 @@ export function AbsensiHarianNmsa({
                              </button>
                              <button
                                type="button"
-                               onClick={() => handleApplyStatus("Absen")}
+                               onClick={() => handleApplyStatus("Alpa")}
                                className="w-full bg-rose-500 hover:bg-rose-600 text-white text-xs font-bold py-2.5 rounded-xl transition cursor-pointer shadow-xs"
                              >
-                               Absen / Alpa (A)
+                               Alfa / Alpa (A)
                              </button>
                              <button
                                type="button"
@@ -14042,7 +14072,7 @@ export function AbsensiHarianNmsa({
                              onClick={() => handleApplyStatus("CLEAR")}
                              className="w-full bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold py-2 rounded-xl transition cursor-pointer border border-slate-200"
                            >
-                             Kosongkan / Belum Diisi (Tidak Potong Cuti)
+                             Tanda - / Kosongkan (Tidak Potong Cuti)
                            </button>
                          </div>
                        );

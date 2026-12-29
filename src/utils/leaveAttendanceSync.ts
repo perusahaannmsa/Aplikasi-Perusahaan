@@ -253,15 +253,22 @@ const isExcusedStatusText = (raw: string): boolean => {
   );
 };
 
+const isDashOrEmptyStatus = (raw: string): boolean => {
+  const s = String(raw || '').trim().toLowerCase();
+  return !s || s === '-' || s === '–' || s === '—' || s === 'n/a';
+};
+
 const isExplicitUnexcusedStatus = (raw: string): boolean => {
   const s = String(raw || '').trim().toLowerCase();
   if (!s) return false;
-  return s === 'absen' || s === 'alpa' || s === 'alpha' || s === 'mangkir' || s.includes('tanpa keterangan');
+  return s === 'alfa' || s === 'alpa' || s === 'alpha' || s === 'mangkir';
 };
 
 /**
- * Menghitung hari absen tanpa keterangan (Alpa/Absen tanpa alasan Izin/Sakit/Cuti/Meeting)
- * dari data Absensi Harian untuk dipotongkan otomatis ke jatah cuti tahunan.
+ * Menghitung hari yang memotong jatah cuti tahunan dari data Absensi Harian:
+ * - Ditandai `Cuti` di Absensi Harian
+ * - Ditandai eksplisit `Alfa` / `Alpa` / `Alpha` / `Mangkir`
+ * Tanda `-`, kosong, atau `Absen` tanpa tanda Alfa TIDAK dihitung dan TIDAK memotong jatah cuti.
  */
 export const computeUnexcusedAbsencesForYear = (params: {
   worker?: Pick<Worker, 'id' | 'name' | 'deactivatedDate'> | null;
@@ -325,7 +332,7 @@ export const computeUnexcusedAbsencesForYear = (params: {
       }
     });
     Object.entries(r.customStatus || {}).forEach(([d, val]) => {
-      if (val && d.startsWith(`${year}-`) && d <= todayIso && !isHolidayOrWeekend(d)) {
+      if (val && !isDashOrEmptyStatus(String(val)) && d.startsWith(`${year}-`) && d <= todayIso && !isHolidayOrWeekend(d)) {
         companyActiveDates.add(d);
       }
     });
@@ -349,7 +356,7 @@ export const computeUnexcusedAbsencesForYear = (params: {
     if (v === true && /^\d{4}-\d{2}-\d{2}$/.test(d)) workerKnownDates.push(d);
   });
   Object.entries(matchedRecord.customStatus || {}).forEach(([d, v]) => {
-    if (v && /^\d{4}-\d{2}-\d{2}$/.test(d)) workerKnownDates.push(d);
+    if (v && !isDashOrEmptyStatus(String(v)) && /^\d{4}-\d{2}-\d{2}$/.test(d)) workerKnownDates.push(d);
   });
   Object.keys(matchedRecord.dateUpdatedAt || {}).forEach((d) => {
     if (/^\d{4}-\d{2}-\d{2}$/.test(d)) workerKnownDates.push(d);
@@ -357,10 +364,10 @@ export const computeUnexcusedAbsencesForYear = (params: {
   workerKnownDates.sort();
   const workerEarliestInYear = workerKnownDates.find((d) => d.startsWith(`${year}-`)) || null;
 
-  // Cek juga tanggal yang secara eksplisit ditandai Absen/Alpa pada record karyawan
+  // Cek juga tanggal yang secara eksplisit ditandai Cuti / Alfa / Alpa pada record karyawan
   const candidateDates = new Set<string>(companyActiveDates);
   Object.entries(matchedRecord.customStatus || {}).forEach(([d, val]) => {
-    if (val && d.startsWith(`${year}-`) && d <= todayIso && !isHolidayOrWeekend(d)) {
+    if (val && !isDashOrEmptyStatus(String(val)) && d.startsWith(`${year}-`) && d <= todayIso && !isHolidayOrWeekend(d)) {
       candidateDates.add(d);
     }
   });
@@ -400,8 +407,7 @@ export const computeUnexcusedAbsencesForYear = (params: {
         return;
       }
 
-      // Tanggal kosong (belum diisi oleh admin) TIDAK otomatis memotong jatah cuti tahunan,
-      // agar saldo cuti tidak menjadi minus karena absen harian belum lengkap.
+      // Tanda "-", kosong, atau "Absen" biasa (bukan Alfa/Alpa) TIDAK memotong jatah cuti tahunan.
       if (workerEarliestInYear && d >= workerEarliestInYear && companyActiveDates.has(d)) {
         unfilledDates.push(d);
       }

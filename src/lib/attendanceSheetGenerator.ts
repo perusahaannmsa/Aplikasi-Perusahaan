@@ -218,8 +218,10 @@ export function generateWeeklyReportHTML(
           return `<td class="text-center" style="${baseBg} padding: 3px 2px;"><span class="status-badge status-izin">Izin</span></td>`;
         } else if (customVal === "Cuti") {
           return `<td class="text-center" style="${baseBg} padding: 3px 2px;"><span class="status-badge status-cuti">Cuti</span></td>`;
-        } else if (customVal === "Absen" || customVal === "Alpa") {
+        } else if (customVal === "Alpa" || customVal === "Alfa" || customVal === "Alpha") {
           return `<td class="text-center" style="${baseBg} padding: 3px 2px;"><span class="status-badge status-absen">${escapeHtml(customVal)}</span></td>`;
+        } else if (customVal === "Absen") {
+          return `<td class="text-center" style="${baseBg} color: #64748b; font-size: 7px;">-</td>`;
         } else if (customVal === "Meeting") {
           return `<td class="text-center" style="${baseBg} padding: 3px 2px;"><span class="status-badge status-meeting">Meeting</span></td>`;
         }
@@ -912,11 +914,15 @@ export async function generateWeeklyReportPDFBlob(
           customVal === "Sakit" ||
           customVal === "Izin" ||
           customVal === "Cuti" ||
-          customVal === "Absen" ||
           customVal === "Alpa" ||
+          customVal === "Alfa" ||
+          customVal === "Alpha" ||
           customVal === "Meeting"
         ) {
           return customVal;
+        }
+        if (customVal === "Absen" || customVal === "-") {
+          return "-";
         }
       }
       const status = record.attendance?.[date] as any;
@@ -1045,7 +1051,7 @@ export async function generateWeeklyReportPDFBlob(
         } else if (val === "Cuti") {
           data.cell.styles.textColor = [126, 34, 206];
           data.cell.styles.fillColor = [243, 232, 255]; // #f3e8ff
-        } else if (val === "Absen" || val === "Alpa") {
+        } else if (val === "Absen" || val === "Alpa" || val === "Alfa" || val === "Alpha") {
           data.cell.styles.textColor = [190, 18, 60];
           data.cell.styles.fillColor = [255, 228, 230]; // #ffe4e6
         } else if (val === "Meeting") {

@@ -1458,15 +1458,25 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                           ? 'bg-rose-50 border-rose-200 hover:border-rose-300 cursor-pointer'
                           : 'bg-stone-50 border-stone-200'
                       }`}
-                      title="Klik untuk melihat rincian tanggal absen tanpa keterangan dari Absensi Harian"
+                      title="Klik untuk melihat rincian tanggal Cuti & Alfa dari Absensi Harian"
                     >
-                      <div className="text-[10px] text-rose-700 font-semibold">Potong Absen</div>
+                      <div className="text-[10px] text-rose-700 font-semibold">Cuti &amp; Alfa</div>
                       <div className="font-bold text-xs text-rose-800 mt-0.5">
                         {annualLeaveStats.absenTanpaKeteranganDays + annualLeaveStats.manualCutiAbsenDays} Hari
                       </div>
-                      {annualLeaveStats.absenTanpaKeteranganDays > 0 && (
+                      {(annualLeaveStats.absenTanpaKeteranganDays > 0 ||
+                        annualLeaveStats.manualCutiAbsenDays > 0) && (
                         <div className="text-[9px] text-rose-600">
-                          (tanpa ket.)
+                          {[
+                            annualLeaveStats.manualCutiAbsenDays > 0
+                              ? `${annualLeaveStats.manualCutiAbsenDays} cuti`
+                              : '',
+                            annualLeaveStats.absenTanpaKeteranganDays > 0
+                              ? `${annualLeaveStats.absenTanpaKeteranganDays} alfa`
+                              : '',
+                          ]
+                            .filter(Boolean)
+                            .join(', ')}
                         </div>
                       )}
                     </button>
@@ -1518,7 +1528,7 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
                         {annualLeaveStats.absenTanpaKeteranganDays > 0 && (
                           <div>
                             <span className="font-bold text-rose-800">
-                              Absen tanpa keterangan izin/sakit ({annualLeaveStats.absenTanpaKeteranganDays} hari):
+                              Ditandai Alfa di Absensi Harian ({annualLeaveStats.absenTanpaKeteranganDays} hari):
                             </span>{' '}
                             <span className="text-rose-700">
                               {annualLeaveStats.absenTanpaKeteranganDates
@@ -1550,7 +1560,7 @@ export const LeaveLetterManager: React.FC<LeaveLetterManagerProps> = ({
 
                   {annualLeaveStats.unfilledDays > 0 && (
                     <div className="text-[11px] text-stone-600 bg-stone-50 border border-stone-200 rounded-lg px-2.5 py-1.5">
-                      Catatan: Ada <strong>{annualLeaveStats.unfilledDays} hari kerja</strong> yang masih kosong di Absensi Harian (tidak otomatis memotong jatah cuti). Anda dapat melengkapinya di menu <strong>Keaktifan Karyawan</strong>.
+                      Catatan: Ada <strong>{annualLeaveStats.unfilledDays} hari kerja</strong> bertanda <strong>-</strong> / kosong di Absensi Harian (tidak dihitung dan tidak memotong jatah cuti).
                     </div>
                   )}
 

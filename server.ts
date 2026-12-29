@@ -3173,8 +3173,12 @@ const computeServerLeaveBalance = (state: any, workerId: string, workerName: str
         companyActiveDates.add(d);
       }
     });
+    const isDashStatus = (txt: any) => {
+      const s = String(txt || "").trim().toLowerCase();
+      return !s || s === "-" || s === "–" || s === "—" || s === "n/a";
+    };
     Object.entries(r.customStatus || {}).forEach(([d, v]) => {
-      if (v && d.startsWith(`${year}-`) && d <= todayIso && !isServerWeekendOrFixedHoliday(d)) {
+      if (v && !isDashStatus(v) && d.startsWith(`${year}-`) && d <= todayIso && !isServerWeekendOrFixedHoliday(d)) {
         companyActiveDates.add(d);
       }
     });
@@ -3190,12 +3194,16 @@ const computeServerLeaveBalance = (state: any, workerId: string, workerName: str
   const manualCutiAbsenDates: string[] = [];
   const unfilledDates: string[] = [];
   if (matchedAtt) {
+    const isDashStatus = (txt: any) => {
+      const s = String(txt || "").trim().toLowerCase();
+      return !s || s === "-" || s === "–" || s === "—" || s === "n/a";
+    };
     const workerDates: string[] = [
       ...Object.entries(matchedAtt.attendance || {})
         .filter(([, v]) => v === true)
         .map(([d]) => d),
       ...Object.entries(matchedAtt.customStatus || {})
-        .filter(([, v]) => Boolean(v))
+        .filter(([, v]) => Boolean(v) && !isDashStatus(v))
         .map(([d]) => d),
       ...Object.keys(matchedAtt.dateUpdatedAt || {}),
     ]
@@ -3204,7 +3212,7 @@ const computeServerLeaveBalance = (state: any, workerId: string, workerName: str
     const earliest = workerDates[0] || null;
     const candidateDates = new Set<string>(companyActiveDates);
     Object.entries(matchedAtt.customStatus || {}).forEach(([d, v]) => {
-      if (v && d.startsWith(`${year}-`) && d <= todayIso && !isServerWeekendOrFixedHoliday(d)) {
+      if (v && !isDashStatus(v) && d.startsWith(`${year}-`) && d <= todayIso && !isServerWeekendOrFixedHoliday(d)) {
         candidateDates.add(d);
       }
     });
@@ -3212,9 +3220,9 @@ const computeServerLeaveBalance = (state: any, workerId: string, workerName: str
       const s = String(txt || "").toLowerCase();
       return ["sakit", "izin", "ijin", "cuti", "meeting", "dinas", "sppd", "libur", "wfh"].some((k) => s.includes(k));
     };
-    const isExplicitAbsen = (txt: string) => {
+    const isExplicitAlfa = (txt: string) => {
       const s = String(txt || "").trim().toLowerCase();
-      return s === "absen" || s === "alpa" || s === "alpha" || s === "mangkir" || s.includes("tanpa keterangan");
+      return s === "alfa" || s === "alpa" || s === "alpha" || s === "mangkir";
     };
     const deact = matchedWorker?.deactivatedDate && /^\d{4}-\d{2}-\d{2}$/.test(matchedWorker.deactivatedDate)
       ? matchedWorker.deactivatedDate
@@ -3234,7 +3242,7 @@ const computeServerLeaveBalance = (state: any, workerId: string, workerName: str
           return;
         }
         if (isExcused(cRaw) || isExcused(rRaw)) return;
-        if (isExplicitAbsen(cRaw)) {
+        if (isExplicitAlfa(cRaw)) {
           absenTanpaKeteranganDates.push(d);
           return;
         }

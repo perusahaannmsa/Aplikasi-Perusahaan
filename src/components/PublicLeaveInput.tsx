@@ -511,7 +511,7 @@ export const PublicLeaveInput: React.FC<PublicLeaveInputProps> = ({ onBackToHome
                   <div className="font-bold text-stone-900">{leaveBalance?.usedLeaveDays ?? 0} Hari</div>
                 </div>
                 <div className="bg-white border border-stone-200 rounded-lg p-2">
-                  <div className="text-[10px] text-rose-600 font-semibold">Absen Tanpa Ket.</div>
+                  <div className="text-[10px] text-rose-600 font-semibold">Cuti &amp; Alfa Absen</div>
                   <div className="font-bold text-rose-700">
                     {(leaveBalance?.absenTanpaKeteranganDays ?? 0) + (leaveBalance?.manualCutiAbsenDays ?? 0)} Hari
                   </div>

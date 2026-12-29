@@ -377,8 +377,12 @@ export default async function handler(req: any, res: any) {
           Object.entries(r?.attendance || {}).forEach(([d, v]) => {
             if (v === true && d.startsWith(`${year}-`) && d <= todayIso && !isOff(d)) activeDates.add(d);
           });
+          const isDash = (t: any) => {
+            const s = String(t || "").trim().toLowerCase();
+            return !s || s === "-" || s === "–" || s === "—" || s === "n/a";
+          };
           Object.entries(r?.customStatus || {}).forEach(([d, v]) => {
-            if (v && d.startsWith(`${year}-`) && d <= todayIso && !isOff(d)) activeDates.add(d);
+            if (v && !isDash(v) && d.startsWith(`${year}-`) && d <= todayIso && !isOff(d)) activeDates.add(d);
           });
         });
         const mAtt = att.find(
@@ -390,24 +394,30 @@ export default async function handler(req: any, res: any) {
         const manualCutiDates: string[] = [];
         const unfilledDates: string[] = [];
         if (mAtt) {
+          const isDash = (t: any) => {
+            const s = String(t || "").trim().toLowerCase();
+            return !s || s === "-" || s === "–" || s === "—" || s === "n/a";
+          };
           const isExc = (t: string) =>
             ["sakit", "izin", "ijin", "cuti", "meeting", "dinas", "sppd", "libur", "wfh"].some((k) =>
               String(t || "").toLowerCase().includes(k)
             );
-          const isAbs = (t: string) => {
+          const isAlfa = (t: string) => {
             const s = String(t || "").trim().toLowerCase();
-            return s === "absen" || s === "alpa" || s === "alpha" || s === "mangkir" || s.includes("tanpa keterangan");
+            return s === "alfa" || s === "alpa" || s === "alpha" || s === "mangkir";
           };
           const wDates = [
             ...Object.keys(mAtt.attendance || {}).filter((d) => mAtt.attendance[d] === true),
-            ...Object.keys(mAtt.customStatus || {}),
+            ...Object.entries(mAtt.customStatus || {})
+              .filter(([, v]) => Boolean(v) && !isDash(v))
+              .map(([d]) => d),
           ]
             .filter((d) => d.startsWith(`${year}-`))
             .sort();
           const earliest = wDates[0] || null;
           const candidate = new Set<string>(activeDates);
           Object.entries(mAtt.customStatus || {}).forEach(([d, v]) => {
-            if (v && d.startsWith(`${year}-`) && d <= todayIso && !isOff(d)) candidate.add(d);
+            if (v && !isDash(v) && d.startsWith(`${year}-`) && d <= todayIso && !isOff(d)) candidate.add(d);
           });
           Array.from(candidate)
             .sort()
@@ -415,12 +425,12 @@ export default async function handler(req: any, res: any) {
               if (covered.has(d) || mAtt.attendance?.[d] === true) return;
               const cRaw = String(mAtt.customStatus?.[d] || "");
               const rRaw = String(mAtt.reasons?.[d] || "");
-              if (cRaw.toLowerCase() === "cuti") {
+              if (cRaw.trim().toLowerCase() === "cuti") {
                 manualCutiDates.push(d);
                 return;
               }
               if (isExc(cRaw) || isExc(rRaw)) return;
-              if (isAbs(cRaw)) {
+              if (isAlfa(cRaw)) {
                 absenDates.push(d);
                 return;
               }
