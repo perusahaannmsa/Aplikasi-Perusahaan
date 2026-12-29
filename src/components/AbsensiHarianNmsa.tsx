@@ -65,7 +65,8 @@ import {
   Briefcase,
   Building2,
   UserX,
-  UserCheck
+  UserCheck,
+  FileSignature
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import {
@@ -83,13 +84,13 @@ import {
   Pie,
   Cell,
 } from "recharts";
-import { Worker, AttendanceRecord, WeeklyReport, PettyCashReport, PettyCashTransaction, TransactionType, BankStatementReport, Submission } from "../types";
+import { Worker, AttendanceRecord, WeeklyReport, PettyCashReport, PettyCashTransaction, TransactionType, BankStatementReport, Submission, EmployeePrivateProfile } from "../types";
 import { INITIAL_WORKERS, INDONESIAN_DAYS, COMMON_CATEGORIES } from "../constantsAbsen";
 import { triggerExcelDownload } from "../lib/excelGenerator";
 import { triggerAttendanceExcelDownload, printWeeklyReportPDF, generateAttendanceExcelBlob, isWorkerIncludedForWeek } from "../lib/attendanceSheetGenerator";
 import { getOrCreateFolder, getOrCreateNestedFolder, uploadFileToDrive, exportAttendanceToGoogleSheet } from "../lib/googleWorkspaceAbsen";
 import { initAuth, googleSignIn, googleSignOut, getFreshGoogleToken, saveGoogleToken, saveAttendanceToFirestore, loadAttendanceFromFirestore, subscribeToAttendanceFromFirestore, clearLegacyAbsenRecordsForDates, hasLocalAttendanceCache, getAttendanceLastSyncAt, loadWorkersFromFirestore, saveWorkerToFirestore, saveWorkerToFirestoreWithStatus, deleteWorkerFromFirestore, deleteWorkerFromFirestoreWithStatus, syncWorkerIdChangesToFirestoreWithStatus, type WorkerFirestoreWriteResult, saveWorkersListToFirestore, subscribeToWorkersMasterFromFirestore, mergeWorkerListsSafely, getDeletedWorkerIds, saveDeletedWorkerIds, addDeletedWorkerId, removeDeletedWorkerId, hasAbsenAuthUser, saveDriveBackupSettingsToFirestore, loadDriveBackupSettingsFromFirestore } from "../lib/firebaseAbsen";
-import { saveSubmissionToFirestore, saveAbsenDataToFirestore, ensureValidDriveToken, getActiveGoogleDriveAccount, getConnectedDrives, getStoredGoogleDriveToken, getMasterDriveEmail, executeDriveApiWithAutoRefresh, getOrRenewDriveToken, triggerGoogleDriveAutoRefresh, isFirestoreQuotaExceeded, markFirestoreQuotaExceeded, isFirestorePermissionDenied, markFirestorePermissionDenied, isFirestorePermissionError, getFirestoreQuotaMetrics, FirestoreQuotaMetrics, LOCKED_MASTER_DRIVE_EMAIL } from "../firebase";
+import { saveSubmissionToFirestore, saveAbsenDataToFirestore, ensureValidDriveToken, getActiveGoogleDriveAccount, getConnectedDrives, getStoredGoogleDriveToken, getMasterDriveEmail, executeDriveApiWithAutoRefresh, getOrRenewDriveToken, triggerGoogleDriveAutoRefresh, isFirestoreQuotaExceeded, markFirestoreQuotaExceeded, isFirestorePermissionDenied, markFirestorePermissionDenied, isFirestorePermissionError, getFirestoreQuotaMetrics, FirestoreQuotaMetrics, LOCKED_MASTER_DRIVE_EMAIL, getFirebaseAuthIdToken } from "../firebase";
 import { googleDriveAutoBackup, BackupSyncLog, DriveAutoBackupSettings } from "../utils/googleDriveAutoBackup";
 import { SignaturePad } from "./SignaturePad";
 import { OnlineSignatureModal } from "./OnlineSignatureModal";
@@ -97,6 +98,7 @@ import { SelfSigningPortal } from "./SelfSigningPortal";
 import { CopyAttendanceModal } from "./CopyAttendanceModal";
 import { EmployeeActivityView, type EditableCellStatus } from "./EmployeeActivityView";
 import { EmployeePrivateProfileModal } from "./EmployeePrivateProfileModal";
+import { EmploymentContractModal } from "./EmploymentContractModal";
 import { getHolidayDetails, subscribeHolidayUpdates, syncFutureHolidaysFromServer } from "../utils/holidayUtils";
 import { getDynamicReminderMessage } from "../utils/reminderMessageGenerator";
 import { apiFetch } from "../utils/backendApi";
@@ -2231,6 +2233,9 @@ export function AbsensiHarianNmsa({
   const [openWorkerActionMenuId, setOpenWorkerActionMenuId] = useState<string | null>(null);
   const [workerActionMenuPos, setWorkerActionMenuPos] = useState<{ top?: number; bottom?: number; right: number } | null>(null);
   const [privateProfileWorker, setPrivateProfileWorker] = useState<Worker | null>(null);
+  const [contractModalOpen, setContractModalOpen] = useState(false);
+  const [contractInitialWorker, setContractInitialWorker] = useState<Worker | null>(null);
+  const [pendingContractPrivateProfile, setPendingContractPrivateProfile] = useState<Partial<EmployeePrivateProfile> | null>(null);
   const [workerConfirmModal, setWorkerConfirmModal] = useState<{
     action: "deactivate" | "activate" | "delete";
     worker: Worker;
@@ -5163,6 +5168,7 @@ export function AbsensiHarianNmsa({
     setNewWorkerBankAccount("");
     setNewWorkerPhoneNumber("");
     setNewWorkerNik("");
+    setPendingContractPrivateProfile(null);
     setShowAddWorkerModal(true);
   };
 
@@ -5241,6 +5247,37 @@ export function AbsensiHarianNmsa({
       syncStateToServer(updatedWorkers, updatedRecords, weeklyReports).catch((err) =>
         console.warn("Server worker sync error:", err)
       );
+
+      if (pendingContractPrivateProfile) {
+        const draftPrivate = pendingContractPrivateProfile;
+        setPendingContractPrivateProfile(null);
+        (async () => {
+          try {
+            const headers: Record<string, string> = { "Content-Type": "application/json" };
+            const idToken = await getFirebaseAuthIdToken();
+            if (idToken) {
+              headers["Authorization"] = `Bearer ${idToken}`;
+            } else if (typeof window !== "undefined") {
+              const adminToken = localStorage.getItem("adminToken");
+              if (adminToken) headers["X-Admin-Token"] = adminToken;
+            }
+            if (!headers["Authorization"] && !headers["X-Admin-Token"]) return;
+            await apiFetch(`/api/private/employee-profiles/${encodeURIComponent(cleanId)}`, {
+              method: "PUT",
+              headers,
+              body: JSON.stringify({
+                ...draftPrivate,
+                workerId: cleanId,
+                bankName: newWorker.bankName || "",
+                bankAccount: newWorker.bankAccount || "",
+                bankAccountHolder: newWorker.name || "",
+              }),
+            });
+          } catch (err) {
+            console.warn("Gagal menyimpan profil privat dari PKWT:", err);
+          }
+        })();
+      }
 
       setShowAddWorkerModal(false);
       const metrics = getFirestoreQuotaMetrics();
@@ -11812,6 +11849,19 @@ export function AbsensiHarianNmsa({
                     <span>Tambah Karyawan HO</span>
                   </button>
 
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContractInitialWorker(null);
+                      setContractModalOpen(true);
+                    }}
+                    className="flex items-center gap-1.5 bg-amber-600 hover:bg-amber-700 active:scale-[0.98] text-white font-bold text-xs px-3.5 py-2 rounded-xl transition cursor-pointer shadow-md shadow-amber-600/10"
+                    title="Buat atau cetak Surat Perjanjian Kerja Waktu Tertentu (PKWT) 4 halaman A4"
+                  >
+                    <FileSignature className="w-4 h-4" />
+                    <span>Surat Perjanjian (PKWT)</span>
+                  </button>
+
                   {/* MASS WA BROADCAST BUTTON */}
                   <button
                     onClick={() => setShowBulkWA(true)}
@@ -14592,6 +14642,20 @@ export function AbsensiHarianNmsa({
                     onClick={() => {
                       setOpenWorkerActionMenuId(null);
                       setWorkerActionMenuPos(null);
+                      setContractInitialWorker(targetWorker);
+                      setContractModalOpen(true);
+                    }}
+                    className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-teal-50 text-teal-800 font-semibold transition cursor-pointer"
+                  >
+                    <FileSignature className="w-3.5 h-3.5 shrink-0" />
+                    <span>Surat Perjanjian Kerja (PKWT)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenWorkerActionMenuId(null);
+                      setWorkerActionMenuPos(null);
                       handleOpenEditWorker(targetWorker);
                     }}
                     className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-indigo-50 text-indigo-700 font-semibold transition cursor-pointer"
@@ -14640,6 +14704,27 @@ export function AbsensiHarianNmsa({
         <EmployeePrivateProfileModal
           worker={privateProfileWorker}
           onClose={() => setPrivateProfileWorker(null)}
+        />
+
+        {/* MODAL SURAT PERJANJIAN KERJA WAKTU TERTENTU (PKWT - 4 HALAMAN A4) */}
+        <EmploymentContractModal
+          isOpen={contractModalOpen}
+          initialWorker={contractInitialWorker}
+          workers={workers}
+          onClose={() => {
+            setContractModalOpen(false);
+            setContractInitialWorker(null);
+          }}
+          onRegisterNewWorker={(prefill) => {
+            setContractModalOpen(false);
+            setContractInitialWorker(null);
+            handleOpenAddWorker();
+            if (prefill.name) setNewWorkerName(prefill.name);
+            if (prefill.role) setNewWorkerRole(prefill.role);
+            if (prefill.division) setNewWorkerDivision(prefill.division);
+            if (prefill.phoneNumber) setNewWorkerPhoneNumber(prefill.phoneNumber);
+            if (prefill.privateProfile) setPendingContractPrivateProfile(prefill.privateProfile);
+          }}
         />
 
         {/* MODAL KONFIRMASI RAPIKAN URUTAN ID & NOMOR KARYAWAN */}
