@@ -12,17 +12,30 @@ import {
   Loader2,
   FileSignature,
   Download,
+  ArrowLeft,
 } from 'lucide-react';
 import { EmployeePrivateProfile, Worker } from '../types';
 import { apiFetch } from '../utils/backendApi';
 import { getFirebaseAuthIdToken } from '../firebase';
 import { exportPkwtToDocx, exportPkwtToPdf } from '../utils/pkwtExport';
 
+export interface NewEmployeeOnboardingDraft {
+  id: string;
+  employeeNumber?: string;
+  name: string;
+  role: string;
+  division?: string;
+  phoneNumber?: string;
+}
+
 interface EmploymentContractModalProps {
   isOpen: boolean;
   initialWorker?: Worker | null;
+  onboardingDraft?: NewEmployeeOnboardingDraft | null;
   workers: Worker[];
   onClose: () => void;
+  onBackToAddForm?: () => void;
+  isSavingWorker?: boolean;
   onRegisterNewWorker?: (prefill: {
     name: string;
     role: string;
@@ -278,8 +291,11 @@ function computeDurationLabel(startYmd: string, endYmd: string): string {
 export const EmploymentContractModal: React.FC<EmploymentContractModalProps> = ({
   isOpen,
   initialWorker,
+  onboardingDraft,
   workers,
   onClose,
+  onBackToAddForm,
+  isSavingWorker = false,
   onRegisterNewWorker,
 }) => {
   const [selectedWorkerId, setSelectedWorkerId] = useState<string>('');
@@ -372,12 +388,31 @@ export const EmploymentContractModal: React.FC<EmploymentContractModalProps> = (
 
   useEffect(() => {
     if (!isOpen) return;
-    if (initialWorker) {
+    if (onboardingDraft) {
+      setSelectedWorkerId('');
+      setIsBlankMode(false);
+      setPrivateNotice('');
+      setForm({
+        ...createEmptyForm(),
+        namaKaryawan: onboardingDraft.name || '',
+        posisi: onboardingDraft.role || '',
+        division: onboardingDraft.division || '',
+        phoneNumber: onboardingDraft.phoneNumber || '',
+      });
+    } else if (initialWorker) {
       loadWorkerIntoContract(initialWorker);
     } else {
       loadWorkerIntoContract(null);
     }
-  }, [isOpen, initialWorker?.id]);
+  }, [
+    isOpen,
+    initialWorker?.id,
+    onboardingDraft?.id,
+    onboardingDraft?.name,
+    onboardingDraft?.role,
+    onboardingDraft?.division,
+    onboardingDraft?.phoneNumber,
+  ]);
 
   const updateField = <K extends keyof ContractFormData>(key: K, val: ContractFormData[K]) => {
     setForm((prev) => {
@@ -1252,6 +1287,16 @@ ${htmlPages}
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            {onBackToAddForm && (
+              <button
+                type="button"
+                onClick={onBackToAddForm}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition cursor-pointer border border-white/15"
+              >
+                <ArrowLeft size={14} />
+                <span>Kembali</span>
+              </button>
+            )}
             {onRegisterNewWorker && !selectedWorkerId && !isBlankMode && (
               <button
                 type="button"
@@ -1278,12 +1323,26 @@ ${htmlPages}
                     },
                   });
                 }}
-                disabled={!form.namaKaryawan.trim()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-600 text-white text-xs font-bold transition cursor-pointer"
-                title="Masukkan data ini ke formulir Tambah Karyawan HO"
+                disabled={!form.namaKaryawan.trim() || isSavingWorker}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-600 text-white text-xs font-bold transition cursor-pointer shadow-xs"
+                title={
+                  onboardingDraft
+                    ? 'Simpan & daftarkan karyawan baru ke Firebase + simpan data diri/gaji privat ke server'
+                    : 'Masukkan data ini ke formulir Tambah Karyawan HO'
+                }
               >
-                <UserPlus size={14} />
-                <span>Daftarkan Karyawan Baru</span>
+                {isSavingWorker ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  <UserPlus size={14} />
+                )}
+                <span>
+                  {isSavingWorker
+                    ? 'Menyimpan...'
+                    : onboardingDraft
+                    ? 'Simpan & Daftarkan Karyawan'
+                    : 'Daftarkan Karyawan Baru'}
+                </span>
               </button>
             )}
             <button
@@ -1361,58 +1420,76 @@ ${htmlPages}
 
             {!isBlankMode && (
               <>
-                {/* Quick select existing worker or new */}
-                <div className="space-y-1.5 p-3 rounded-xl bg-slate-50 border border-slate-200">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="text-[11px] font-bold text-slate-700 flex items-center gap-1">
-                      <FileText size={12} className="text-indigo-600" />
-                      Pilih Karyawan / Karyawan Baru
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => loadWorkerIntoContract(null)}
-                      className="text-[10px] font-bold text-indigo-600 hover:underline inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <RotateCcw size={10} />
-                      Reset Baru
-                    </button>
+                {/* Onboarding Banner (ketika datang dari Tambah Karyawan HO) atau Pilih Karyawan */}
+                {onboardingDraft ? (
+                  <div className="space-y-1 p-3 rounded-xl bg-indigo-50 border border-indigo-200">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-indigo-900 flex items-center gap-1.5">
+                        <UserPlus size={13} className="text-indigo-600" />
+                        Pendaftaran Karyawan Baru
+                      </span>
+                      <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-white text-indigo-800 border border-indigo-200">
+                        {onboardingDraft.id}
+                        {onboardingDraft.employeeNumber ? ` • ${onboardingDraft.employeeNumber}` : ''}
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-indigo-800 leading-relaxed">
+                      Lengkapi form PKWT di bawah, unduh <strong>Word (.docx)</strong> / <strong>PDF</strong> jika perlu dikirim ke HRD, lalu klik <strong>Simpan &amp; Daftarkan Karyawan</strong>.
+                    </p>
                   </div>
-                  <select
-                    value={selectedWorkerId}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      if (!val) {
-                        loadWorkerIntoContract(null);
-                      } else {
-                        const found = workers.find((w) => w.id === val) || null;
-                        loadWorkerIntoContract(found);
-                      }
-                    }}
-                    className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                  >
-                    <option value="">-- Karyawan Baru (Ketik Manual) --</option>
-                    {workers
-                      .slice()
-                      .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }))
-                      .map((w) => (
-                        <option key={w.id} value={w.id}>
-                          {w.name} ({w.id} — {w.role || 'Staff HO'})
-                        </option>
-                      ))}
-                  </select>
-                  {isLoadingPrivate && (
-                    <div className="flex items-center gap-1.5 text-[10px] text-indigo-700">
-                      <Loader2 size={11} className="animate-spin" />
-                      <span>Mengambil NIK, alamat &amp; gaji dari server privat...</span>
+                ) : (
+                  <div className="space-y-1.5 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[11px] font-bold text-slate-700 flex items-center gap-1">
+                        <FileText size={12} className="text-indigo-600" />
+                        Pilih Karyawan / Karyawan Baru
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => loadWorkerIntoContract(null)}
+                        className="text-[10px] font-bold text-indigo-600 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <RotateCcw size={10} />
+                        Reset Baru
+                      </button>
                     </div>
-                  )}
-                  {!isLoadingPrivate && privateNotice && (
-                    <div className="flex items-center gap-1 text-[10px] text-amber-800">
-                      <Lock size={10} className="shrink-0" />
-                      <span>{privateNotice}</span>
-                    </div>
-                  )}
-                </div>
+                    <select
+                      value={selectedWorkerId}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (!val) {
+                          loadWorkerIntoContract(null);
+                        } else {
+                          const found = workers.find((w) => w.id === val) || null;
+                          loadWorkerIntoContract(found);
+                        }
+                      }}
+                      className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    >
+                      <option value="">-- Karyawan Baru (Ketik Manual) --</option>
+                      {workers
+                        .slice()
+                        .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }))
+                        .map((w) => (
+                          <option key={w.id} value={w.id}>
+                            {w.name} ({w.id} — {w.role || 'Staff HO'})
+                          </option>
+                        ))}
+                    </select>
+                    {isLoadingPrivate && (
+                      <div className="flex items-center gap-1.5 text-[10px] text-indigo-700">
+                        <Loader2 size={11} className="animate-spin" />
+                        <span>Mengambil NIK, alamat &amp; gaji dari server privat...</span>
+                      </div>
+                    )}
+                    {!isLoadingPrivate && privateNotice && (
+                      <div className="flex items-center gap-1 text-[10px] text-amber-800">
+                        <Lock size={10} className="shrink-0" />
+                        <span>{privateNotice}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Nomor & Tanggal */}
                 <div className="grid grid-cols-2 gap-2.5">

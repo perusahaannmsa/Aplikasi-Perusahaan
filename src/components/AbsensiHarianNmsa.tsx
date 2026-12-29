@@ -98,7 +98,7 @@ import { SelfSigningPortal } from "./SelfSigningPortal";
 import { CopyAttendanceModal } from "./CopyAttendanceModal";
 import { EmployeeActivityView, type EditableCellStatus } from "./EmployeeActivityView";
 import { EmployeePrivateProfileModal } from "./EmployeePrivateProfileModal";
-import { EmploymentContractModal } from "./EmploymentContractModal";
+import { EmploymentContractModal, type NewEmployeeOnboardingDraft } from "./EmploymentContractModal";
 import { getHolidayDetails, subscribeHolidayUpdates, syncFutureHolidaysFromServer } from "../utils/holidayUtils";
 import { getDynamicReminderMessage } from "../utils/reminderMessageGenerator";
 import { apiFetch } from "../utils/backendApi";
@@ -2235,6 +2235,8 @@ export function AbsensiHarianNmsa({
   const [privateProfileWorker, setPrivateProfileWorker] = useState<Worker | null>(null);
   const [contractModalOpen, setContractModalOpen] = useState(false);
   const [contractInitialWorker, setContractInitialWorker] = useState<Worker | null>(null);
+  const [contractOnboardingDraft, setContractOnboardingDraft] = useState<NewEmployeeOnboardingDraft | null>(null);
+  const [skipPkwtForNewWorker, setSkipPkwtForNewWorker] = useState(false);
   const [pendingContractPrivateProfile, setPendingContractPrivateProfile] = useState<Partial<EmployeePrivateProfile> | null>(null);
   const [workerConfirmModal, setWorkerConfirmModal] = useState<{
     action: "deactivate" | "activate" | "delete";
@@ -5168,15 +5170,24 @@ export function AbsensiHarianNmsa({
     setNewWorkerBankAccount("");
     setNewWorkerPhoneNumber("");
     setNewWorkerNik("");
+    setSkipPkwtForNewWorker(false);
+    setContractOnboardingDraft(null);
     setPendingContractPrivateProfile(null);
     setShowAddWorkerModal(true);
   };
 
-  const handleAddWorker = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newWorkerName || !newWorkerName.trim() || isSavingWorkerToFirebase) return;
+  const commitNewWorker = async (
+    privateProfileOverride?: Partial<EmployeePrivateProfile> | null,
+    fieldOverrides?: { name?: string; role?: string; division?: string; phoneNumber?: string }
+  ) => {
+    const finalName = (fieldOverrides?.name ?? newWorkerName).trim();
+    const finalRole = (fieldOverrides?.role ?? newWorkerRole).trim() || "Staff HO";
+    const finalDivision = (fieldOverrides?.division ?? newWorkerDivision).trim();
+    const finalPhone = (fieldOverrides?.phoneNumber ?? newWorkerPhoneNumber).trim();
+    const cleanId = (contractOnboardingDraft?.id ?? newWorkerId ?? "").trim().toUpperCase();
+    const cleanEmpNo = (contractOnboardingDraft?.employeeNumber ?? newWorkerEmployeeNumber ?? "").trim();
 
-    const cleanId = (newWorkerId || "").trim().toUpperCase();
+    if (!finalName || isSavingWorkerToFirebase) return;
     if (!cleanId) {
       setAddWorkerIdError("ID Karyawan wajib diisi (mis. W07 atau W11).");
       return;
@@ -5185,21 +5196,21 @@ export function AbsensiHarianNmsa({
       setAddWorkerIdError(`ID "${cleanId}" sudah dipakai karyawan lain. Gunakan ID yang berbeda.`);
       return;
     }
+
     setAddWorkerIdError("");
     lastUserInteractionTimeRef.current = Date.now();
     setIsSavingWorkerToFirebase(true);
 
-    const cleanEmpNo = (newWorkerEmployeeNumber || "").trim();
     const newWorker: Worker = {
       id: cleanId,
       employeeNumber: cleanEmpNo || undefined,
       nik: cleanEmpNo || undefined,
-      name: newWorkerName.trim(),
-      role: newWorkerRole.trim() || "Staff HO",
-      division: newWorkerDivision.trim() || undefined,
+      name: finalName,
+      role: finalRole,
+      division: finalDivision || undefined,
       workerCategory: "ho",
       isActive: true,
-      phoneNumber: newWorkerPhoneNumber ? newWorkerPhoneNumber.trim() : undefined,
+      phoneNumber: finalPhone || undefined,
       bankName: newWorkerBankName ? newWorkerBankName.trim() : undefined,
       bankAccount: newWorkerBankAccount ? newWorkerBankAccount.trim() : undefined,
       updatedAt: Date.now(),
@@ -5231,6 +5242,7 @@ export function AbsensiHarianNmsa({
       window.dispatchEvent(new CustomEvent("nmsa-workers-updated", { detail: { workers: updatedWorkers } }));
     } catch (_) {}
 
+    const draftPrivate = privateProfileOverride ?? pendingContractPrivateProfile;
     setNewWorkerId("");
     setNewWorkerEmployeeNumber("");
     setNewWorkerName("");
@@ -5240,6 +5252,9 @@ export function AbsensiHarianNmsa({
     setNewWorkerBankAccount("");
     setNewWorkerPhoneNumber("");
     setNewWorkerNik("");
+    setSkipPkwtForNewWorker(false);
+    setContractOnboardingDraft(null);
+    setPendingContractPrivateProfile(null);
 
     try {
       // 1. Simpan permanen ke Firestore (attendance/workers_master + koleksi 'workers')
@@ -5248,9 +5263,7 @@ export function AbsensiHarianNmsa({
         console.warn("Server worker sync error:", err)
       );
 
-      if (pendingContractPrivateProfile) {
-        const draftPrivate = pendingContractPrivateProfile;
-        setPendingContractPrivateProfile(null);
+      if (draftPrivate) {
         (async () => {
           try {
             const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -5279,6 +5292,8 @@ export function AbsensiHarianNmsa({
         })();
       }
 
+      setContractModalOpen(false);
+      setContractInitialWorker(null);
       setShowAddWorkerModal(false);
       const metrics = getFirestoreQuotaMetrics();
       if (fbResult.savedToCloud) {
@@ -5301,6 +5316,42 @@ export function AbsensiHarianNmsa({
     } finally {
       setIsSavingWorkerToFirebase(false);
     }
+  };
+
+  const handleAddWorker = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newWorkerName || !newWorkerName.trim() || isSavingWorkerToFirebase) return;
+
+    const cleanId = (newWorkerId || "").trim().toUpperCase();
+    if (!cleanId) {
+      setAddWorkerIdError("ID Karyawan wajib diisi (mis. W07 atau W11).");
+      return;
+    }
+    if (workers.some((w) => (w.id || "").trim().toLowerCase() === cleanId.toLowerCase())) {
+      setAddWorkerIdError(`ID "${cleanId}" sudah dipakai karyawan lain. Gunakan ID yang berbeda.`);
+      return;
+    }
+    setAddWorkerIdError("");
+
+    // Syarat default menambahkan karyawan baru: buat Surat PKWT terlebih dahulu,
+    // kecuali user mencentang "Lewati PKWT" (ditunjuk langsung oleh Direktur Utama).
+    if (!skipPkwtForNewWorker) {
+      const onboarding: NewEmployeeOnboardingDraft = {
+        id: cleanId,
+        employeeNumber: (newWorkerEmployeeNumber || "").trim() || undefined,
+        name: newWorkerName.trim(),
+        role: newWorkerRole.trim() || "Staff HO",
+        division: newWorkerDivision.trim() || undefined,
+        phoneNumber: newWorkerPhoneNumber ? newWorkerPhoneNumber.trim() : undefined,
+      };
+      setContractOnboardingDraft(onboarding);
+      setContractInitialWorker(null);
+      setShowAddWorkerModal(false);
+      setContractModalOpen(true);
+      return;
+    }
+
+    await commitNewWorker(null);
   };
 
   const handleOpenEditWorker = (worker: Worker) => {
@@ -11849,19 +11900,6 @@ export function AbsensiHarianNmsa({
                     <span>Tambah Karyawan HO</span>
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setContractInitialWorker(null);
-                      setContractModalOpen(true);
-                    }}
-                    className="flex items-center gap-1.5 bg-amber-600 hover:bg-amber-700 active:scale-[0.98] text-white font-bold text-xs px-3.5 py-2 rounded-xl transition cursor-pointer shadow-md shadow-amber-600/10"
-                    title="Buat atau cetak Surat Perjanjian Kerja Waktu Tertentu (PKWT) 4 halaman A4"
-                  >
-                    <FileSignature className="w-4 h-4" />
-                    <span>Surat Perjanjian (PKWT)</span>
-                  </button>
-
                   {/* MASS WA BROADCAST BUTTON */}
                   <button
                     onClick={() => setShowBulkWA(true)}
@@ -14356,7 +14394,31 @@ export function AbsensiHarianNmsa({
                     />
                   </div>
 
-                  {(() => {
+                  {/* Syarat Pembuatan Surat PKWT (Satu-satunya Akses Form PKWT) */}
+                  <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3 space-y-2">
+                    <div className="flex items-center gap-2 text-xs font-bold text-indigo-950">
+                      <FileSignature className="w-4 h-4 text-indigo-600 shrink-0" />
+                      <span>Surat Perjanjian Kerja (PKWT)</span>
+                    </div>
+                    <p className="text-[11px] text-indigo-900/80 leading-relaxed">
+                      {skipPkwtForNewWorker
+                        ? "Surat PKWT dilewati. Karyawan akan langsung didaftarkan (ditunjuk langsung oleh Direktur Utama)."
+                        : "Klik Lanjut untuk mengisi Surat PKWT (tersedia unduh Word .docx & PDF) sebelum karyawan baru resmi didaftarkan."}
+                    </p>
+                    <label className="flex items-start gap-2 pt-1 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={skipPkwtForNewWorker}
+                        onChange={(e) => setSkipPkwtForNewWorker(e.target.checked)}
+                        className="mt-0.5 rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <span className="text-[11px] font-semibold text-slate-800 leading-snug">
+                        Lewati PKWT <span className="font-normal text-slate-600">(jika karyawan langsung ditunjuk oleh Direktur Utama)</span>
+                      </span>
+                    </label>
+                  </div>
+
+                  {skipPkwtForNewWorker && (() => {
                     const qMetrics = getFirestoreQuotaMetrics();
                     const quotaFull = isFirestoreQuotaExceeded() || qMetrics.isQuotaExceeded;
                     return (
@@ -14403,10 +14465,15 @@ export function AbsensiHarianNmsa({
                         <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
                         <span>Menyimpan ke Firebase...</span>
                       </>
-                    ) : (
+                    ) : skipPkwtForNewWorker ? (
                       <>
                         <Plus className="w-4 h-4" />
                         <span>Daftarkan &amp; Simpan ke Firebase</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>Lanjut Buat Surat PKWT</span>
+                        <ArrowRight className="w-4 h-4" />
                       </>
                     )}
                   </button>
@@ -14642,20 +14709,6 @@ export function AbsensiHarianNmsa({
                     onClick={() => {
                       setOpenWorkerActionMenuId(null);
                       setWorkerActionMenuPos(null);
-                      setContractInitialWorker(targetWorker);
-                      setContractModalOpen(true);
-                    }}
-                    className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-teal-50 text-teal-800 font-semibold transition cursor-pointer"
-                  >
-                    <FileSignature className="w-3.5 h-3.5 shrink-0" />
-                    <span>Surat Perjanjian Kerja (PKWT)</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenWorkerActionMenuId(null);
-                      setWorkerActionMenuPos(null);
                       handleOpenEditWorker(targetWorker);
                     }}
                     className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-indigo-50 text-indigo-700 font-semibold transition cursor-pointer"
@@ -14710,20 +14763,29 @@ export function AbsensiHarianNmsa({
         <EmploymentContractModal
           isOpen={contractModalOpen}
           initialWorker={contractInitialWorker}
+          onboardingDraft={contractOnboardingDraft}
           workers={workers}
+          isSavingWorker={isSavingWorkerToFirebase}
           onClose={() => {
             setContractModalOpen(false);
             setContractInitialWorker(null);
+            setContractOnboardingDraft(null);
           }}
-          onRegisterNewWorker={(prefill) => {
-            setContractModalOpen(false);
-            setContractInitialWorker(null);
-            handleOpenAddWorker();
-            if (prefill.name) setNewWorkerName(prefill.name);
-            if (prefill.role) setNewWorkerRole(prefill.role);
-            if (prefill.division) setNewWorkerDivision(prefill.division);
-            if (prefill.phoneNumber) setNewWorkerPhoneNumber(prefill.phoneNumber);
-            if (prefill.privateProfile) setPendingContractPrivateProfile(prefill.privateProfile);
+          onBackToAddForm={
+            contractOnboardingDraft
+              ? () => {
+                  setContractModalOpen(false);
+                  setShowAddWorkerModal(true);
+                }
+              : undefined
+          }
+          onRegisterNewWorker={async (prefill) => {
+            await commitNewWorker(prefill.privateProfile || null, {
+              name: prefill.name,
+              role: prefill.role,
+              division: prefill.division,
+              phoneNumber: prefill.phoneNumber,
+            });
           }}
         />
 
