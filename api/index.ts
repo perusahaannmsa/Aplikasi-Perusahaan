@@ -149,7 +149,7 @@ export default async function handler(req: any, res: any) {
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS, PATCH");
   res.setHeader(
     "Access-Control-Allow-Headers",
-    "Origin, X-Requested-With, Content-Type, Accept, Authorization, x-api-key, x-backend-url, Cache-Control, Pragma"
+    "Origin, X-Requested-With, Content-Type, Accept, Authorization, X-Admin-Token, x-api-key, x-backend-url, Cache-Control, Pragma"
   );
 
   if (req.method === "OPTIONS") {
@@ -737,7 +737,8 @@ export default async function handler(req: any, res: any) {
       if (req.method === "POST") {
         const body = await parseRequestBody(req);
         if (body && typeof body === "object") {
-          Object.assign(state, body);
+          const { employeePrivateProfiles: _omitPriv, ...safeBody } = body;
+          Object.assign(state, safeBody);
           saveState(state);
         }
         return res.end(JSON.stringify({ success: true, message: "State tersimpan" }));
@@ -763,7 +764,155 @@ export default async function handler(req: any, res: any) {
           lastCronSentDate: state.lastCronSentDate,
         });
       }
-      return sendJsonWithEtag(req, res, state);
+      const { employeePrivateProfiles: _omitPrivState, ...safeState } = state;
+      return sendJsonWithEtag(req, res, safeState);
+    }
+
+    // 5b. Private Server-Only Employee Profiles & Salary
+    if (
+      cleanPath === "private/employee-profiles" ||
+      cleanPath.startsWith("private/employee-profiles/")
+    ) {
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+      const privFile = path.join("/tmp", "private-employee-profiles.json");
+      const readPriv = (): Record<string, any> => {
+        try {
+          if (fs.existsSync(privFile)) {
+            const p = JSON.parse(fs.readFileSync(privFile, "utf-8"));
+            return p && typeof p === "object" && !Array.isArray(p) ? p : {};
+          }
+        } catch (_) {}
+        return {};
+      };
+      const writePriv = (p: Record<string, any>) => {
+        try {
+          fs.writeFileSync(privFile, JSON.stringify(p, null, 2), "utf-8");
+        } catch (_) {}
+      };
+      const state = loadState();
+      const adminTokenHdr = String(req.headers["x-admin-token"] || "").trim();
+      const authHdr = String(req.headers.authorization || "").trim();
+      let actor = "";
+      if (adminTokenHdr && state.adminToken && adminTokenHdr === state.adminToken) {
+        actor = "admin-token";
+      } else if (authHdr.toLowerCase().startsWith("bearer ")) {
+        const token = authHdr.slice(7).trim();
+        if (state.adminToken && token === state.adminToken) {
+          actor = "admin-token";
+        } else if (token) {
+          let apiKey = String(
+            process.env.VITE_FIREBASE_API_KEY || process.env.FIREBASE_API_KEY || ""
+          ).trim();
+          if (!apiKey) {
+            try {
+              const cfgPath = path.join(process.cwd(), "firebase-applet-config.json");
+              if (fs.existsSync(cfgPath)) {
+                apiKey = String(JSON.parse(fs.readFileSync(cfgPath, "utf-8"))?.apiKey || "").trim();
+              }
+            } catch (_) {}
+          }
+          if (apiKey) {
+            try {
+              const vr = await fetch(
+                `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+                {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ idToken: token }),
+                }
+              );
+              if (vr.ok) {
+                const vd: any = await vr.json().catch(() => null);
+                const u = vd?.users?.[0];
+                if (u?.localId) actor = String(u.email || u.localId).trim();
+              }
+            } catch (_) {}
+          }
+        }
+      }
+      if (!actor) {
+        res.statusCode = 401;
+        return res.end(
+          JSON.stringify({ success: false, error: "Akses ditolak: wajib login admin." })
+        );
+      }
+
+      const pathWorkerId = cleanPath.startsWith("private/employee-profiles/")
+        ? decodeURIComponent(cleanPath.slice("private/employee-profiles/".length)).trim().slice(0, 64)
+        : "";
+      const profiles = readPriv();
+
+      if (req.method === "GET") {
+        if (pathWorkerId) {
+          return res.end(JSON.stringify({ success: true, profile: profiles[pathWorkerId] || null }));
+        }
+        return res.end(JSON.stringify({ success: true, profiles }));
+      }
+      if (req.method === "DELETE" && pathWorkerId) {
+        delete profiles[pathWorkerId];
+        writePriv(profiles);
+        return res.end(JSON.stringify({ success: true }));
+      }
+      if (req.method === "PUT" || req.method === "POST") {
+        const body = (await parseRequestBody(req)) || {};
+        const wid = pathWorkerId || String(body?.workerId || "").trim().slice(0, 64);
+        if (!wid) {
+          res.statusCode = 400;
+          return res.end(JSON.stringify({ success: false, error: "ID karyawan wajib diisi." }));
+        }
+        const cs = (v: any, m = 300) => (typeof v === "string" ? v.trim().slice(0, m) : "");
+        const cn = (v: any) => {
+          const n = Number(v);
+          return Number.isFinite(n) && n >= 0 ? Math.min(Math.round(n), 999999999999) : 0;
+        };
+        const ce = (v: any, a: string[]) => (a.includes(cs(v, 40)) ? cs(v, 40) : "");
+        const saved = {
+          workerId: wid,
+          nikKtp: cs(body.nikKtp, 40),
+          npwpPribadi: cs(body.npwpPribadi, 40),
+          noKk: cs(body.noKk, 40),
+          tempatLahir: cs(body.tempatLahir, 80),
+          tanggalLahir: cs(body.tanggalLahir, 20),
+          jenisKelamin: ce(body.jenisKelamin, ["Laki-laki", "Perempuan"]),
+          statusPernikahan: ce(body.statusPernikahan, ["Belum Menikah", "Menikah", "Cerai"]),
+          agama: cs(body.agama, 40),
+          pendidikanTerakhir: cs(body.pendidikanTerakhir, 60),
+          alamatKtp: cs(body.alamatKtp, 500),
+          alamatDomisili: cs(body.alamatDomisili, 500),
+          emailPribadi: cs(body.emailPribadi, 120),
+          kontakDaruratNama: cs(body.kontakDaruratNama, 120),
+          kontakDaruratHubungan: cs(body.kontakDaruratHubungan, 60),
+          kontakDaruratTelepon: cs(body.kontakDaruratTelepon, 40),
+          tanggalMasuk: cs(body.tanggalMasuk, 20),
+          statusKepegawaian: ce(body.statusKepegawaian, [
+            "Tetap",
+            "Kontrak",
+            "Probation",
+            "Magang",
+            "Harian",
+          ]),
+          noBpjsKesehatan: cs(body.noBpjsKesehatan, 50),
+          noBpjsKetenagakerjaan: cs(body.noBpjsKetenagakerjaan, 50),
+          bankName: cs(body.bankName, 80),
+          bankAccount: cs(body.bankAccount, 60),
+          bankAccountHolder: cs(body.bankAccountHolder, 120),
+          gajiPokok: cn(body.gajiPokok),
+          tunjanganJabatan: cn(body.tunjanganJabatan),
+          tunjanganTransport: cn(body.tunjanganTransport),
+          tunjanganMakan: cn(body.tunjanganMakan),
+          tunjanganLain: cn(body.tunjanganLain),
+          potonganBpjs: cn(body.potonganBpjs),
+          potonganPph21: cn(body.potonganPph21),
+          potonganLain: cn(body.potonganLain),
+          catatanGaji: cs(body.catatanGaji, 1000),
+          catatanInternal: cs(body.catatanInternal, 1000),
+          updatedAt: Date.now(),
+          updatedBy: actor,
+        };
+        profiles[wid] = saved;
+        writePriv(profiles);
+        return res.end(JSON.stringify({ success: true, profile: saved }));
+      }
     }
 
     // 6. Sync Submissions (batch, single item, tombstones, and DELETE /:id)

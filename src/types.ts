@@ -260,6 +260,48 @@ export interface Worker {
   updatedAt?: number;
 }
 
+/**
+ * Profil pribadi & gaji karyawan yang HANYA disimpan di server
+ * (tidak digabung ke objek Worker publik, localStorage, maupun link karyawan).
+ */
+export interface EmployeePrivateProfile {
+  workerId: string;
+  nikKtp?: string;
+  npwpPribadi?: string;
+  noKk?: string;
+  tempatLahir?: string;
+  tanggalLahir?: string;
+  jenisKelamin?: 'Laki-laki' | 'Perempuan' | '';
+  statusPernikahan?: 'Belum Menikah' | 'Menikah' | 'Cerai' | '';
+  agama?: string;
+  pendidikanTerakhir?: string;
+  alamatKtp?: string;
+  alamatDomisili?: string;
+  emailPribadi?: string;
+  kontakDaruratNama?: string;
+  kontakDaruratHubungan?: string;
+  kontakDaruratTelepon?: string;
+  tanggalMasuk?: string;
+  statusKepegawaian?: 'Tetap' | 'Kontrak' | 'Probation' | 'Magang' | 'Harian' | '';
+  noBpjsKesehatan?: string;
+  noBpjsKetenagakerjaan?: string;
+  bankName?: string;
+  bankAccount?: string;
+  bankAccountHolder?: string;
+  gajiPokok?: number;
+  tunjanganJabatan?: number;
+  tunjanganTransport?: number;
+  tunjanganMakan?: number;
+  tunjanganLain?: number;
+  potonganBpjs?: number;
+  potonganPph21?: number;
+  potonganLain?: number;
+  catatanGaji?: string;
+  catatanInternal?: string;
+  updatedAt?: number;
+  updatedBy?: string;
+}
+
 export interface DailyAttendance {
   date: string; // YYYY-MM-DD
   isPresent: boolean;

@@ -1230,6 +1230,16 @@ export const hasAuthenticatedFirebaseUser = (): boolean => {
   return Boolean(firebaseAuth?.currentUser || currentUser);
 };
 
+export const getFirebaseAuthIdToken = async (): Promise<string | null> => {
+  try {
+    const user = firebaseAuth?.currentUser || currentUser;
+    if (!user) return null;
+    return await user.getIdToken();
+  } catch {
+    return null;
+  }
+};
+
 export const isFirestorePermissionError = (err?: any): boolean => {
   const errStr = String(err?.message || err?.code || err || '');
   return (

@@ -51,7 +51,6 @@ import { MonthlyTransactionsManager } from './components/MonthlyTransactionsMana
 import { MenuAlatView, AppViewMode } from './components/MenuAlatView';
 import { PengaturanView } from './components/PengaturanView';
 import { GoogleDriveBrowser } from './components/GoogleDriveBrowser';
-import { PWAInstallButton } from './components/PWAInstallButton';
 import {
   STORAGE_KEY_MONTHLY_TRANSACTIONS,
   getJakartaTodayParts,
@@ -5021,9 +5020,6 @@ export default function App() {
                   </div>
                 )}
 
-                {/* PWA Install Button */}
-                <PWAInstallButton />
-
                 {/* Direct Pengaturan Page Button (Replaces User Dropdown) */}
                 <button
                   type="button"
@@ -5192,9 +5188,6 @@ export default function App() {
                 <LayoutGrid size={14} className={view === 'menu_alat' ? 'text-stone-950' : 'text-amber-600'} />
                 <span className="hidden sm:inline font-sans">Menu &amp; Alat</span>
               </button>
-
-              {/* PWA Install Button */}
-              <PWAInstallButton />
 
               {/* Direct Dedicated Button: Pengaturan View (Replaces User Dropdown) */}
               <button

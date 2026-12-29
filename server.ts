@@ -85,7 +85,7 @@ app.use(express.static(path.join(process.cwd(), "public")));
 app.use((req, res, next) => {
   res.header("Access-Control-Allow-Origin", "*");
   res.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS, PATCH");
-  res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept, Authorization, x-api-key, x-backend-url, Cache-Control, Pragma");
+  res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept, Authorization, X-Admin-Token, x-api-key, x-backend-url, Cache-Control, Pragma");
   if (req.method === "OPTIONS") {
     return res.sendStatus(200);
   }
@@ -1609,6 +1609,10 @@ const DATA_FILE = process.env.VERCEL
   ? path.join("/tmp", "data-store.json") 
   : path.join(process.cwd(), "data-store.json");
 
+const PRIVATE_EMPLOYEE_PROFILES_FILE = process.env.VERCEL
+  ? path.join("/tmp", "private-employee-profiles.json")
+  : path.join(process.cwd(), "private-employee-profiles.json");
+
 // Ensure data-store.json is initialized in /tmp when running on Vercel
 if (process.env.VERCEL && !fs.existsSync(DATA_FILE)) {
   const origDataPath = path.join(process.cwd(), "data-store.json");
@@ -2321,7 +2325,11 @@ app.get("/api/shared-state", (req, res) => {
         connectedDriveEmail: state.googleDriveServerOAuth?.connectedEmail || null,
       });
     }
-    const { googleDriveServerOAuth: _omitDriveSecret, ...safeState } = state;
+    const {
+      googleDriveServerOAuth: _omitDriveSecret,
+      employeePrivateProfiles: _omitPrivateProfiles,
+      ...safeState
+    } = state;
     res.json({
       ...safeState,
       hasServerDriveAuth,
@@ -4256,6 +4264,247 @@ app.post("/api/update-worker-profile", (req, res) => {
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message || "Gagal memperbarui profil." });
+  }
+});
+
+// ============================================================================
+// PRIVATE SERVER-ONLY EMPLOYEE PROFILES & SALARY (TIDAK UNTUK DIPUBLIKASIKAN)
+// Disimpan terpisah dari data-store.json / workers / shared-state / public API.
+// ============================================================================
+const verifiedFirebaseTokenCache = new Map<string, { email: string; expiresAt: number }>();
+
+function readPrivateEmployeeProfiles(): Record<string, any> {
+  try {
+    if (fs.existsSync(PRIVATE_EMPLOYEE_PROFILES_FILE)) {
+      const raw = fs.readFileSync(PRIVATE_EMPLOYEE_PROFILES_FILE, "utf-8");
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    }
+  } catch (err) {
+    console.error("Error reading private-employee-profiles.json:", err);
+  }
+  return {};
+}
+
+function writePrivateEmployeeProfiles(profiles: Record<string, any>) {
+  fs.writeFileSync(PRIVATE_EMPLOYEE_PROFILES_FILE, JSON.stringify(profiles, null, 2), "utf-8");
+}
+
+function getFirebaseWebApiKeyForVerify(): string {
+  const envKey = String(process.env.VITE_FIREBASE_API_KEY || process.env.FIREBASE_API_KEY || "").trim();
+  if (envKey) return envKey;
+  try {
+    const cfgPath = path.join(process.cwd(), "firebase-applet-config.json");
+    if (fs.existsSync(cfgPath)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf-8"));
+      return String(cfg?.apiKey || "").trim();
+    }
+  } catch (_) {}
+  return "";
+}
+
+async function verifyPrivateEmployeeAccess(
+  req: express.Request
+): Promise<{ ok: boolean; actor: string }> {
+  const state = readState();
+  const adminTokenHeader = String(req.headers["x-admin-token"] || "").trim();
+  if (adminTokenHeader && state.adminToken && adminTokenHeader === state.adminToken) {
+    return { ok: true, actor: "admin-token" };
+  }
+
+  const authHeader = String(req.headers.authorization || "").trim();
+  if (!authHeader.toLowerCase().startsWith("bearer ")) {
+    return { ok: false, actor: "" };
+  }
+  const idToken = authHeader.slice(7).trim();
+  if (!idToken) {
+    return { ok: false, actor: "" };
+  }
+  if (state.adminToken && idToken === state.adminToken) {
+    return { ok: true, actor: "admin-token" };
+  }
+
+  const tokenHash = crypto.createHash("sha256").update(idToken).digest("hex");
+  const cached = verifiedFirebaseTokenCache.get(tokenHash);
+  if (cached && cached.expiresAt > Date.now()) {
+    return { ok: true, actor: cached.email };
+  }
+
+  const apiKey = getFirebaseWebApiKeyForVerify();
+  if (!apiKey) {
+    return { ok: false, actor: "" };
+  }
+
+  try {
+    const resp = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ idToken }),
+      }
+    );
+    if (!resp.ok) return { ok: false, actor: "" };
+    const data: any = await resp.json().catch(() => null);
+    const user = data?.users?.[0];
+    if (!user?.localId) return { ok: false, actor: "" };
+    const actorEmail = String(user.email || user.localId).trim();
+    verifiedFirebaseTokenCache.set(tokenHash, {
+      email: actorEmail,
+      expiresAt: Date.now() + 5 * 60 * 1000,
+    });
+    if (verifiedFirebaseTokenCache.size > 200) {
+      const oldestKey = verifiedFirebaseTokenCache.keys().next().value;
+      if (oldestKey) verifiedFirebaseTokenCache.delete(oldestKey);
+    }
+    return { ok: true, actor: actorEmail };
+  } catch {
+    return { ok: false, actor: "" };
+  }
+}
+
+function sanitizePrivateEmployeeProfile(workerId: string, body: any, actor: string) {
+  const cleanStr = (v: any, max = 300): string =>
+    typeof v === "string" ? v.trim().slice(0, max) : "";
+  const cleanNum = (v: any): number => {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0) return 0;
+    return Math.min(Math.round(n), 999999999999);
+  };
+  const cleanEnum = (v: any, allowed: string[]): string => {
+    const s = cleanStr(v, 40);
+    return allowed.includes(s) ? s : "";
+  };
+  return {
+    workerId,
+    nikKtp: cleanStr(body?.nikKtp, 40),
+    npwpPribadi: cleanStr(body?.npwpPribadi, 40),
+    noKk: cleanStr(body?.noKk, 40),
+    tempatLahir: cleanStr(body?.tempatLahir, 80),
+    tanggalLahir: cleanStr(body?.tanggalLahir, 20),
+    jenisKelamin: cleanEnum(body?.jenisKelamin, ["Laki-laki", "Perempuan"]),
+    statusPernikahan: cleanEnum(body?.statusPernikahan, ["Belum Menikah", "Menikah", "Cerai"]),
+    agama: cleanStr(body?.agama, 40),
+    pendidikanTerakhir: cleanStr(body?.pendidikanTerakhir, 60),
+    alamatKtp: cleanStr(body?.alamatKtp, 500),
+    alamatDomisili: cleanStr(body?.alamatDomisili, 500),
+    emailPribadi: cleanStr(body?.emailPribadi, 120),
+    kontakDaruratNama: cleanStr(body?.kontakDaruratNama, 120),
+    kontakDaruratHubungan: cleanStr(body?.kontakDaruratHubungan, 60),
+    kontakDaruratTelepon: cleanStr(body?.kontakDaruratTelepon, 40),
+    tanggalMasuk: cleanStr(body?.tanggalMasuk, 20),
+    statusKepegawaian: cleanEnum(body?.statusKepegawaian, [
+      "Tetap",
+      "Kontrak",
+      "Probation",
+      "Magang",
+      "Harian",
+    ]),
+    noBpjsKesehatan: cleanStr(body?.noBpjsKesehatan, 50),
+    noBpjsKetenagakerjaan: cleanStr(body?.noBpjsKetenagakerjaan, 50),
+    bankName: cleanStr(body?.bankName, 80),
+    bankAccount: cleanStr(body?.bankAccount, 60),
+    bankAccountHolder: cleanStr(body?.bankAccountHolder, 120),
+    gajiPokok: cleanNum(body?.gajiPokok),
+    tunjanganJabatan: cleanNum(body?.tunjanganJabatan),
+    tunjanganTransport: cleanNum(body?.tunjanganTransport),
+    tunjanganMakan: cleanNum(body?.tunjanganMakan),
+    tunjanganLain: cleanNum(body?.tunjanganLain),
+    potonganBpjs: cleanNum(body?.potonganBpjs),
+    potonganPph21: cleanNum(body?.potonganPph21),
+    potonganLain: cleanNum(body?.potonganLain),
+    catatanGaji: cleanStr(body?.catatanGaji, 1000),
+    catatanInternal: cleanStr(body?.catatanInternal, 1000),
+    updatedAt: Date.now(),
+    updatedBy: actor || "admin",
+  };
+}
+
+app.get("/api/private/employee-profiles", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+  const authCheck = await verifyPrivateEmployeeAccess(req);
+  if (!authCheck.ok) {
+    return res.status(401).json({ success: false, error: "Akses ditolak: wajib login admin." });
+  }
+  const profiles = readPrivateEmployeeProfiles();
+  return res.json({ success: true, profiles });
+});
+
+app.get("/api/private/employee-profiles/:workerId", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+  const authCheck = await verifyPrivateEmployeeAccess(req);
+  if (!authCheck.ok) {
+    return res.status(401).json({ success: false, error: "Akses ditolak: wajib login admin." });
+  }
+  const workerId = String(req.params.workerId || "").trim().slice(0, 64);
+  if (!workerId) {
+    return res.status(400).json({ success: false, error: "ID karyawan wajib diisi." });
+  }
+  const profiles = readPrivateEmployeeProfiles();
+  return res.json({ success: true, profile: profiles[workerId] || null });
+});
+
+app.put("/api/private/employee-profiles/:workerId", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+  const authCheck = await verifyPrivateEmployeeAccess(req);
+  if (!authCheck.ok) {
+    return res.status(401).json({ success: false, error: "Akses ditolak: wajib login admin." });
+  }
+  const workerId = String(req.params.workerId || "").trim().slice(0, 64);
+  if (!workerId) {
+    return res.status(400).json({ success: false, error: "ID karyawan wajib diisi." });
+  }
+  try {
+    const profiles = readPrivateEmployeeProfiles();
+    const saved = sanitizePrivateEmployeeProfile(workerId, req.body || {}, authCheck.actor);
+    profiles[workerId] = saved;
+    writePrivateEmployeeProfiles(profiles);
+    return res.json({ success: true, profile: saved });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || "Gagal menyimpan profil privat." });
+  }
+});
+
+app.post("/api/private/employee-profiles", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+  const authCheck = await verifyPrivateEmployeeAccess(req);
+  if (!authCheck.ok) {
+    return res.status(401).json({ success: false, error: "Akses ditolak: wajib login admin." });
+  }
+  const workerId = String(req.body?.workerId || "").trim().slice(0, 64);
+  if (!workerId) {
+    return res.status(400).json({ success: false, error: "ID karyawan wajib diisi." });
+  }
+  try {
+    const profiles = readPrivateEmployeeProfiles();
+    const saved = sanitizePrivateEmployeeProfile(workerId, req.body || {}, authCheck.actor);
+    profiles[workerId] = saved;
+    writePrivateEmployeeProfiles(profiles);
+    return res.json({ success: true, profile: saved });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || "Gagal menyimpan profil privat." });
+  }
+});
+
+app.delete("/api/private/employee-profiles/:workerId", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+  const authCheck = await verifyPrivateEmployeeAccess(req);
+  if (!authCheck.ok) {
+    return res.status(401).json({ success: false, error: "Akses ditolak: wajib login admin." });
+  }
+  const workerId = String(req.params.workerId || "").trim().slice(0, 64);
+  if (!workerId) {
+    return res.status(400).json({ success: false, error: "ID karyawan wajib diisi." });
+  }
+  try {
+    const profiles = readPrivateEmployeeProfiles();
+    if (profiles[workerId]) {
+      delete profiles[workerId];
+      writePrivateEmployeeProfiles(profiles);
+    }
+    return res.json({ success: true });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || "Gagal menghapus profil privat." });
   }
 });
 
