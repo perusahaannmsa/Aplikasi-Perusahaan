@@ -52,6 +52,7 @@ interface Pph23BupotRecapProps {
   onUpdateSubmission: (submission: Submission) => void;
   onSelectSubmission?: (sub: Submission) => void;
   onBackToVoucher?: () => void;
+  onOpenFakturPajak?: () => void;
   bupotExemptCompanies?: BupotExemptCompany[];
   pph23ObligatedCompanies?: Pph23CompanyRule[];
   onSaveBupotExemptCompanies?: (updated: BupotExemptCompany[], deletedId?: string) => void;
@@ -138,6 +139,7 @@ export const Pph23BupotRecap: React.FC<Pph23BupotRecapProps> = ({
   onUpdateSubmission,
   onSelectSubmission,
   onBackToVoucher,
+  onOpenFakturPajak,
   bupotExemptCompanies = [],
   pph23ObligatedCompanies = [],
   onSaveBupotExemptCompanies,
@@ -628,6 +630,18 @@ export const Pph23BupotRecap: React.FC<Pph23BupotRecapProps> = ({
             <ExternalLink size={13} className="text-amber-700" />
             <span>Web Coretax DJP</span>
           </a>
+
+          {onOpenFakturPajak && (
+            <button
+              type="button"
+              onClick={onOpenFakturPajak}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-900 font-bold rounded-xl transition text-xs shadow-3xs cursor-pointer"
+              title="Buka Rekap Faktur Pajak Keluaran & Masukan (Import Excel Coretax)"
+            >
+              <Receipt size={13} className="text-emerald-700" />
+              <span>Faktur Pajak (PPN)</span>
+            </button>
+          )}
 
           <button
             onClick={handleCopyAllForCoretax}

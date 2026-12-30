@@ -42,6 +42,7 @@ import { GeneralLedger } from './components/GeneralLedger';
 import { WhatsAppBaileysModal } from './components/WhatsAppBaileysModal';
 import { LiveClock } from './components/LiveClock';
 import { Pph23BupotRecap } from './components/Pph23BupotRecap';
+import { CoretaxFakturRecap } from './components/CoretaxFakturRecap';
 import { ProjectBudgetRab } from './components/ProjectBudgetRab';
 import { CompanySwitcherModal } from './components/CompanySwitcherModal';
 import { InternalMemoManager } from './components/InternalMemoManager';
@@ -1724,7 +1725,7 @@ export default function App() {
 
     if (!authUser) return;
 
-    if (view === 'npwp' || view === 'pph23' || view === 'bulanan' || view === 'agenda' || view === 'form') {
+    if (view === 'npwp' || view === 'pph23' || view === 'faktur_pajak' || view === 'bulanan' || view === 'agenda' || view === 'form') {
       // Cache-First: hanya membaca Firebase jika cache lokal kosong (0 read saat cache terisi)
       loadPph23CompaniesCacheFirst(false)
         .then(res => {
@@ -1736,7 +1737,7 @@ export default function App() {
         })
         .catch(() => {});
 
-      if (view === 'npwp' || view === 'pph23') {
+      if (view === 'npwp' || view === 'pph23' || view === 'faktur_pajak') {
         loadNpwpRecordsFromFirestore(false)
           .then(records => {
             if (records && records.length > 0) {
@@ -5671,6 +5672,18 @@ export default function App() {
               setView('print');
             }}
             onBackToVoucher={() => setView('list')}
+            onOpenFakturPajak={() => setView('faktur_pajak')}
+          />
+        )}
+
+        {/* VIEW 10B: Rekap Faktur Pajak Keluaran & Masukan (Import Excel Coretax DJP) */}
+        {view === 'faktur_pajak' && (
+          <CoretaxFakturRecap
+            npwpRecords={npwpRecords}
+            activeCompanyId={userProfile?.companyId}
+            activeCompanyName={userProfile?.companyName || 'PT. Nusantara Mineral Sukses Abadi'}
+            onBackToVoucher={() => setView('list')}
+            onOpenPph23={() => setView('pph23')}
           />
         )}
 

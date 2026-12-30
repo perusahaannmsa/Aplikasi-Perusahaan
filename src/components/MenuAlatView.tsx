@@ -11,6 +11,7 @@ import {
   Cloud,
   Database,
   ExternalLink,
+  FileSpreadsheet,
   FileText,
   HandCoins,
   HardDrive,
@@ -35,6 +36,7 @@ export type AppViewMode =
   | 'agenda'
   | 'ledger'
   | 'pph23'
+  | 'faktur_pajak'
   | 'rab'
   | 'memo'
   | 'cuti'
@@ -140,6 +142,16 @@ export const MenuAlatView: React.FC<MenuAlatViewProps> = ({
         icon: <Receipt size={18} />,
         accentBg: 'bg-amber-100 text-amber-800',
         onClick: () => onNavigateView('pph23'),
+      },
+      {
+        id: 'faktur_pajak',
+        group: 'keuangan',
+        title: 'Rekap Faktur Pajak (Coretax)',
+        description: 'Import Excel Faktur Pajak Keluaran & Masukan dari Coretax otomatis serta ekspor PDF/Excel resmi.',
+        tag: 'PPN',
+        icon: <FileSpreadsheet size={18} />,
+        accentBg: 'bg-emerald-100 text-emerald-800',
+        onClick: () => onNavigateView('faktur_pajak'),
       },
       {
         id: 'accurate',

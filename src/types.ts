@@ -915,3 +915,65 @@ export interface EmployeeLeaveLetter {
   updatedAt?: string;
 }
 
+/* ============================================================================
+ * REKAP FAKTUR PAJAK (CORETAX DJP) — KELUARAN & MASUKAN
+ * ============================================================================ */
+export type TaxInvoiceKind = 'keluaran' | 'masukan';
+
+export type TaxInvoiceStandardStatus = 'CREDITED' | 'APPROVED' | 'CANCELED' | 'AMENDED';
+
+export interface TaxInvoiceRecord {
+  id: string;
+  kind: TaxInvoiceKind;
+  /** Tab/sheet bucket: '2025' | '2026' | '2027' | custom year | 'draft' */
+  yearKey: string;
+  /** NPWP Pembeli (keluaran) atau NPWP Penjual (masukan) */
+  npwp: string;
+  /** Nama Pembeli (keluaran) atau Nama Penjual (masukan) */
+  nama: string;
+  kodeTransaksi?: string;
+  nomorFakturPajak: string;
+  tanggalFakturPajak?: string;
+  /** Nama bulan Indonesia: Januari .. Desember */
+  masaPajak: string;
+  tahun: number;
+  masaPajakPengkreditkan?: string;
+  tahunPajakPengkreditkan?: string;
+  /** CREDITED | APPROVED | CANCELED | AMENDED | lainnya */
+  statusFaktur: string;
+  eSignStatus?: string;
+  hargaJual: number;
+  dppNilaiLain: number;
+  ppn: number;
+  ppnbm?: number;
+  penandatanganOrPerekam?: string;
+  referensi: string;
+  nomorSp2d?: string;
+  metodeInput?: string;
+  valid?: string;
+  dilaporkan?: string;
+  dilaporkanOlehPenjual?: string;
+  dilaporkanOlehPemungut?: string;
+  isDraft?: boolean;
+  companyId?: string;
+  importedFrom?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TaxInvoiceTotals {
+  hargaJual: number;
+  dppNilaiLain: number;
+  ppn: number;
+  count: number;
+}
+
+export interface TaxInvoiceSummary {
+  total: TaxInvoiceTotals;
+  credited: TaxInvoiceTotals;
+  approved: TaxInvoiceTotals;
+  canceled: TaxInvoiceTotals;
+  amended: TaxInvoiceTotals;
+  other: TaxInvoiceTotals;
+  allStatusSum: TaxInvoiceTotals;
+}

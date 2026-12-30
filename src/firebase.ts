@@ -40,7 +40,7 @@ import {
   browserLocalPersistence,
   inMemoryPersistence
 } from 'firebase/auth';
-import { Submission, SubmissionItem, ActivityLog, NpwpRecord, CompanyProfile, InternalMemo, Worker, MonthlyRecurringTransaction, EmployeeLoan, EmployeeLeaveLetter, BupotExemptCompany, Pph23CompanyRule, Pph23CacheMeta, SavedKopSuratLink } from './types';
+import { Submission, SubmissionItem, ActivityLog, NpwpRecord, CompanyProfile, InternalMemo, Worker, MonthlyRecurringTransaction, EmployeeLoan, EmployeeLeaveLetter, BupotExemptCompany, Pph23CompanyRule, Pph23CacheMeta, SavedKopSuratLink, TaxInvoiceKind, TaxInvoiceRecord } from './types';
 import { INITIAL_WORKERS } from './constantsAbsen';
 import { isPettyCashSubmission, getPettyCashCustodian, isInvoiceSubmission } from './utils';
 import { hydrateCompanySignersFromServerSettings } from './utils/companySigners';
@@ -8161,6 +8161,224 @@ export const saveKopSuratLinksToFirestore = async (
   }
 };
 
+// =============================================================================
+// REKAP FAKTUR PAJAK (CORETAX DJP) — BUCKETED LOCAL + FIRESTORE SYNC
+// Stored under existing `attendance` collection using doc IDs:
+//   - attendance/faktur_pajak_index
+//   - attendance/faktur_pajak_{keluaran|masukan}_{yearKey}
+// Keeping one doc per (kind, yearKey) guarantees < 1MB doc size and 1 write per sheet.
+// =============================================================================
+const STORAGE_KEY_TAX_INVOICES_PREFIX = 'nmsa_faktur_pajak_v1_';
+const STORAGE_KEY_TAX_INVOICES_INDEX = 'nmsa_faktur_pajak_index_v1';
+const TAX_INVOICE_INDEX_DOC_ID = 'faktur_pajak_index';
+
+export interface TaxInvoiceBucketIndexEntry {
+  kind: TaxInvoiceKind;
+  yearKey: string;
+  count: number;
+  updatedAt: string;
+}
+
+const makeTaxBucketDocId = (kind: TaxInvoiceKind, yearKey: string): string => {
+  const safeYear = String(yearKey || 'draft').toLowerCase().replace(/[^a-z0-9]/g, '') || 'draft';
+  return `faktur_pajak_${kind}_${safeYear}`;
+};
+
+const makeTaxBucketLocalKey = (kind: TaxInvoiceKind, yearKey: string): string => {
+  const safeYear = String(yearKey || 'draft').toLowerCase().replace(/[^a-z0-9]/g, '') || 'draft';
+  return `${STORAGE_KEY_TAX_INVOICES_PREFIX}${kind}_${safeYear}`;
+};
+
+export const readTaxInvoiceIndexLocal = (): TaxInvoiceBucketIndexEntry[] => {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_TAX_INVOICES_INDEX);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+export const writeTaxInvoiceIndexLocal = (entries: TaxInvoiceBucketIndexEntry[]): void => {
+  try {
+    localStorage.setItem(STORAGE_KEY_TAX_INVOICES_INDEX, JSON.stringify(entries));
+  } catch {}
+};
+
+export const loadTaxInvoiceBucketLocal = (kind: TaxInvoiceKind, yearKey: string): TaxInvoiceRecord[] => {
+  try {
+    const raw = localStorage.getItem(makeTaxBucketLocalKey(kind, yearKey));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+export const saveTaxInvoiceBucketLocal = (
+  kind: TaxInvoiceKind,
+  yearKey: string,
+  records: TaxInvoiceRecord[]
+): void => {
+  const nowIso = new Date().toISOString();
+  try {
+    localStorage.setItem(makeTaxBucketLocalKey(kind, yearKey), JSON.stringify(records));
+  } catch {}
+  const idx = readTaxInvoiceIndexLocal();
+  const safeYear = String(yearKey || 'draft').toLowerCase();
+  const filtered = idx.filter((e) => !(e.kind === kind && String(e.yearKey).toLowerCase() === safeYear));
+  filtered.push({ kind, yearKey: safeYear, count: records.length, updatedAt: nowIso });
+  writeTaxInvoiceIndexLocal(filtered);
+};
+
+export const saveTaxInvoiceBucketToFirestore = async (
+  kind: TaxInvoiceKind,
+  yearKey: string,
+  records: TaxInvoiceRecord[]
+): Promise<{ savedToFirestore: boolean; error?: string }> => {
+  saveTaxInvoiceBucketLocal(kind, yearKey, records);
+  const nowIso = new Date().toISOString();
+
+  if (!isFirebaseConfigured() || !firestoreDb || !hasAuthenticatedFirebaseUser()) {
+    return { savedToFirestore: false, error: 'Tersimpan lokal (login Firebase untuk sinkron antar perangkat).' };
+  }
+  if (isFirestoreQuotaExceeded()) {
+    return { savedToFirestore: false, error: 'Kuota Firestore harian habis; data tetap tersimpan lokal.' };
+  }
+  if (isFirestorePermissionDenied()) {
+    return { savedToFirestore: false, error: 'Izin Firestore ditolak; data tetap tersimpan lokal.' };
+  }
+  if (isFirestoreInternalDegraded()) {
+    return { savedToFirestore: false, error: 'Koneksi Firestore sedang memulihkan diri; data tetap tersimpan lokal.' };
+  }
+
+  const safeYear = String(yearKey || 'draft').toLowerCase().replace(/[^a-z0-9]/g, '') || 'draft';
+  const docId = makeTaxBucketDocId(kind, safeYear);
+  const cleanRecords = cleanUndefined(records);
+
+  try {
+    const docRef = doc(firestoreDb, 'attendance', docId);
+    await withTimeout(
+      setDoc(
+        docRef,
+        {
+          kind,
+          yearKey: safeYear,
+          records: cleanRecords,
+          totalRecords: cleanRecords.length,
+          updatedAt: nowIso,
+        },
+        { merge: true }
+      ),
+      15000,
+      `Menyimpan Rekap ${docId}`
+    );
+    recordFirestoreWrites(1);
+
+    const updatedIndex = readTaxInvoiceIndexLocal();
+    const indexRef = doc(firestoreDb, 'attendance', TAX_INVOICE_INDEX_DOC_ID);
+    await withTimeout(
+      setDoc(
+        indexRef,
+        {
+          buckets: updatedIndex,
+          updatedAt: nowIso,
+        },
+        { merge: true }
+      ),
+      10000,
+      'Memperbarui indeks Faktur Pajak'
+    );
+    recordFirestoreWrites(1);
+
+    return { savedToFirestore: true };
+  } catch (err: any) {
+    if (err?.code === 'resource-exhausted' || err?.message?.includes('Quota exceeded')) {
+      markFirestoreQuotaExceeded(err);
+    } else if (isFirestorePermissionError(err)) {
+      markFirestorePermissionDenied(err);
+    } else {
+      markFirestoreInternalAssertion(err);
+      console.warn(`⚠️ Gagal menyimpan attendance/${docId}:`, err?.message || err);
+    }
+    return {
+      savedToFirestore: false,
+      error: err?.message || 'Gagal menyimpan ke Firestore; tersimpan lokal.',
+    };
+  }
+};
+
+export const loadTaxInvoiceBucketFromFirestore = async (
+  kind: TaxInvoiceKind,
+  yearKey: string,
+  forceRefresh = false
+): Promise<TaxInvoiceRecord[] | null> => {
+  if (!forceRefresh) {
+    const local = loadTaxInvoiceBucketLocal(kind, yearKey);
+    if (local.length > 0) return local;
+  }
+  if (!isFirebaseConfigured() || !firestoreDb || !hasAuthenticatedFirebaseUser() || isFirestoreQuotaExceeded() || isFirestorePermissionDenied() || isFirestoreInternalDegraded()) {
+    return null;
+  }
+  const safeYear = String(yearKey || 'draft').toLowerCase().replace(/[^a-z0-9]/g, '') || 'draft';
+  const docId = makeTaxBucketDocId(kind, safeYear);
+  try {
+    const docRef = doc(firestoreDb, 'attendance', docId);
+    const snap = await withTimeout(getDoc(docRef), 12000, `Memuat ${docId}`);
+    recordFirestoreReads(1);
+    if (snap.exists()) {
+      const data = snap.data() || {};
+      const records: TaxInvoiceRecord[] = Array.isArray(data.records) ? data.records : [];
+      saveTaxInvoiceBucketLocal(kind, safeYear, records);
+      return records;
+    }
+    return [];
+  } catch (err: any) {
+    if (err?.code === 'resource-exhausted' || err?.message?.includes('Quota exceeded')) {
+      markFirestoreQuotaExceeded(err);
+    } else if (isFirestorePermissionError(err)) {
+      markFirestorePermissionDenied(err);
+    } else {
+      markFirestoreInternalAssertion(err);
+      console.warn(`⚠️ Gagal memuat attendance/${docId}:`, err?.message || err);
+    }
+    return null;
+  }
+};
+
+export const loadTaxInvoiceIndexFromFirestore = async (): Promise<TaxInvoiceBucketIndexEntry[] | null> => {
+  if (!isFirebaseConfigured() || !firestoreDb || !hasAuthenticatedFirebaseUser() || isFirestoreQuotaExceeded() || isFirestorePermissionDenied() || isFirestoreInternalDegraded()) {
+    return null;
+  }
+  try {
+    const indexRef = doc(firestoreDb, 'attendance', TAX_INVOICE_INDEX_DOC_ID);
+    const snap = await withTimeout(getDoc(indexRef), 10000, 'Memuat indeks Faktur Pajak');
+    recordFirestoreReads(1);
+    if (snap.exists()) {
+      const data = snap.data() || {};
+      const buckets: TaxInvoiceBucketIndexEntry[] = Array.isArray(data.buckets) ? data.buckets : [];
+      if (buckets.length > 0) {
+        writeTaxInvoiceIndexLocal(buckets);
+      }
+      return buckets;
+    }
+    return [];
+  } catch (err: any) {
+    if (err?.code === 'resource-exhausted' || err?.message?.includes('Quota exceeded')) {
+      markFirestoreQuotaExceeded(err);
+    } else if (isFirestorePermissionError(err)) {
+      markFirestorePermissionDenied(err);
+    } else {
+      markFirestoreInternalAssertion(err);
+      console.warn('⚠️ Gagal memuat indeks faktur pajak:', err?.message || err);
+    }
+    return null;
+  }
+};
+
 // Load initial config checking
 initializeFirebaseApp();
+
 

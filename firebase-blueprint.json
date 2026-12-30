@@ -183,6 +183,27 @@
         "updatedAt": { "type": "string" }
       },
       "required": ["id", "name", "url"]
+    },
+    "taxInvoiceRecord": {
+      "title": "TaxInvoiceRecord",
+      "description": "Coretax DJP VAT invoice record (Faktur Pajak Keluaran & Masukan) grouped per year/draft bucket under attendance/faktur_pajak_*.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "kind": { "type": "string", "enum": ["keluaran", "masukan"] },
+        "yearKey": { "type": "string" },
+        "npwp": { "type": "string" },
+        "nama": { "type": "string" },
+        "nomorFakturPajak": { "type": "string" },
+        "masaPajak": { "type": "string" },
+        "tahun": { "type": "number" },
+        "statusFaktur": { "type": "string" },
+        "hargaJual": { "type": "number" },
+        "dppNilaiLain": { "type": "number" },
+        "ppn": { "type": "number" },
+        "referensi": { "type": "string" }
+      },
+      "required": ["id", "kind", "yearKey", "nomorFakturPajak"]
     }
   },
   "firestore": {
@@ -200,7 +221,7 @@
     },
     "attendance": {
       "schema": "attendanceRecord",
-      "description": "Daily employee attendance, weekly meal allowance reports, workers_master, internal_memos_master, employee_loans_master, monthly_transactions_master, bupot_exempt_companies_master, pph23_companies_master, kop_surat_links_master, and rep_*."
+      "description": "Daily employee attendance, weekly meal allowance reports, workers_master, internal_memos_master, employee_loans_master, monthly_transactions_master, bupot_exempt_companies_master, pph23_companies_master, kop_surat_links_master, faktur_pajak_index, faktur_pajak_*, and rep_*."
     },
     "internal_memos": {
       "schema": "internalMemo",

@@ -1716,6 +1716,11 @@ export function AbsensiHarianNmsa({
   const [reportSubmitMsg, setReportSubmitMsg] = useState<string>("");
   const [reportStatus, setReportStatus] = useState<string>("Sakit");
   const [manageStatusModal, setManageStatusModal] = useState<{ workerId: string; workerName: string; date: string; status: string; reason: string } | null>(null);
+  const [manageStatusReasonInput, setManageStatusReasonInput] = useState<string>("");
+
+  useEffect(() => {
+    setManageStatusReasonInput(manageStatusModal?.reason || "");
+  }, [manageStatusModal?.workerId, manageStatusModal?.date, manageStatusModal?.reason]);
 
   // Geolocation States for Workspace Verification
   const [userCoords, setUserCoords] = useState<{ latitude: number; longitude: number } | null>(null);
@@ -9667,7 +9672,7 @@ export function AbsensiHarianNmsa({
                                            workerName: worker.name,
                                            date: dateStr,
                                            status: isChecked ? "Hadir" : "Absen",
-                                           reason: ""
+                                           reason: reasonText || ""
                                          });
                                        }}
                                        className={`w-8 h-8 rounded-xl border flex items-center justify-center transition cursor-pointer ${
@@ -9692,7 +9697,7 @@ export function AbsensiHarianNmsa({
                                            workerName: worker.name,
                                            date: dateStr,
                                            status: isChecked ? "Hadir" : "Absen",
-                                           reason: ""
+                                           reason: reasonText || ""
                                          });
                                        }}
                                        className="opacity-0 group-hover:opacity-100 absolute -bottom-1.5 -right-1.5 w-4 h-4 rounded-full bg-slate-700 text-white text-[9px] font-bold flex items-center justify-center transition hover:scale-110 shadow-xs cursor-pointer z-10"
@@ -14043,29 +14048,41 @@ export function AbsensiHarianNmsa({
                     </div>
                   </div>
                   
-                  {manageStatusModal.reason && (
-                    <div className="space-y-1 pt-2 border-t border-slate-100">
-                      <span className="text-[10px] uppercase font-bold tracking-wider text-slate-400">Alasan Tertulis</span>
-                      <p className="text-xs text-slate-700 bg-slate-50 p-3 rounded-xl border border-slate-100 italic leading-relaxed whitespace-pre-wrap">
-                        {manageStatusModal.reason}
-                      </p>
-                    </div>
-                  )}
+                  <div className="space-y-1 pt-2 border-t border-slate-100">
+                    <label className="text-[10px] uppercase font-bold tracking-wider text-slate-400 block">
+                      Alasan / Keterangan Tertulis
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={manageStatusReasonInput}
+                      onChange={(e) => setManageStatusReasonInput(e.target.value)}
+                      placeholder="Contoh: Absen tanpa keterangan, Sakit demam, Izin keluarga..."
+                      className="w-full text-xs text-slate-800 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200 leading-relaxed resize-none focus:outline-none focus:ring-2 focus:ring-slate-300 focus:bg-white"
+                    />
+                  </div>
 
                   <div className="space-y-2 pt-2 border-t border-slate-100">
                      <span className="text-[10px] uppercase font-bold tracking-wider text-slate-400 mb-1 block">Ubah Status Menjadi</span>
                      {(() => {
-                       const handleApplyStatus = (statusType: "Hadir" | "Alpa" | "Absen" | "Sakit" | "Izin" | "Cuti" | "Meeting" | "CLEAR") => {
+                       const handleApplyStatus = (statusType: "Hadir" | "Alpa" | "Absen" | "DASH" | "Sakit" | "Izin" | "Cuti" | "Meeting" | "CLEAR") => {
                          const now = Date.now();
                          lastUserInteractionTimeRef.current = now;
                          const dateToChange = manageStatusModal.date;
                          const targetWorkerId = manageStatusModal.workerId;
+                         const typedReason = manageStatusReasonInput.trim();
+                         const mappedCustomStatus =
+                           statusType === "DASH"
+                             ? "-"
+                             : statusType !== "Hadir" && statusType !== "CLEAR"
+                             ? (statusType as any)
+                             : undefined;
+
                          localRecordModificationsRef.current.set(`${targetWorkerId}_${dateToChange}`, {
                            timestamp: now,
                            workerId: targetWorkerId,
                            date: dateToChange,
                            isPresent: statusType === "Hadir",
-                           customStatus: statusType !== "Hadir" && statusType !== "CLEAR" ? (statusType as any) : undefined,
+                           customStatus: mappedCustomStatus,
                          });
                          const updated = attendanceRecords.map((r) => {
                            if (r.workerId === targetWorkerId) {
@@ -14085,15 +14102,15 @@ export function AbsensiHarianNmsa({
                              } else if (statusType === "Alpa") {
                                delete newAtt[dateToChange];
                                newCustomStatus[dateToChange] = "Alpa";
-                               newReasons[dateToChange] = "Alfa / Alpa";
-                             } else if (statusType === "Absen") {
+                               newReasons[dateToChange] = typedReason || "Alfa / Alpa";
+                             } else if (statusType === "DASH" || statusType === "Absen") {
                                delete newAtt[dateToChange];
-                               newCustomStatus[dateToChange] = "Absen";
-                               newReasons[dateToChange] = "Belum ditandai Alfa";
+                               newCustomStatus[dateToChange] = "-";
+                               newReasons[dateToChange] = typedReason || "Absen tanpa keterangan";
                              } else {
                                delete newAtt[dateToChange];
                                newCustomStatus[dateToChange] = statusType as any;
-                               newReasons[dateToChange] = "Diatur manual oleh admin";
+                               newReasons[dateToChange] = typedReason || "Diatur manual oleh admin";
                              }
                              return { ...r, attendance: newAtt, customStatus: newCustomStatus, reasons: newReasons, dateUpdatedAt: newDateUpdatedAt };
                            }
@@ -14174,13 +14191,24 @@ export function AbsensiHarianNmsa({
                                Meeting di Luar
                              </button>
                            </div>
-                           <button
-                             type="button"
-                             onClick={() => handleApplyStatus("CLEAR")}
-                             className="w-full bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold py-2 rounded-xl transition cursor-pointer border border-slate-200"
-                           >
-                             Tanda - / Kosongkan (Tidak Potong Cuti)
-                           </button>
+                           <div className="grid grid-cols-2 gap-2">
+                             <button
+                               type="button"
+                               onClick={() => handleApplyStatus("DASH")}
+                               className="w-full bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold py-2 rounded-xl transition cursor-pointer border border-slate-300"
+                               title="Tandai - dengan alasan tertulis (tidak memotong jatah cuti tahunan)"
+                             >
+                               Tanda - (Tdk Potong)
+                             </button>
+                             <button
+                               type="button"
+                               onClick={() => handleApplyStatus("CLEAR")}
+                               className="w-full bg-slate-50 hover:bg-slate-100 text-slate-600 text-xs font-semibold py-2 rounded-xl transition cursor-pointer border border-slate-200"
+                               title="Kosongkan status kembali seperti belum diisi"
+                             >
+                               Kosongkan (Reset)
+                             </button>
+                           </div>
                          </div>
                        );
                      })()}
