@@ -31,6 +31,57 @@ export const STANDARD_TAX_STATUSES = [
 
 export const DEFAULT_YEAR_KEYS = ['2025', '2026', '2027', 'draft'] as const;
 
+export const ALL_YEARS_KEY = 'all';
+
+/**
+ * Canonical Coretax DJP export column order for FPM (Faktur Pajak Masukan): A1..S1
+ */
+export const FPM_CORETAX_HEADERS = [
+  'NPWP Penjual',
+  'Nama Penjual',
+  'Nomor Faktur Pajak',
+  'Tanggal Faktur Pajak',
+  'Masa Pajak',
+  'Tahun',
+  'Masa Pajak Pengkreditkan',
+  'Tahun Pajak Pengkreditan',
+  'Status Faktur',
+  'Harga Jual/Penggantian/DPP',
+  'DPP Nilai Lain/DPP',
+  'PPN',
+  'PPnBM',
+  'Perekam',
+  'Referensi',
+  'Nomor SP2D',
+  'Valid',
+  'Dilaporkan',
+  'Dilaporkan oleh Penjual',
+] as const;
+
+/**
+ * Canonical Coretax DJP export column order for FPK (Faktur Pajak Keluaran): A1..R1
+ */
+export const FPK_CORETAX_HEADERS = [
+  'NPWP Pembeli / Identitas lainnya',
+  'Nama Pembeli',
+  'Kode Transaksi',
+  'Nomor Faktur Pajak',
+  'Tanggal Faktur Pajak',
+  'Masa Pajak',
+  'Tahun',
+  'Status Faktur',
+  'ESignStatus',
+  'Harga Jual/Penggantian/DPP',
+  'DPP Nilai Lain/DPP',
+  'PPN',
+  'PPnBM',
+  'Penandatangan',
+  'Referensi',
+  'Metode Input',
+  'Dilaporkan oleh Penjual',
+  'Dilaporkan oleh Pemungut PPN',
+] as const;
+
 const MONTH_INDEX_MAP: Record<string, number> = {
   januari: 0,
   january: 0,
@@ -281,9 +332,14 @@ export function getTaxRecapTitle(
   monthFilter: string
 ): string {
   const base = kind === 'keluaran' ? 'Faktur Pajak Keluaran' : 'Faktur Pajak Masukan';
-  const yearPart = yearKey === 'draft' ? '(Draft)' : `Tahun ${yearKey}`;
+  const yearPart =
+    yearKey === 'all'
+      ? 'Semua Tahun (Awal–Akhir)'
+      : yearKey === 'draft'
+      ? '(Draft)'
+      : `Tahun ${yearKey}`;
   if (!monthFilter || monthFilter === 'ALL') {
-    if (kind === 'keluaran') {
+    if (kind === 'keluaran' && yearKey !== 'all') {
       return `${base} ${yearPart} Semua Bulan`;
     }
     return `${base} ${yearPart}`;
@@ -627,7 +683,9 @@ export function sortTaxInvoices(records: TaxInvoiceRecord[]): TaxInvoiceRecord[]
 export interface ParsedCoretaxSheet {
   sheetName: string;
   detectedKind: TaxInvoiceKind;
+  detectedFormatLabel: string;
   detectedYearKey: string;
+  detectedYears: string[];
   rows: TaxInvoiceRecord[];
   matchedNpwpCount: number;
   skippedSummaryRows: number;
@@ -794,6 +852,28 @@ function detectColumns(headerRow: unknown[]): {
     }
   });
 
+  // Explicit positional check for canonical Coretax A1..S1 (FPM) vs A1..R1 (FPK)
+  const colA = normalizeTextKey(headerRow[0]);
+  const colB = normalizeTextKey(headerRow[1]);
+  const colC = normalizeTextKey(headerRow[2]);
+  const colI = normalizeTextKey(headerRow[8]);
+  const colN = normalizeTextKey(headerRow[13]);
+
+  if (
+    colA.includes('npwp penjual') ||
+    colB.includes('nama penjual') ||
+    colC.includes('nomor faktur') && colN.includes('perekam')
+  ) {
+    masukanScore += 8;
+  } else if (
+    colA.includes('npwp pembeli') ||
+    colB.includes('nama pembeli') ||
+    (colC.includes('kode transaksi') && colI.includes('esign')) ||
+    colN.includes('penandatangan')
+  ) {
+    keluaranScore += 8;
+  }
+
   const kindHint: TaxInvoiceKind | null =
     masukanScore > keluaranScore
       ? 'masukan'
@@ -806,8 +886,24 @@ function detectColumns(headerRow: unknown[]): {
 
 function detectKindFromSheetOrFile(sheetName: string, fileName: string): TaxInvoiceKind | null {
   const combined = `${sheetName} ${fileName}`.toLowerCase();
-  if (combined.includes('masukan') || /\bfp[\s_-]*m\b/.test(combined)) return 'masukan';
-  if (combined.includes('keluaran') || /\bfp[\s_-]*k\b/.test(combined)) return 'keluaran';
+  if (
+    combined.includes('masukan') ||
+    /\bfpm\b/.test(combined) ||
+    combined.includes('fpm_') ||
+    combined.includes('fpm-') ||
+    /\bfp[\s_-]*m\b/.test(combined)
+  ) {
+    return 'masukan';
+  }
+  if (
+    combined.includes('keluaran') ||
+    /\bfpk\b/.test(combined) ||
+    combined.includes('fpk_') ||
+    combined.includes('fpk-') ||
+    /\bfp[\s_-]*k\b/.test(combined)
+  ) {
+    return 'keluaran';
+  }
   return null;
 }
 
@@ -1047,19 +1143,35 @@ export async function parseCoretaxExcelFile(
     const detectedYearKey = detectYearKeyFromSheetOrRows(
       sheetName,
       parsedRows,
-      options.defaultYearKey
+      options.defaultYearKey === 'all' ? String(new Date().getFullYear()) : options.defaultYearKey
     );
 
-    const normalizedRows = parsedRows.map((row) => ({
-      ...row,
-      yearKey: detectedYearKey,
-      isDraft: detectedYearKey === 'draft',
-    }));
+    const detectedYearsSet = new Set<string>();
+    const normalizedRows = parsedRows.map((row) => {
+      const rowYearKey = isDraftSheet
+        ? 'draft'
+        : row.tahun >= 2000 && row.tahun <= 2100
+        ? String(row.tahun)
+        : detectedYearKey;
+      detectedYearsSet.add(rowYearKey);
+      return {
+        ...row,
+        yearKey: rowYearKey,
+        isDraft: rowYearKey === 'draft',
+      };
+    });
+
+    const detectedFormatLabel =
+      detectedKind === 'masukan'
+        ? 'Format FPM — Masukan (Kolom A–S)'
+        : 'Format FPK — Keluaran (Kolom A–R)';
 
     sheets.push({
       sheetName,
       detectedKind,
+      detectedFormatLabel,
       detectedYearKey,
+      detectedYears: Array.from(detectedYearsSet).sort(),
       rows: normalizedRows,
       matchedNpwpCount,
       skippedSummaryRows,
@@ -1245,14 +1357,17 @@ export function exportTaxInvoiceRecapExcel(params: {
   }
 
   const sheetTabName =
-    yearKey === 'draft'
-      ? `FP ${kind === 'keluaran' ? 'Keluaran' : 'Masukan'} (Draft)`
-      : `FP ${kind === 'keluaran' ? 'Keluaran' : 'Masukan'} ${yearKey}`;
+    yearKey === 'all'
+      ? `${kind === 'keluaran' ? 'FPK' : 'FPM'} Semua Tahun`
+      : yearKey === 'draft'
+      ? `${kind === 'keluaran' ? 'FPK' : 'FPM'} (Draft)`
+      : `${kind === 'keluaran' ? 'FPK' : 'FPM'} ${yearKey}`;
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, sheetTabName.slice(0, 31));
 
+  const yearSlug = yearKey === 'all' ? 'Semua_Tahun' : yearKey;
   const monthSlug = !monthFilter || monthFilter === 'ALL' ? 'Semua_Bulan' : monthFilter;
-  const fileName = `Rekap_Faktur_Pajak_${kind === 'keluaran' ? 'Keluaran' : 'Masukan'}_${yearKey}_${monthSlug}.xlsx`;
+  const fileName = `Rekap_Faktur_Pajak_${kind === 'keluaran' ? 'Keluaran' : 'Masukan'}_${yearSlug}_${monthSlug}.xlsx`;
   XLSX.writeFile(wb, fileName);
 }

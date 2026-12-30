@@ -5,6 +5,7 @@ import {
   TaxInvoiceRecord,
 } from '../types';
 import {
+  ALL_YEARS_KEY,
   DEFAULT_YEAR_KEYS,
   INDONESIAN_MONTHS,
   ParsedCoretaxSheet,
@@ -280,8 +281,69 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
       .catch(() => {});
   }, [ensureYearKeyListed]);
 
-  // Load active bucket (cache-first, fallback Firestore)
+  const numericYearKeys = useMemo(
+    () => availableYearKeys.filter((yk) => yk !== 'draft' && yk !== ALL_YEARS_KEY),
+    [availableYearKeys]
+  );
+
+  // Load active bucket (or all numeric year buckets when activeYearKey === 'all')
   useEffect(() => {
+    if (activeYearKey === ALL_YEARS_KEY) {
+      let cancelled = false;
+      const missingRemote: string[] = [];
+      const nextLoaded: Record<string, TaxInvoiceRecord[]> = {};
+      const nextCounts: Record<string, number> = {};
+
+      for (const yk of numericYearKeys) {
+        const key = makeBucketMapKey(activeKind, yk);
+        const localRows = loadTaxInvoiceBucketLocal(activeKind, yk);
+        if (localRows.length > 0) {
+          nextLoaded[key] = localRows;
+          nextCounts[key] = localRows.length;
+        } else if ((bucketCounts[key] ?? 0) > 0) {
+          missingRemote.push(yk);
+        }
+      }
+
+      if (Object.keys(nextLoaded).length > 0) {
+        setBuckets((prev) => ({ ...prev, ...nextLoaded }));
+        setBucketCounts((prev) => ({ ...prev, ...nextCounts }));
+      }
+
+      if (missingRemote.length === 0) return;
+
+      setIsLoadingBucket(true);
+      Promise.all(
+        missingRemote.map(async (yk) => {
+          const rows = await loadTaxInvoiceBucketFromFirestore(activeKind, yk, false);
+          return { yk, rows };
+        })
+      )
+        .then((results) => {
+          if (cancelled) return;
+          const fetchedBuckets: Record<string, TaxInvoiceRecord[]> = {};
+          const fetchedCounts: Record<string, number> = {};
+          results.forEach(({ yk, rows }) => {
+            if (rows) {
+              const key = makeBucketMapKey(activeKind, yk);
+              fetchedBuckets[key] = rows;
+              fetchedCounts[key] = rows.length;
+            }
+          });
+          if (Object.keys(fetchedBuckets).length > 0) {
+            setBuckets((prev) => ({ ...prev, ...fetchedBuckets }));
+            setBucketCounts((prev) => ({ ...prev, ...fetchedCounts }));
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setIsLoadingBucket(false);
+        });
+
+      return () => {
+        cancelled = true;
+      };
+    }
+
     const key = makeBucketMapKey(activeKind, activeYearKey);
     const localRows = loadTaxInvoiceBucketLocal(activeKind, activeYearKey);
     if (localRows.length > 0) {
@@ -305,13 +367,28 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [activeKind, activeYearKey]);
+  }, [activeKind, activeYearKey, numericYearKeys]);
 
   const activeBucketKey = makeBucketMapKey(activeKind, activeYearKey);
-  const rawActiveRecords = useMemo(
-    () => sortTaxInvoices(buckets[activeBucketKey] || []),
-    [buckets, activeBucketKey]
-  );
+  const rawActiveRecords = useMemo(() => {
+    if (activeYearKey === ALL_YEARS_KEY) {
+      const combined: TaxInvoiceRecord[] = [];
+      for (const yk of numericYearKeys) {
+        const rows = buckets[makeBucketMapKey(activeKind, yk)] || loadTaxInvoiceBucketLocal(activeKind, yk);
+        if (rows.length > 0) combined.push(...rows);
+      }
+      return sortTaxInvoices(combined);
+    }
+    return sortTaxInvoices(buckets[activeBucketKey] || []);
+  }, [buckets, activeBucketKey, activeKind, activeYearKey, numericYearKeys]);
+
+  const allYearsTotalCount = useMemo(() => {
+    let total = 0;
+    for (const yk of numericYearKeys) {
+      total += bucketCounts[makeBucketMapKey(activeKind, yk)] ?? 0;
+    }
+    return total;
+  }, [numericYearKeys, bucketCounts, activeKind]);
 
   // Dynamically resolve masked names (**** or XXX) from Daftar NPWP and clean sibling rows
   // so edits made in Daftar NPWP immediately reflect everywhere in table, PDF & Excel.
@@ -447,16 +524,39 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
           return next;
         });
       }
-      const rows = await loadTaxInvoiceBucketFromFirestore(activeKind, activeYearKey, true);
-      if (rows !== null) {
-        setBuckets((prev) => ({ ...prev, [activeBucketKey]: rows }));
-        setBucketCounts((prev) => ({ ...prev, [activeBucketKey]: rows.length }));
+      if (activeYearKey === ALL_YEARS_KEY) {
+        let totalLoaded = 0;
+        const yearsToFetch = new Set<string>(numericYearKeys);
+        remoteIdx?.forEach((e) => {
+          if (e.kind === activeKind && e.yearKey !== 'draft' && e.yearKey !== ALL_YEARS_KEY) {
+            yearsToFetch.add(String(e.yearKey).toLowerCase());
+          }
+        });
+        for (const yk of yearsToFetch) {
+          const rows = await loadTaxInvoiceBucketFromFirestore(activeKind, yk, true);
+          if (rows !== null) {
+            const key = makeBucketMapKey(activeKind, yk);
+            setBuckets((prev) => ({ ...prev, [key]: rows }));
+            setBucketCounts((prev) => ({ ...prev, [key]: rows.length }));
+            totalLoaded += rows.length;
+          }
+        }
         showNotice(
           'success',
-          `Berhasil menyinkronkan ${rows.length} faktur untuk ${activeKind === 'keluaran' ? 'FP Keluaran' : 'FP Masukan'} ${activeYearKey === 'draft' ? '(Draft)' : activeYearKey}.`
+          `Berhasil menyinkronkan ${totalLoaded} faktur ${activeKind === 'keluaran' ? 'FPK (Keluaran)' : 'FPM (Masukan)'} dari semua tahun.`
         );
       } else {
-        showNotice('info', 'Belum dapat terhubung ke Firebase; menampilkan data lokal.');
+        const rows = await loadTaxInvoiceBucketFromFirestore(activeKind, activeYearKey, true);
+        if (rows !== null) {
+          setBuckets((prev) => ({ ...prev, [activeBucketKey]: rows }));
+          setBucketCounts((prev) => ({ ...prev, [activeBucketKey]: rows.length }));
+          showNotice(
+            'success',
+            `Berhasil menyinkronkan ${rows.length} faktur untuk ${activeKind === 'keluaran' ? 'FPK (Keluaran)' : 'FPM (Masukan)'} ${activeYearKey === 'draft' ? '(Draft)' : activeYearKey}.`
+          );
+        } else {
+          showNotice('info', 'Belum dapat terhubung ke Firebase; menampilkan data lokal.');
+        }
       }
     } finally {
       setIsSyncingCloud(false);
@@ -472,15 +572,29 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
 
     setIsSyncingNpwp(true);
     try {
-      const res = syncTaxInvoicesWithNpwpMaster({
-        records: rawActiveRecords,
-        npwpRecords,
-        autoRegisterMissing: true,
-      });
-
-      if (res.hasRecordChanges) {
-        await persistBucket(activeKind, activeYearKey, res.updatedRecords);
-      }
+      const res = await (async () => {
+        const syncedAll = syncTaxInvoicesWithNpwpMaster({
+          records: rawActiveRecords,
+          npwpRecords,
+          autoRegisterMissing: true,
+        });
+        if (syncedAll.hasRecordChanges) {
+          if (activeYearKey === ALL_YEARS_KEY) {
+            const byYear = new Map<string, TaxInvoiceRecord[]>();
+            syncedAll.updatedRecords.forEach((rec) => {
+              const yk = String(rec.yearKey || rec.tahun || new Date().getFullYear()).toLowerCase();
+              if (!byYear.has(yk)) byYear.set(yk, []);
+              byYear.get(yk)!.push(rec);
+            });
+            for (const [yk, rows] of byYear.entries()) {
+              await persistBucket(activeKind, yk, rows);
+            }
+          } else {
+            await persistBucket(activeKind, activeYearKey, syncedAll.updatedRecords);
+          }
+        }
+        return syncedAll;
+      })();
 
       if (res.newNpwpRecords.length > 0 && onSaveNpwpRecords) {
         await onSaveNpwpRecords([...npwpRecords, ...res.newNpwpRecords]);
@@ -532,7 +646,10 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
             ...s,
             fileName: file.name,
             targetKind: s.detectedKind,
-            targetYearKey: s.detectedYearKey || activeYearKey,
+            targetYearKey:
+              s.detectedYears && s.detectedYears.length > 1 && s.detectedYearKey !== 'draft'
+                ? 'auto'
+                : s.detectedYearKey || (activeYearKey === ALL_YEARS_KEY ? String(new Date().getFullYear()) : activeYearKey),
             include: true,
           });
         });
@@ -569,19 +686,29 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
     try {
       const grouped = new Map<string, { kind: TaxInvoiceKind; yearKey: string; rows: TaxInvoiceRecord[] }>();
       for (const sheet of selected) {
-        const safeYear = String(sheet.targetYearKey || activeYearKey).toLowerCase();
-        const gKey = makeBucketMapKey(sheet.targetKind, safeYear);
-        if (!grouped.has(gKey)) {
-          grouped.set(gKey, { kind: sheet.targetKind, yearKey: safeYear, rows: [] });
-        }
-        const entry = grouped.get(gKey)!;
+        const rawTarget = String(sheet.targetYearKey || '').trim().toLowerCase();
+        const isExplicitDraft = rawTarget === 'draft';
+        const isAutoSplit = !rawTarget || rawTarget === 'auto' || rawTarget === ALL_YEARS_KEY;
         const nowIso = new Date().toISOString();
+
         sheet.rows.forEach((r) => {
-          entry.rows.push({
+          const rowYear =
+            isExplicitDraft
+              ? 'draft'
+              : isAutoSplit
+              ? r.tahun >= 2000 && r.tahun <= 2100
+                ? String(r.tahun)
+                : sheet.detectedYearKey || String(new Date().getFullYear())
+              : rawTarget;
+          const gKey = makeBucketMapKey(sheet.targetKind, rowYear);
+          if (!grouped.has(gKey)) {
+            grouped.set(gKey, { kind: sheet.targetKind, yearKey: rowYear, rows: [] });
+          }
+          grouped.get(gKey)!.rows.push({
             ...r,
             kind: sheet.targetKind,
-            yearKey: safeYear,
-            isDraft: safeYear === 'draft',
+            yearKey: rowYear,
+            isDraft: rowYear === 'draft',
             id: buildTaxInvoiceId(sheet.targetKind, r.nomorFakturPajak, r.nama),
             updatedAt: nowIso,
           });
@@ -687,16 +814,19 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
     }
   };
 
-  // --- Quick Inline Status Change ---
+  // --- Quick Inline Status Change (writes straight back to the row's own year bucket) ---
   const handleInlineStatusChange = async (record: TaxInvoiceRecord, newStatus: string) => {
-    const updated = rawActiveRecords.map((r) =>
+    const targetYear = String(record.yearKey || (activeYearKey === ALL_YEARS_KEY ? record.tahun : activeYearKey) || 'draft').toLowerCase();
+    const bucketRows =
+      buckets[makeBucketMapKey(activeKind, targetYear)] || loadTaxInvoiceBucketLocal(activeKind, targetYear);
+    const updated = bucketRows.map((r) =>
       r.id === record.id
         ? { ...r, statusFaktur: newStatus, updatedAt: new Date().toISOString() }
         : r
     );
     await persistBucket(
       activeKind,
-      activeYearKey,
+      targetYear,
       updated,
       `Status ${record.nomorFakturPajak} diubah ke ${newStatus}`
     );
@@ -772,11 +902,16 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
       return;
     }
 
+    const targetYear =
+      activeYearKey === ALL_YEARS_KEY
+        ? String(Number(editorDraft.tahun) || new Date().getFullYear())
+        : activeYearKey;
+
     const nowIso = new Date().toISOString();
     const recordObj: TaxInvoiceRecord = {
       id: editorDraft.id || buildTaxInvoiceId(activeKind, cleanNo, editorDraft.nama),
       kind: activeKind,
-      yearKey: activeYearKey,
+      yearKey: targetYear,
       npwp: editorDraft.npwp.trim(),
       nama: editorDraft.nama.trim(),
       kodeTransaksi: editorDraft.kodeTransaksi.trim(),
@@ -789,15 +924,18 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
       dppNilaiLain: Number(String(editorDraft.dppNilaiLain).replace(/[^\d.-]/g, '')) || 0,
       ppn: Number(String(editorDraft.ppn).replace(/[^\d.-]/g, '')) || 0,
       referensi: editorDraft.referensi.trim(),
-      isDraft: activeYearKey === 'draft',
+      isDraft: targetYear === 'draft',
       companyId: activeCompanyId,
       createdAt: nowIso,
       updatedAt: nowIso,
     };
 
+    const existingTargetRows =
+      buckets[makeBucketMapKey(activeKind, targetYear)] || loadTaxInvoiceBucketLocal(activeKind, targetYear);
+
     const nextRows = editorDraft.id
-      ? rawActiveRecords.map((r) => (r.id === editorDraft.id ? { ...r, ...recordObj, createdAt: r.createdAt } : r))
-      : [...rawActiveRecords.filter((r) => normalizeInvoiceNumber(r.nomorFakturPajak) !== cleanNo), recordObj];
+      ? existingTargetRows.map((r) => (r.id === editorDraft.id ? { ...r, ...recordObj, createdAt: r.createdAt } : r))
+      : [...existingTargetRows.filter((r) => normalizeInvoiceNumber(r.nomorFakturPajak) !== cleanNo), recordObj];
 
     // If user typed a new NPWP not yet in Daftar NPWP, auto-save it
     const nk = normalizeNpwpForMatch(recordObj.npwp);
@@ -828,20 +966,23 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
     setEditorOpen(false);
     await persistBucket(
       activeKind,
-      activeYearKey,
+      targetYear,
       nextRows,
       editorDraft.id
         ? `Faktur ${cleanNo} diperbarui`
-        : `Faktur ${cleanNo} ditambahkan${savedNewNpwp ? ' & NPWP disimpan ke Daftar NPWP' : ''}`,
+        : `Faktur ${cleanNo} ditambahkan ke ${targetYear === 'draft' ? 'Draft' : `Tahun ${targetYear}`}${savedNewNpwp ? ' & NPWP disimpan ke Daftar NPWP' : ''}`,
       savedNewNpwp
     );
   };
 
   const handleDeleteRow = async (rec: TaxInvoiceRecord) => {
-    const nextRows = rawActiveRecords.filter((r) => r.id !== rec.id);
+    const targetYear = String(rec.yearKey || (activeYearKey === ALL_YEARS_KEY ? rec.tahun : activeYearKey) || 'draft').toLowerCase();
+    const bucketRows =
+      buckets[makeBucketMapKey(activeKind, targetYear)] || loadTaxInvoiceBucketLocal(activeKind, targetYear);
+    const nextRows = bucketRows.filter((r) => r.id !== rec.id);
     await persistBucket(
       activeKind,
-      activeYearKey,
+      targetYear,
       nextRows,
       `Faktur ${rec.nomorFakturPajak} dihapus`
     );
@@ -1108,9 +1249,9 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
           </div>
         </div>
 
-        {/* Kind Switch + Compact Year Dropdown */}
+        {/* Separated Kind Switch (FPK A-R vs FPM A-S) + Compact Year / Semua Waktu Dropdown */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-stone-100">
-          <div className="inline-flex p-1 rounded-xl bg-stone-100 border border-stone-200">
+          <div className="inline-flex p-1 rounded-xl bg-stone-100 border border-stone-200 gap-1">
             <button
               type="button"
               onClick={() => setActiveKind('keluaran')}
@@ -1119,8 +1260,9 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
                   ? 'bg-rose-600 text-white shadow-xs'
                   : 'text-stone-600 hover:text-stone-900'
               }`}
+              title="Faktur Pajak Keluaran — Format Coretax kolom A s/d R"
             >
-              FP Keluaran
+              FPK · Keluaran
             </button>
             <button
               type="button"
@@ -1130,13 +1272,23 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
                   ? 'bg-emerald-600 text-white shadow-xs'
                   : 'text-stone-600 hover:text-stone-900'
               }`}
+              title="Faktur Pajak Masukan — Format Coretax kolom A s/d S"
             >
-              FP Masukan
+              FPM · Masukan
             </button>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            <label className="text-[11px] font-bold text-stone-500 hidden sm:inline">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span
+              className={`hidden md:inline-flex items-center px-2 py-1 rounded-lg text-[10px] font-mono font-bold border ${
+                activeKind === 'keluaran'
+                  ? 'bg-rose-50 text-rose-700 border-rose-200'
+                  : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+              }`}
+            >
+              {activeKind === 'keluaran' ? 'Skema Coretax: A–R' : 'Skema Coretax: A–S'}
+            </span>
+            <label className="text-[11px] font-bold text-stone-500 hidden sm:inline ml-1">
               Periode:
             </label>
             <select
@@ -1148,6 +1300,9 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
                   : 'bg-emerald-50 text-emerald-900 border-emerald-300'
               }`}
             >
+              <option value={ALL_YEARS_KEY}>
+                Semua Waktu ({allYearsTotalCount} faktur)
+              </option>
               {availableYearKeys.map((yk) => {
                 const count = bucketCounts[makeBucketMapKey(activeKind, yk)] ?? 0;
                 const label = yk === 'draft' ? 'Draft' : `Tahun ${yk}`;
@@ -1349,12 +1504,12 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
           ))}
         </select>
 
-        {rawActiveRecords.length > 0 && (
+        {rawActiveRecords.length > 0 && activeYearKey !== ALL_YEARS_KEY && (
           <button
             type="button"
             onClick={() => setConfirmClearOpen(true)}
             className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold transition cursor-pointer"
-            title="Kosongkan semua data di tab ini"
+            title="Kosongkan semua data di tab tahun ini"
           >
             <Trash2 size={13} />
             <span className="hidden sm:inline">Kosongkan Tab</span>
@@ -1363,14 +1518,32 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
       </div>
 
       {/* Recap Sheet Card */}
-      <div className="bg-white rounded-2xl border border-stone-300 shadow-xs overflow-hidden">
-        {/* Gray Banner Title matching Excel & PDF */}
-        <div className="bg-[#D4D4D4] border-b border-stone-900 px-4 py-2.5 text-center flex items-center justify-between gap-2">
-          <div className="w-6 shrink-0" />
-          <h3 className="text-base sm:text-lg font-black text-stone-950 tracking-tight">
+      <div
+        className={`bg-white rounded-2xl border shadow-xs overflow-hidden ${
+          activeKind === 'keluaran' ? 'border-rose-300' : 'border-emerald-300'
+        }`}
+      >
+        {/* Color-coded Banner Title (rose for FPK Keluaran, emerald for FPM Masukan; PDF stays neutral gray) */}
+        <div
+          className={`border-b px-4 py-2.5 text-center flex items-center justify-between gap-2 ${
+            activeKind === 'keluaran'
+              ? 'bg-rose-100/80 border-rose-700 text-rose-950'
+              : 'bg-emerald-100/80 border-emerald-700 text-emerald-950'
+          }`}
+        >
+          <span
+            className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-black shrink-0 ${
+              activeKind === 'keluaran'
+                ? 'bg-rose-600 text-white'
+                : 'bg-emerald-600 text-white'
+            }`}
+          >
+            {activeKind === 'keluaran' ? 'FPK' : 'FPM'}
+          </span>
+          <h3 className="text-base sm:text-lg font-black tracking-tight">
             {sheetTitle}
           </h3>
-          <div className="w-6 shrink-0 flex justify-end">
+          <div className="w-10 shrink-0 flex justify-end">
             {isSaving && <Loader2 size={15} className="animate-spin text-stone-700" />}
           </div>
         </div>
@@ -1766,6 +1939,15 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
                         <span className="px-2 py-0.5 rounded-full bg-white border border-stone-200 text-[10px] font-mono font-bold text-stone-700">
                           {sheet.rows.length} baris
                         </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            sheet.targetKind === 'masukan'
+                              ? 'bg-emerald-100 text-emerald-900'
+                              : 'bg-rose-100 text-rose-900'
+                          }`}
+                        >
+                          {sheet.detectedFormatLabel}
+                        </span>
                         {sheet.matchedNpwpCount > 0 && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-bold">
                             <Sparkles size={10} />
@@ -1785,8 +1967,8 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
                           }}
                           className="px-2 py-1 rounded-lg border border-stone-300 bg-white text-[11px] font-bold text-stone-800 cursor-pointer"
                         >
-                          <option value="keluaran">FP Keluaran</option>
-                          <option value="masukan">FP Masukan</option>
+                          <option value="keluaran">FPK (Keluaran)</option>
+                          <option value="masukan">FPM (Masukan)</option>
                         </select>
                         <input
                           type="text"

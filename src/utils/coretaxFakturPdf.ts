@@ -330,7 +330,8 @@ export function generateCoretaxFakturPdf(params: {
   doc.text(formatIdCurrencyNumber(displayedTotal.totals.dppNilaiLain, true), dppEndX - 1.2, finalTextY, { align: 'right' });
   doc.text(formatIdCurrencyNumber(displayedTotal.totals.ppn, true), ppnEndX - 1.2, finalTextY, { align: 'right' });
 
+  const yearSlug = yearKey === 'all' ? 'Semua_Tahun' : yearKey;
   const monthSlug = !monthFilter || monthFilter === 'ALL' ? 'Semua_Bulan' : monthFilter;
-  const fileName = `Rekap_Faktur_Pajak_${kind === 'keluaran' ? 'Keluaran' : 'Masukan'}_${yearKey}_${monthSlug}.pdf`;
+  const fileName = `Rekap_Faktur_Pajak_${kind === 'keluaran' ? 'Keluaran' : 'Masukan'}_${yearSlug}_${monthSlug}.pdf`;
   doc.save(fileName);
 }
