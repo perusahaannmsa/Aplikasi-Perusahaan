@@ -300,12 +300,224 @@ function normalizeCompanyNameForNpwpLookup(name: string): string {
     .trim();
 }
 
+export type TaxTotalDisplayMode =
+  | 'ALL'
+  | 'CREDITED_APPROVED'
+  | 'CREDITED'
+  | 'APPROVED'
+  | 'CANCELED'
+  | 'AMENDED';
+
+export const TAX_TOTAL_MODE_OPTIONS: Array<{ value: TaxTotalDisplayMode; label: string }> = [
+  { value: 'ALL', label: 'Semua Status' },
+  { value: 'CREDITED_APPROVED', label: 'Credited + Approved' },
+  { value: 'CREDITED', label: 'Hanya Credited' },
+  { value: 'APPROVED', label: 'Hanya Approved' },
+  { value: 'CANCELED', label: 'Hanya Canceled' },
+  { value: 'AMENDED', label: 'Hanya Amended' },
+];
+
+export function computeDisplayedTotal(
+  summary: TaxInvoiceSummary,
+  mode: TaxTotalDisplayMode
+): { label: string; totals: TaxInvoiceTotals } {
+  switch (mode) {
+    case 'CREDITED':
+      return { label: 'Total Pajak (Credited)', totals: summary.credited };
+    case 'APPROVED':
+      return { label: 'Total Pajak (Approved)', totals: summary.approved };
+    case 'CANCELED':
+      return { label: 'Total Pajak (Canceled)', totals: summary.canceled };
+    case 'AMENDED':
+      return { label: 'Total Pajak (Amended)', totals: summary.amended };
+    case 'CREDITED_APPROVED':
+      return {
+        label: 'Total Pajak (Credited + Approved)',
+        totals: {
+          hargaJual: summary.credited.hargaJual + summary.approved.hargaJual,
+          dppNilaiLain: summary.credited.dppNilaiLain + summary.approved.dppNilaiLain,
+          ppn: summary.credited.ppn + summary.approved.ppn,
+          count: summary.credited.count + summary.approved.count,
+        },
+      };
+    case 'ALL':
+    default:
+      return { label: 'Total Pajak Semua Status', totals: summary.allStatusSum };
+  }
+}
+
+/**
+ * Detects masked company names exported from Coretax (e.g., "ARTHA************",
+ * "TENAG******************", "HMS B**************", "ARTHA DXXXXX XXXXX").
+ */
+export function isMaskedCompanyName(name: string): boolean {
+  const s = String(name || '').trim();
+  if (!s) return false;
+  // Two or more asterisks or bullet mask characters
+  if (/[*•]{2,}/.test(s)) return true;
+  // Two or more consecutive X/x at end of word or entire token (e.g. DXXXXX, XXXXX)
+  if (/(?:^|\s)[A-Za-z]*[Xx]{3,}(?:\s|$)/.test(s)) return true;
+  // Multiple single-word X masks like "XXX"
+  if (/\b[Xx]{2,}\b/.test(s)) return true;
+  return false;
+}
+
+/**
+ * Normalizes NPWP digits for reliable matching across 15-digit and 16-digit (leading 0) formats.
+ */
+export function normalizeNpwpForMatch(npwp: string): string {
+  const digits = cleanDigitsOnly(npwp);
+  if (!digits) return '';
+  if (digits.length === 16 && digits.startsWith('0')) return digits.slice(1);
+  return digits;
+}
+
+export function lookupCompanyNameByNpwp(
+  npwp: string,
+  npwpRecords: NpwpRecord[]
+): string {
+  const targetKey = normalizeNpwpForMatch(npwp);
+  if (!targetKey || targetKey.length < 10 || !npwpRecords.length) return '';
+
+  const exact = npwpRecords.find((r) => {
+    const k = normalizeNpwpForMatch(r.npwpNumber || '');
+    return k && k === targetKey && r.companyName && !isMaskedCompanyName(r.companyName);
+  });
+  if (exact?.companyName) return String(exact.companyName).trim();
+
+  return '';
+}
+
+export function syncTaxInvoicesWithNpwpMaster(params: {
+  records: TaxInvoiceRecord[];
+  npwpRecords: NpwpRecord[];
+  autoRegisterMissing?: boolean;
+}): {
+  updatedRecords: TaxInvoiceRecord[];
+  newNpwpRecords: NpwpRecord[];
+  unmaskedCount: number;
+  filledNpwpCount: number;
+  hasRecordChanges: boolean;
+} {
+  const { records, npwpRecords, autoRegisterMissing = true } = params;
+  const nowIso = new Date().toISOString();
+
+  // Build quick map of known clean names from NPWP master
+  const masterNameByNpwp = new Map<string, string>();
+  const existingMasterNpwpKeys = new Set<string>();
+  const existingMasterNameKeys = new Set<string>();
+
+  for (const r of npwpRecords) {
+    const nk = normalizeNpwpForMatch(r.npwpNumber || '');
+    const nm = String(r.companyName || '').trim();
+    if (nk) existingMasterNpwpKeys.add(nk);
+    if (nm) existingMasterNameKeys.add(normalizeCompanyNameForNpwpLookup(nm));
+    if (nk && nm && !isMaskedCompanyName(nm) && !masterNameByNpwp.has(nk)) {
+      masterNameByNpwp.set(nk, nm);
+    }
+  }
+
+  // Also collect clean (unmasked) names found inside the imported/current invoice batch
+  // e.g. row 10 has ARTHA**** while row 12 has ARTHA DAYA COALINDO with the same NPWP
+  const cleanNameByNpwpFromBatch = new Map<string, string>();
+  for (const rec of records) {
+    const nk = normalizeNpwpForMatch(rec.npwp || '');
+    const nm = String(rec.nama || '').trim();
+    if (nk && nm && !isMaskedCompanyName(nm)) {
+      const existing = cleanNameByNpwpFromBatch.get(nk);
+      if (!existing || nm.length > existing.length) {
+        cleanNameByNpwpFromBatch.set(nk, nm);
+      }
+    }
+  }
+
+  let unmaskedCount = 0;
+  let filledNpwpCount = 0;
+  let hasRecordChanges = false;
+  const pendingNewByNpwp = new Map<string, NpwpRecord>();
+
+  const updatedRecords = records.map((rec) => {
+    let nextNpwp = cleanNumericCodeString(rec.npwp || '');
+    let nextNama = String(rec.nama || '').trim();
+    let changed = false;
+
+    // 1. If NPWP is missing (common in Coretax FP Masukan), lookup by company name
+    if (!nextNpwp && nextNama && !isMaskedCompanyName(nextNama)) {
+      const matchedNpwp = lookupVendorNpwpFromRecords(nextNama, npwpRecords);
+      if (matchedNpwp) {
+        nextNpwp = matchedNpwp;
+        filledNpwpCount++;
+        changed = true;
+      }
+    }
+
+    const nk = normalizeNpwpForMatch(nextNpwp);
+
+    // 2. If name is masked (**** or XXX) or blank, replace using Daftar NPWP first, then clean batch sibling
+    if (nk && (!nextNama || isMaskedCompanyName(nextNama))) {
+      const fromMaster = masterNameByNpwp.get(nk);
+      const fromBatch = cleanNameByNpwpFromBatch.get(nk);
+      const replacement = fromMaster || fromBatch;
+      if (replacement && replacement !== nextNama) {
+        nextNama = replacement;
+        unmaskedCount++;
+        changed = true;
+      }
+    }
+
+    // 3. Auto-register missing NPWP into Daftar NPWP so admin can review/edit masked names later
+    if (autoRegisterMissing && nk && nk.length >= 10 && !existingMasterNpwpKeys.has(nk) && !pendingNewByNpwp.has(nk)) {
+      const candidateName = masterNameByNpwp.get(nk) || cleanNameByNpwpFromBatch.get(nk) || nextNama || `NPWP ${nextNpwp}`;
+      const isStillMasked = isMaskedCompanyName(candidateName);
+      pendingNewByNpwp.set(nk, {
+        id: `npwp_coretax_${nk}`,
+        companyName: candidateName,
+        npwpNumber: nextNpwp,
+        taxStatus: 'PKP',
+        notes: isStillMasked
+          ? 'Auto-import dari Coretax — nama masih disamarkan (* / XXX), silakan ubah manual ke nama lengkap perusahaan.'
+          : 'Auto-import dari Rekap Faktur Pajak Coretax.',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+    }
+
+    if (changed) {
+      hasRecordChanges = true;
+      return { ...rec, npwp: nextNpwp, nama: nextNama, updatedAt: nowIso };
+    }
+    return rec;
+  });
+
+  // Update newly queued records with cleanest name if a later row revealed a cleaner name
+  const newNpwpRecords = Array.from(pendingNewByNpwp.values()).map((entry) => {
+    const nk = normalizeNpwpForMatch(entry.npwpNumber);
+    const cleaner = cleanNameByNpwpFromBatch.get(nk);
+    if (cleaner && isMaskedCompanyName(entry.companyName)) {
+      return {
+        ...entry,
+        companyName: cleaner,
+        notes: 'Auto-import dari Rekap Faktur Pajak Coretax.',
+      };
+    }
+    return entry;
+  });
+
+  return {
+    updatedRecords,
+    newNpwpRecords,
+    unmaskedCount,
+    filledNpwpCount,
+    hasRecordChanges,
+  };
+}
+
 export function lookupVendorNpwpFromRecords(
   vendorName: string,
   npwpRecords: NpwpRecord[]
 ): string {
   const targetRaw = String(vendorName || '').trim().toLowerCase();
-  if (!targetRaw || !npwpRecords.length) return '';
+  if (!targetRaw || !npwpRecords.length || isMaskedCompanyName(vendorName)) return '';
 
   // 1. Exact lowercase match
   const exact = npwpRecords.find(
@@ -721,10 +933,22 @@ export async function parseCoretaxExcelFile(
       }
 
       let npwp = map.npwp !== -1 ? cleanNumericCodeString(row[map.npwp]) : '';
-      if (!npwp && namaCell && npwpRecords.length > 0) {
-        const matched = lookupVendorNpwpFromRecords(namaCell, npwpRecords);
+      let resolvedNama = namaCell;
+
+      // Auto-fill missing NPWP from Master NPWP by matching vendor name
+      if (!npwp && resolvedNama && npwpRecords.length > 0) {
+        const matched = lookupVendorNpwpFromRecords(resolvedNama, npwpRecords);
         if (matched) {
           npwp = matched;
+          matchedNpwpCount++;
+        }
+      }
+
+      // Auto-unmask Coretax masked company names (**** / XXX) using Master NPWP
+      if (npwp && (!resolvedNama || isMaskedCompanyName(resolvedNama)) && npwpRecords.length > 0) {
+        const cleanName = lookupCompanyNameByNpwp(npwp, npwpRecords);
+        if (cleanName) {
+          resolvedNama = cleanName;
           matchedNpwpCount++;
         }
       }
@@ -764,11 +988,11 @@ export async function parseCoretaxExcelFile(
         : String(tahun);
 
       parsedRows.push({
-        id: buildTaxInvoiceId(detectedKind, nomorFakturPajak, `${r}_${namaCell}`),
+        id: buildTaxInvoiceId(detectedKind, nomorFakturPajak, `${r}_${resolvedNama}`),
         kind: detectedKind,
         yearKey: recYearKey,
         npwp,
-        nama: namaCell,
+        nama: resolvedNama,
         kodeTransaksi:
           map.kodeTransaksi !== -1 ? String(row[map.kodeTransaksi] ?? '').trim() : '',
         nomorFakturPajak,
@@ -862,10 +1086,12 @@ export function exportTaxInvoiceRecapExcel(params: {
   yearKey: string;
   monthFilter: string;
   records: TaxInvoiceRecord[];
+  totalDisplayMode?: TaxTotalDisplayMode;
 }): void {
-  const { kind, yearKey, monthFilter, records } = params;
+  const { kind, yearKey, monthFilter, records, totalDisplayMode = 'ALL' } = params;
   const sorted = sortTaxInvoices(records);
   const summary = computeTaxInvoiceSummary(sorted);
+  const displayedTotal = computeDisplayedTotal(summary, totalDisplayMode);
   const title = getTaxRecapTitle(kind, yearKey, monthFilter);
 
   const npwpHeader =
@@ -969,10 +1195,10 @@ export function exportTaxInvoiceRecapExcel(params: {
     '',
     '',
     '',
-    'Total Pajak Semua Status',
-    summary.allStatusSum.hargaJual,
-    summary.allStatusSum.dppNilaiLain,
-    summary.allStatusSum.ppn,
+    displayedTotal.label,
+    displayedTotal.totals.hargaJual,
+    displayedTotal.totals.dppNilaiLain,
+    displayedTotal.totals.ppn,
     '',
   ]);
 

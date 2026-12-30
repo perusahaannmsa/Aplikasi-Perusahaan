@@ -5680,6 +5680,8 @@ export default function App() {
         {view === 'faktur_pajak' && (
           <CoretaxFakturRecap
             npwpRecords={npwpRecords}
+            onSaveNpwpRecords={handleSaveNpwpRecords}
+            onOpenNpwp={() => setView('npwp')}
             activeCompanyId={userProfile?.companyId}
             activeCompanyName={userProfile?.companyName || 'PT. Nusantara Mineral Sukses Abadi'}
             onBackToVoucher={() => setView('list')}

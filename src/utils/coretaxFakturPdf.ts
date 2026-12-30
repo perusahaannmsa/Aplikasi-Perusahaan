@@ -2,6 +2,8 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { TaxInvoiceKind, TaxInvoiceRecord } from '../types';
 import {
+  TaxTotalDisplayMode,
+  computeDisplayedTotal,
   computeTaxInvoiceSummary,
   formatIdCurrencyNumber,
   getTaxRecapTitle,
@@ -20,10 +22,12 @@ export function generateCoretaxFakturPdf(params: {
   monthFilter: string;
   records: TaxInvoiceRecord[];
   companyName?: string;
+  totalDisplayMode?: TaxTotalDisplayMode;
 }): void {
-  const { kind, yearKey, monthFilter, records } = params;
+  const { kind, yearKey, monthFilter, records, totalDisplayMode = 'ALL' } = params;
   const sorted = sortTaxInvoices(records);
   const summary = computeTaxInvoiceSummary(sorted);
+  const displayedTotal = computeDisplayedTotal(summary, totalDisplayMode);
   const title = getTaxRecapTitle(kind, yearKey, monthFilter);
 
   const doc = new jsPDF({
@@ -232,10 +236,10 @@ export function generateCoretaxFakturPdf(params: {
   }
 
   statusRows.push({
-    label: 'Total Pajak Semua Status',
-    hj: summary.allStatusSum.hargaJual,
-    dpp: summary.allStatusSum.dppNilaiLain,
-    ppn: summary.allStatusSum.ppn,
+    label: displayedTotal.label,
+    hj: displayedTotal.totals.hargaJual,
+    dpp: displayedTotal.totals.dppNilaiLain,
+    ppn: displayedTotal.totals.ppn,
     bold: true,
   });
 
@@ -318,13 +322,13 @@ export function generateCoretaxFakturPdf(params: {
     doc.line(marginX, curY, parafStartX, curY);
   });
 
-  // Final grand total verification line at the very bottom (matching Masukan PDF)
+  // Final grand total verification line at the very bottom (matches selected total display mode)
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(6.5);
   const finalTextY = curY + 3.2;
-  doc.text(formatIdCurrencyNumber(summary.allStatusSum.hargaJual, true), hjEndX - 1.2, finalTextY, { align: 'right' });
-  doc.text(formatIdCurrencyNumber(summary.allStatusSum.dppNilaiLain, true), dppEndX - 1.2, finalTextY, { align: 'right' });
-  doc.text(formatIdCurrencyNumber(summary.allStatusSum.ppn, true), ppnEndX - 1.2, finalTextY, { align: 'right' });
+  doc.text(formatIdCurrencyNumber(displayedTotal.totals.hargaJual, true), hjEndX - 1.2, finalTextY, { align: 'right' });
+  doc.text(formatIdCurrencyNumber(displayedTotal.totals.dppNilaiLain, true), dppEndX - 1.2, finalTextY, { align: 'right' });
+  doc.text(formatIdCurrencyNumber(displayedTotal.totals.ppn, true), ppnEndX - 1.2, finalTextY, { align: 'right' });
 
   const monthSlug = !monthFilter || monthFilter === 'ALL' ? 'Semua_Bulan' : monthFilter;
   const fileName = `Rekap_Faktur_Pajak_${kind === 'keluaran' ? 'Keluaran' : 'Masukan'}_${yearKey}_${monthSlug}.pdf`;

@@ -9,16 +9,23 @@ import {
   INDONESIAN_MONTHS,
   ParsedCoretaxSheet,
   STANDARD_TAX_STATUSES,
+  TAX_TOTAL_MODE_OPTIONS,
+  TaxTotalDisplayMode,
   buildTaxInvoiceId,
+  computeDisplayedTotal,
   computeTaxInvoiceSummary,
   exportTaxInvoiceRecapExcel,
   formatIdCurrencyNumber,
   getTaxRecapTitle,
+  isMaskedCompanyName,
+  lookupCompanyNameByNpwp,
   lookupVendorNpwpFromRecords,
   normalizeInvoiceNumber,
+  normalizeNpwpForMatch,
   normalizeStatusFaktur,
   parseCoretaxExcelFile,
   sortTaxInvoices,
+  syncTaxInvoicesWithNpwpMaster,
 } from '../utils/coretaxFakturParser';
 import { generateCoretaxFakturPdf } from '../utils/coretaxFakturPdf';
 import {
@@ -31,7 +38,9 @@ import {
 import {
   AlertCircle,
   ArrowLeft,
+  Building2,
   CheckCircle2,
+  ChevronDown,
   Download,
   Edit3,
   FileSpreadsheet,
@@ -49,6 +58,8 @@ import {
 
 interface CoretaxFakturRecapProps {
   npwpRecords: NpwpRecord[];
+  onSaveNpwpRecords?: (newRecords: NpwpRecord[]) => Promise<{ firestoreSynced: boolean; error?: string }> | void;
+  onOpenNpwp?: () => void;
   activeCompanyId?: string;
   activeCompanyName?: string;
   onBackToVoucher?: () => void;
@@ -81,6 +92,7 @@ interface EditorDraft {
 }
 
 const CUSTOM_YEARS_STORAGE_KEY = 'nmsa_faktur_pajak_years_v1';
+const TOTAL_MODE_STORAGE_KEY = 'nmsa_faktur_pajak_total_mode_v1';
 
 const STATUS_BADGE_CLASSES: Record<string, string> = {
   CREDITED: 'bg-emerald-50 text-emerald-800 border-emerald-200',
@@ -115,6 +127,8 @@ function makeBucketMapKey(kind: TaxInvoiceKind, yearKey: string): string {
 
 export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
   npwpRecords = [],
+  onSaveNpwpRecords,
+  onOpenNpwp,
   activeCompanyId,
   activeCompanyName = 'PT. Nusantara Mineral Sukses Abadi',
   onBackToVoucher,
@@ -154,13 +168,50 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
   const [bucketCounts, setBucketCounts] = useState<Record<string, number>>({});
   const [isLoadingBucket, setIsLoadingBucket] = useState(false);
   const [isSyncingCloud, setIsSyncingCloud] = useState(false);
+  const [isSyncingNpwp, setIsSyncingNpwp] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
-  const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+  const [feedback, setFeedback] = useState<{
+    type: 'success' | 'error' | 'info';
+    text: string;
+    showNpwpLink?: boolean;
+  } | null>(null);
 
-  // Filters
+  // Filters & Bottom Total Status Dropdown
   const [monthFilter, setMonthFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [totalDisplayMode, setTotalDisplayMode] = useState<TaxTotalDisplayMode>(() => {
+    try {
+      const saved = localStorage.getItem(TOTAL_MODE_STORAGE_KEY) as TaxTotalDisplayMode | null;
+      if (saved && TAX_TOTAL_MODE_OPTIONS.some((o) => o.value === saved)) return saved;
+    } catch {}
+    return 'ALL';
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(TOTAL_MODE_STORAGE_KEY, totalDisplayMode);
+    } catch {}
+  }, [totalDisplayMode]);
+
+  // Combined Dropdown Popups
+  const [actionMenuOpen, setActionMenuOpen] = useState(false);
+  const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
+  const actionMenuRef = useRef<HTMLDivElement | null>(null);
+  const downloadMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      if (actionMenuRef.current && !actionMenuRef.current.contains(e.target as Node)) {
+        setActionMenuOpen(false);
+      }
+      if (downloadMenuRef.current && !downloadMenuRef.current.contains(e.target as Node)) {
+        setDownloadMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
 
   // Import state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -168,6 +219,7 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [importPreviews, setImportPreviews] = useState<ImportSheetPreview[]>([]);
   const [importMergeMode, setImportMergeMode] = useState<ImportMergeMode>('merge_update');
+  const [autoSaveNewNpwp, setAutoSaveNewNpwp] = useState(true);
   const [isDragOver, setIsDragOver] = useState(false);
 
   // Add/Edit row modal
@@ -181,9 +233,12 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
   // Clear tab confirm modal
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
 
-  const showNotice = useCallback((type: 'success' | 'error' | 'info', text: string) => {
-    setFeedback({ type, text });
-  }, []);
+  const showNotice = useCallback(
+    (type: 'success' | 'error' | 'info', text: string, showNpwpLink = false) => {
+      setFeedback({ type, text, showNpwpLink });
+    },
+    []
+  );
 
   const ensureYearKeyListed = useCallback((yk: string) => {
     const clean = String(yk || 'draft').toLowerCase();
@@ -210,7 +265,6 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
     });
     setBucketCounts(counts);
 
-    // Light check of remote index (1 read) to discover any tabs uploaded on another device
     loadTaxInvoiceIndexFromFirestore()
       .then((remoteIdx) => {
         if (!remoteIdx || remoteIdx.length === 0) return;
@@ -254,10 +308,73 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
   }, [activeKind, activeYearKey]);
 
   const activeBucketKey = makeBucketMapKey(activeKind, activeYearKey);
-  const activeRecords = useMemo(
+  const rawActiveRecords = useMemo(
     () => sortTaxInvoices(buckets[activeBucketKey] || []),
     [buckets, activeBucketKey]
   );
+
+  // Dynamically resolve masked names (**** or XXX) from Daftar NPWP and clean sibling rows
+  // so edits made in Daftar NPWP immediately reflect everywhere in table, PDF & Excel.
+  const activeRecords = useMemo(() => {
+    if (rawActiveRecords.length === 0) return rawActiveRecords;
+
+    const cleanMasterByNpwp = new Map<string, string>();
+    for (const r of npwpRecords) {
+      const nk = normalizeNpwpForMatch(r.npwpNumber || '');
+      const nm = String(r.companyName || '').trim();
+      if (nk && nm && !isMaskedCompanyName(nm) && !cleanMasterByNpwp.has(nk)) {
+        cleanMasterByNpwp.set(nk, nm);
+      }
+    }
+
+    const cleanBatchByNpwp = new Map<string, string>();
+    for (const rec of rawActiveRecords) {
+      const nk = normalizeNpwpForMatch(rec.npwp || '');
+      const nm = String(rec.nama || '').trim();
+      if (nk && nm && !isMaskedCompanyName(nm)) {
+        const prev = cleanBatchByNpwp.get(nk);
+        if (!prev || nm.length > prev.length) cleanBatchByNpwp.set(nk, nm);
+      }
+    }
+
+    return rawActiveRecords.map((rec) => {
+      const nk = normalizeNpwpForMatch(rec.npwp || '');
+      let resolvedNama = rec.nama || '';
+      let resolvedNpwp = rec.npwp || '';
+
+      if (!resolvedNpwp && resolvedNama && !isMaskedCompanyName(resolvedNama)) {
+        const matchedNpwp = lookupVendorNpwpFromRecords(resolvedNama, npwpRecords);
+        if (matchedNpwp) resolvedNpwp = matchedNpwp;
+      }
+
+      if (nk && (!resolvedNama || isMaskedCompanyName(resolvedNama))) {
+        const replacement = cleanMasterByNpwp.get(nk) || cleanBatchByNpwp.get(nk);
+        if (replacement) resolvedNama = replacement;
+      }
+
+      if (resolvedNama !== rec.nama || resolvedNpwp !== rec.npwp) {
+        return { ...rec, nama: resolvedNama, npwp: resolvedNpwp };
+      }
+      return rec;
+    });
+  }, [rawActiveRecords, npwpRecords]);
+
+  // Count how many rows still have masked names (* or XXX) or unregistered NPWPs
+  const npwpHealth = useMemo(() => {
+    const knownNpwpSet = new Set(
+      npwpRecords.map((r) => normalizeNpwpForMatch(r.npwpNumber || '')).filter(Boolean)
+    );
+    let maskedCount = 0;
+    const unregisteredSet = new Set<string>();
+    for (const rec of activeRecords) {
+      if (isMaskedCompanyName(rec.nama)) maskedCount++;
+      const nk = normalizeNpwpForMatch(rec.npwp || '');
+      if (nk && nk.length >= 10 && !knownNpwpSet.has(nk)) {
+        unregisteredSet.add(nk);
+      }
+    }
+    return { maskedCount, unregisteredCount: unregisteredSet.size };
+  }, [activeRecords, npwpRecords]);
 
   const filteredRecords = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -281,8 +398,19 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
     [filteredRecords]
   );
 
+  const displayedTotal = useMemo(
+    () => computeDisplayedTotal(summary, totalDisplayMode),
+    [summary, totalDisplayMode]
+  );
+
   const persistBucket = useCallback(
-    async (kind: TaxInvoiceKind, yearKey: string, nextRows: TaxInvoiceRecord[], noticeText?: string) => {
+    async (
+      kind: TaxInvoiceKind,
+      yearKey: string,
+      nextRows: TaxInvoiceRecord[],
+      noticeText?: string,
+      showNpwpLink = false
+    ) => {
       const sorted = sortTaxInvoices(nextRows);
       const mapKey = makeBucketMapKey(kind, yearKey);
       setBuckets((prev) => ({ ...prev, [mapKey]: sorted }));
@@ -293,9 +421,9 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
         const res = await saveTaxInvoiceBucketToFirestore(kind, yearKey, sorted);
         if (noticeText) {
           if (res.savedToFirestore) {
-            showNotice('success', `${noticeText} (tersinkron ke Firebase).`);
+            showNotice('success', `${noticeText} (tersinkron ke Firebase).`, showNpwpLink);
           } else {
-            showNotice('info', `${noticeText} (${res.error || 'tersimpan lokal'}).`);
+            showNotice('info', `${noticeText} (${res.error || 'tersimpan lokal'}).`, showNpwpLink);
           }
         }
       } finally {
@@ -335,6 +463,49 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
     }
   };
 
+  // --- Sync active tab with Daftar NPWP (unmask names + register missing NPWPs) ---
+  const handleSyncWithNpwpMaster = async () => {
+    if (rawActiveRecords.length === 0) {
+      showNotice('info', 'Belum ada data faktur pada tab ini untuk disinkronkan.');
+      return;
+    }
+
+    setIsSyncingNpwp(true);
+    try {
+      const res = syncTaxInvoicesWithNpwpMaster({
+        records: rawActiveRecords,
+        npwpRecords,
+        autoRegisterMissing: true,
+      });
+
+      if (res.hasRecordChanges) {
+        await persistBucket(activeKind, activeYearKey, res.updatedRecords);
+      }
+
+      if (res.newNpwpRecords.length > 0 && onSaveNpwpRecords) {
+        await onSaveNpwpRecords([...npwpRecords, ...res.newNpwpRecords]);
+      }
+
+      const parts: string[] = [];
+      if (res.unmaskedCount > 0) parts.push(`${res.unmaskedCount} nama tersamarkan berhasil dicocokkan`);
+      if (res.filledNpwpCount > 0) parts.push(`${res.filledNpwpCount} NPWP kosong terisi`);
+      if (res.newNpwpRecords.length > 0) parts.push(`${res.newNpwpRecords.length} NPWP baru disimpan ke Daftar NPWP`);
+
+      if (parts.length === 0) {
+        showNotice('info', 'Semua NPWP di tab ini sudah tersinkron dengan Daftar NPWP.', true);
+      } else {
+        showNotice(
+          'success',
+          `Sinkronisasi Daftar NPWP selesai: ${parts.join(', ')}.`,
+          res.newNpwpRecords.length > 0 || res.updatedRecords.some((r) => isMaskedCompanyName(r.nama))
+        );
+      }
+    } finally {
+      setIsSyncingNpwp(false);
+      setActionMenuOpen(false);
+    }
+  };
+
   // --- Import Excel Coretax (supports multi-file & multi-sheet) ---
   const processUploadedFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList).filter((f) =>
@@ -346,6 +517,7 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
     }
 
     setIsParsingImport(true);
+    setActionMenuOpen(false);
     try {
       const collected: ImportSheetPreview[] = [];
       for (const file of files) {
@@ -376,6 +548,7 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
 
       setImportPreviews(collected);
       setImportMergeMode('merge_update');
+      setAutoSaveNewNpwp(true);
       setImportModalOpen(true);
     } catch (err: any) {
       showNotice('error', `Gagal membaca file Excel: ${err?.message || 'Format tidak dikenali'}`);
@@ -394,7 +567,6 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
 
     setIsSaving(true);
     try {
-      // Group rows by target (kind, yearKey)
       const grouped = new Map<string, { kind: TaxInvoiceKind; yearKey: string; rows: TaxInvoiceRecord[] }>();
       for (const sheet of selected) {
         const safeYear = String(sheet.targetYearKey || activeYearKey).toLowerCase();
@@ -418,7 +590,10 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
 
       let totalAdded = 0;
       let totalUpdated = 0;
+      let totalUnmasked = 0;
       let firstTarget: { kind: TaxInvoiceKind; yearKey: string } | null = null;
+      const accumulatedNewNpwpMap = new Map<string, NpwpRecord>();
+      let runningNpwpMaster = [...npwpRecords];
 
       for (const { kind, yearKey, rows: incomingRows } of grouped.values()) {
         if (!firstTarget) firstTarget = { kind, yearKey };
@@ -440,11 +615,14 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
             if (map.has(k)) {
               if (importMergeMode === 'merge_update') {
                 const prev = map.get(k)!;
+                const incomingMasked = isMaskedCompanyName(inc.nama);
+                const prevMasked = isMaskedCompanyName(prev.nama);
                 map.set(k, {
                   ...prev,
                   ...inc,
-                  // Preserve existing NPWP if incoming file did not contain NPWP
                   npwp: inc.npwp || prev.npwp || '',
+                  // Never overwrite a clean company name with a masked one from Coretax
+                  nama: incomingMasked && !prevMasked && prev.nama ? prev.nama : inc.nama || prev.nama,
                   createdAt: prev.createdAt || inc.createdAt,
                   updatedAt: new Date().toISOString(),
                 });
@@ -458,7 +636,30 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
           merged = Array.from(map.values());
         }
 
-        await persistBucket(kind, yearKey, merged);
+        // Match & unmask with Daftar NPWP + queue missing NPWPs for auto-save
+        const syncRes = syncTaxInvoicesWithNpwpMaster({
+          records: merged,
+          npwpRecords: runningNpwpMaster,
+          autoRegisterMissing: autoSaveNewNpwp,
+        });
+        totalUnmasked += syncRes.unmaskedCount;
+
+        if (autoSaveNewNpwp && syncRes.newNpwpRecords.length > 0) {
+          syncRes.newNpwpRecords.forEach((nr) => {
+            const nk = normalizeNpwpForMatch(nr.npwpNumber);
+            if (nk && !accumulatedNewNpwpMap.has(nk)) {
+              accumulatedNewNpwpMap.set(nk, nr);
+              runningNpwpMaster.push(nr);
+            }
+          });
+        }
+
+        await persistBucket(kind, yearKey, syncRes.updatedRecords);
+      }
+
+      const newNpwpList = Array.from(accumulatedNewNpwpMap.values());
+      if (autoSaveNewNpwp && newNpwpList.length > 0 && onSaveNpwpRecords) {
+        await onSaveNpwpRecords([...npwpRecords, ...newNpwpList]);
       }
 
       setImportModalOpen(false);
@@ -473,9 +674,13 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
       const summaryParts: string[] = [];
       if (totalAdded > 0) summaryParts.push(`${totalAdded} faktur baru ditambahkan`);
       if (totalUpdated > 0) summaryParts.push(`${totalUpdated} faktur diperbarui`);
+      if (totalUnmasked > 0) summaryParts.push(`${totalUnmasked} nama tersamarkan otomatis dilengkapi`);
+      if (newNpwpList.length > 0) summaryParts.push(`${newNpwpList.length} NPWP baru tersimpan ke Daftar NPWP`);
+
       showNotice(
         'success',
-        `Import Coretax berhasil: ${summaryParts.join(', ') || 'data sudah sinkron'}.`
+        `Import Coretax berhasil: ${summaryParts.join(', ') || 'data sudah sinkron'}.`,
+        newNpwpList.length > 0
       );
     } finally {
       setIsSaving(false);
@@ -484,7 +689,7 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
 
   // --- Quick Inline Status Change ---
   const handleInlineStatusChange = async (record: TaxInvoiceRecord, newStatus: string) => {
-    const updated = activeRecords.map((r) =>
+    const updated = rawActiveRecords.map((r) =>
       r.id === record.id
         ? { ...r, statusFaktur: newStatus, updatedAt: new Date().toISOString() }
         : r
@@ -499,6 +704,7 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
 
   // --- Manual Add / Edit Row ---
   const handleOpenAddModal = () => {
+    setActionMenuOpen(false);
     setEditorDraft(makeEmptyDraft(activeYearKey));
     setEditorOpen(true);
   };
@@ -525,7 +731,6 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
   const handleAutoComputePpn = () => {
     const hj = Number(String(editorDraft.hargaJual).replace(/[^\d.-]/g, '')) || 0;
     if (hj <= 0) return;
-    // Standard PMK 131/2024 formula used in attached PDFs: DPP Nilai Lain = 11/12 * Harga Jual, PPN = 12% * DPP Nilai Lain (= 11% * Harga Jual)
     const dppLain = Math.round((hj * 11) / 12);
     const ppn = Math.round(dppLain * 0.12);
     setEditorDraft((prev) => ({
@@ -535,15 +740,24 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
     }));
   };
 
-  const handleLookupNpwp = () => {
-    if (!editorDraft.nama.trim()) return;
-    const found = lookupVendorNpwpFromRecords(editorDraft.nama, npwpRecords);
-    if (found) {
-      setEditorDraft((prev) => ({ ...prev, npwp: found }));
-      showNotice('success', `NPWP ditemukan dari Master NPWP: ${found}`);
-    } else {
-      showNotice('info', 'Nama perusahaan belum ada di Master NPWP Rekanan.');
+  const handleLookupNpwpOrName = () => {
+    if (editorDraft.npwp.trim()) {
+      const cleanName = lookupCompanyNameByNpwp(editorDraft.npwp, npwpRecords);
+      if (cleanName) {
+        setEditorDraft((prev) => ({ ...prev, nama: cleanName }));
+        showNotice('success', `Nama perusahaan ditemukan dari Daftar NPWP: ${cleanName}`);
+        return;
+      }
     }
+    if (editorDraft.nama.trim()) {
+      const found = lookupVendorNpwpFromRecords(editorDraft.nama, npwpRecords);
+      if (found) {
+        setEditorDraft((prev) => ({ ...prev, npwp: found }));
+        showNotice('success', `NPWP ditemukan dari Daftar NPWP: ${found}`);
+        return;
+      }
+    }
+    showNotice('info', 'Belum ditemukan kecocokan di Daftar NPWP Rekanan.');
   };
 
   const handleSaveEditor = async (e: React.FormEvent) => {
@@ -582,20 +796,49 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
     };
 
     const nextRows = editorDraft.id
-      ? activeRecords.map((r) => (r.id === editorDraft.id ? { ...r, ...recordObj, createdAt: r.createdAt } : r))
-      : [...activeRecords.filter((r) => normalizeInvoiceNumber(r.nomorFakturPajak) !== cleanNo), recordObj];
+      ? rawActiveRecords.map((r) => (r.id === editorDraft.id ? { ...r, ...recordObj, createdAt: r.createdAt } : r))
+      : [...rawActiveRecords.filter((r) => normalizeInvoiceNumber(r.nomorFakturPajak) !== cleanNo), recordObj];
+
+    // If user typed a new NPWP not yet in Daftar NPWP, auto-save it
+    const nk = normalizeNpwpForMatch(recordObj.npwp);
+    let savedNewNpwp = false;
+    if (
+      nk &&
+      nk.length >= 10 &&
+      onSaveNpwpRecords &&
+      !npwpRecords.some((r) => normalizeNpwpForMatch(r.npwpNumber || '') === nk)
+    ) {
+      await onSaveNpwpRecords([
+        ...npwpRecords,
+        {
+          id: `npwp_coretax_${nk}`,
+          companyName: recordObj.nama,
+          npwpNumber: recordObj.npwp,
+          taxStatus: 'PKP',
+          notes: isMaskedCompanyName(recordObj.nama)
+            ? 'Auto-import dari Rekap Faktur Pajak — silakan ubah nama perusahaan.'
+            : 'Auto-import dari Rekap Faktur Pajak Coretax.',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+      ]);
+      savedNewNpwp = true;
+    }
 
     setEditorOpen(false);
     await persistBucket(
       activeKind,
       activeYearKey,
       nextRows,
-      editorDraft.id ? `Faktur ${cleanNo} diperbarui` : `Faktur ${cleanNo} ditambahkan`
+      editorDraft.id
+        ? `Faktur ${cleanNo} diperbarui`
+        : `Faktur ${cleanNo} ditambahkan${savedNewNpwp ? ' & NPWP disimpan ke Daftar NPWP' : ''}`,
+      savedNewNpwp
     );
   };
 
   const handleDeleteRow = async (rec: TaxInvoiceRecord) => {
-    const nextRows = activeRecords.filter((r) => r.id !== rec.id);
+    const nextRows = rawActiveRecords.filter((r) => r.id !== rec.id);
     await persistBucket(
       activeKind,
       activeYearKey,
@@ -615,6 +858,7 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
   };
 
   const handleExportPdf = () => {
+    setDownloadMenuOpen(false);
     if (filteredRecords.length === 0) {
       showNotice('error', 'Belum ada data faktur pada tampilan ini untuk dibuat PDF.');
       return;
@@ -626,6 +870,7 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
         monthFilter,
         records: filteredRecords,
         companyName: activeCompanyName,
+        totalDisplayMode,
       });
       showNotice('success', 'File PDF Rekap Faktur Pajak berhasil dibuat dan diunduh.');
     } catch (err: any) {
@@ -634,6 +879,7 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
   };
 
   const handleExportExcel = () => {
+    setDownloadMenuOpen(false);
     if (filteredRecords.length === 0) {
       showNotice('error', 'Belum ada data faktur pada tampilan ini untuk diekspor ke Excel.');
       return;
@@ -644,6 +890,7 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
         yearKey: activeYearKey,
         monthFilter,
         records: filteredRecords,
+        totalDisplayMode,
       });
       showNotice('success', 'File Excel Rekap Faktur Pajak berhasil diunduh.');
     } catch (err: any) {
@@ -698,7 +945,7 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
       />
 
       {/* Top Header Card */}
-      <div className="bg-white rounded-2xl border border-stone-200 p-4 sm:p-5 shadow-3xs space-y-4">
+      <div className="bg-white rounded-2xl border border-stone-200 p-4 sm:p-5 shadow-3xs space-y-3.5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
@@ -718,59 +965,135 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
                   onClick={onOpenPph23}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-xs font-bold transition cursor-pointer"
                 >
-                  <span>Rekap PPh 23 &amp; NPWP</span>
+                  <span>Rekap PPh 23</span>
                 </button>
               )}
-              <span className="text-[11px] font-mono font-bold text-stone-500">
-                Coretax DJP · {activeCompanyName}
-              </span>
+              {onOpenNpwp && (
+                <button
+                  type="button"
+                  onClick={onOpenNpwp}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-200 text-xs font-bold transition cursor-pointer"
+                >
+                  <Building2 size={13} />
+                  <span>Daftar NPWP</span>
+                </button>
+              )}
             </div>
             <h2 className="text-xl sm:text-2xl font-black text-stone-900 tracking-tight font-display">
               Rekap Faktur Pajak Keluaran &amp; Masukan
             </h2>
             <p className="text-xs text-stone-500">
-              Unggah file Excel dari Coretax (bisa banyak file sekaligus atau file Rekap Excel lama). Data otomatis tergabung tanpa copy-paste dan siap dicetak PDF persis seperti format resmi.
+              Unggah file Excel Coretax (otomatis cocokkan nama tersamarkan dengan Daftar NPWP &amp; simpan NPWP baru), lalu unduh PDF atau Excel persis seperti format resmi.
             </p>
           </div>
 
-          {/* Primary Actions */}
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={isParsingImport}
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold text-xs shadow-xs transition cursor-pointer"
-            >
-              {isParsingImport ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
-              <span>{isParsingImport ? 'Membaca Excel...' : 'Import Excel Coretax'}</span>
-            </button>
+          {/* Compact Action Dropdowns: Input/Import, Unduh, Sinkron */}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {/* Combined Dropdown: Import / Tambah Manual / Sinkron NPWP */}
+            <div ref={actionMenuRef} className="relative">
+              <button
+                type="button"
+                disabled={isParsingImport || isSyncingNpwp}
+                onClick={() => {
+                  setDownloadMenuOpen(false);
+                  setActionMenuOpen((prev) => !prev);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold text-xs shadow-xs transition cursor-pointer"
+              >
+                {isParsingImport || isSyncingNpwp ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  <Plus size={14} />
+                )}
+                <span>{isParsingImport ? 'Membaca...' : 'Input / Import'}</span>
+                <ChevronDown size={13} className="opacity-85" />
+              </button>
 
-            <button
-              type="button"
-              onClick={handleOpenAddModal}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 border border-stone-200 font-bold text-xs transition cursor-pointer"
-            >
-              <Plus size={14} />
-              <span>Tambah Manual</span>
-            </button>
+              {actionMenuOpen && (
+                <div className="absolute right-0 mt-1.5 w-60 rounded-xl bg-white border border-stone-200 shadow-xl py-1.5 z-40">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActionMenuOpen(false);
+                      fileInputRef.current?.click();
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left hover:bg-emerald-50 flex items-center gap-2.5 text-xs font-bold text-stone-800 cursor-pointer"
+                  >
+                    <Upload size={14} className="text-emerald-600 shrink-0" />
+                    <div>
+                      <div>Import Excel Coretax</div>
+                      <div className="text-[10px] font-normal text-stone-500">Unggah .xlsx, .xls, atau .csv</div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenAddModal}
+                    className="w-full px-3.5 py-2.5 text-left hover:bg-stone-50 flex items-center gap-2.5 text-xs font-bold text-stone-800 cursor-pointer"
+                  >
+                    <Plus size={14} className="text-stone-600 shrink-0" />
+                    <div>
+                      <div>Tambah Manual</div>
+                      <div className="text-[10px] font-normal text-stone-500">Input 1 baris faktur baru</div>
+                    </div>
+                  </button>
+                  <div className="my-1 border-t border-stone-100" />
+                  <button
+                    type="button"
+                    onClick={handleSyncWithNpwpMaster}
+                    className="w-full px-3.5 py-2.5 text-left hover:bg-sky-50 flex items-center gap-2.5 text-xs font-bold text-sky-900 cursor-pointer"
+                  >
+                    <Sparkles size={14} className="text-sky-600 shrink-0" />
+                    <div>
+                      <div>Sinkronkan Daftar NPWP</div>
+                      <div className="text-[10px] font-normal text-stone-500">Buka samaran */XXX &amp; simpan NPWP baru</div>
+                    </div>
+                  </button>
+                </div>
+              )}
+            </div>
 
-            <button
-              type="button"
-              onClick={handleExportPdf}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-xs transition cursor-pointer"
-            >
-              <FileText size={14} />
-              <span>Unduh PDF</span>
-            </button>
+            {/* Single Download Dropdown: PDF or Excel */}
+            <div ref={downloadMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setActionMenuOpen(false);
+                  setDownloadMenuOpen((prev) => !prev);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white font-bold text-xs shadow-xs transition cursor-pointer"
+              >
+                <Download size={14} className="text-amber-400" />
+                <span>Unduh</span>
+                <ChevronDown size={13} className="opacity-85" />
+              </button>
 
-            <button
-              type="button"
-              onClick={handleExportExcel}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white font-bold text-xs shadow-xs transition cursor-pointer"
-            >
-              <FileSpreadsheet size={14} className="text-emerald-400" />
-              <span>Unduh Excel</span>
-            </button>
+              {downloadMenuOpen && (
+                <div className="absolute right-0 mt-1.5 w-52 rounded-xl bg-white border border-stone-200 shadow-xl py-1.5 z-40">
+                  <button
+                    type="button"
+                    onClick={handleExportPdf}
+                    className="w-full px-3.5 py-2.5 text-left hover:bg-rose-50 flex items-center gap-2.5 text-xs font-bold text-stone-800 cursor-pointer"
+                  >
+                    <FileText size={14} className="text-rose-600 shrink-0" />
+                    <div>
+                      <div>File PDF</div>
+                      <div className="text-[10px] font-normal text-stone-500">Format resmi landscape A4</div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportExcel}
+                    className="w-full px-3.5 py-2.5 text-left hover:bg-emerald-50 flex items-center gap-2.5 text-xs font-bold text-stone-800 cursor-pointer"
+                  >
+                    <FileSpreadsheet size={14} className="text-emerald-600 shrink-0" />
+                    <div>
+                      <div>File Excel (.xlsx)</div>
+                      <div className="text-[10px] font-normal text-stone-500">Rekap tabel siap olah</div>
+                    </div>
+                  </button>
+                </div>
+              )}
+            </div>
 
             <button
               type="button"
@@ -785,10 +1108,9 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
           </div>
         </div>
 
-        {/* Excel-style Kind & Year Tabs */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pt-2 border-t border-stone-100">
-          {/* Kind switch (mirrors green Masukan & red Keluaran Excel tabs) */}
-          <div className="inline-flex p-1 rounded-xl bg-stone-100 border border-stone-200 self-start">
+        {/* Kind Switch + Compact Year Dropdown */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-stone-100">
+          <div className="inline-flex p-1 rounded-xl bg-stone-100 border border-stone-200">
             <button
               type="button"
               onClick={() => setActiveKind('keluaran')}
@@ -813,47 +1135,37 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
             </button>
           </div>
 
-          {/* Year / Draft sheet tabs */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            {availableYearKeys.map((yk) => {
-              const count = bucketCounts[makeBucketMapKey(activeKind, yk)] ?? 0;
-              const isSelected = activeYearKey === yk;
-              const label = yk === 'draft' ? 'Draft' : `Tahun ${yk}`;
-              const activeClass =
+          <div className="flex items-center gap-1.5">
+            <label className="text-[11px] font-bold text-stone-500 hidden sm:inline">
+              Periode:
+            </label>
+            <select
+              value={activeYearKey}
+              onChange={(e) => setActiveYearKey(e.target.value)}
+              className={`px-3 py-1.5 rounded-xl border text-xs font-black outline-none cursor-pointer ${
                 activeKind === 'keluaran'
-                  ? 'bg-rose-50 text-rose-800 border-rose-400'
-                  : 'bg-emerald-50 text-emerald-800 border-emerald-400';
-
-              return (
-                <button
-                  key={yk}
-                  type="button"
-                  onClick={() => setActiveYearKey(yk)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold transition cursor-pointer ${
-                    isSelected
-                      ? `${activeClass} shadow-3xs`
-                      : 'bg-white text-stone-600 border-stone-200 hover:bg-stone-50'
-                  }`}
-                >
-                  <span>{label}</span>
-                  <span
-                    className={`px-1.5 py-0.2 rounded-md text-[10px] font-mono tabular-nums ${
-                      isSelected ? 'bg-white/80 text-stone-900' : 'bg-stone-100 text-stone-500'
-                    }`}
-                  >
-                    {count}
-                  </span>
-                </button>
-              );
-            })}
+                  ? 'bg-rose-50 text-rose-900 border-rose-300'
+                  : 'bg-emerald-50 text-emerald-900 border-emerald-300'
+              }`}
+            >
+              {availableYearKeys.map((yk) => {
+                const count = bucketCounts[makeBucketMapKey(activeKind, yk)] ?? 0;
+                const label = yk === 'draft' ? 'Draft' : `Tahun ${yk}`;
+                return (
+                  <option key={yk} value={yk}>
+                    {label} ({count} faktur)
+                  </option>
+                );
+              })}
+            </select>
             <button
               type="button"
               onClick={() => setAddYearOpen(true)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-dashed border-stone-300 text-xs font-bold text-stone-500 hover:text-stone-800 hover:border-stone-400 transition cursor-pointer"
-              title="Tambah Tab Tahun Baru"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-dashed border-stone-300 text-xs font-bold text-stone-600 hover:text-stone-900 hover:border-stone-400 transition cursor-pointer"
+              title="Tambah Tahun Baru (contoh: 2028)"
             >
               <FolderPlus size={13} />
-              <span>Tahun</span>
+              <span className="hidden sm:inline">Tambah</span>
             </button>
           </div>
         </div>
@@ -862,7 +1174,7 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
       {/* Feedback Banner */}
       {feedback && (
         <div
-          className={`px-4 py-3 rounded-xl border text-xs font-semibold flex items-center justify-between gap-3 ${
+          className={`px-4 py-3 rounded-xl border text-xs font-semibold flex flex-wrap items-center justify-between gap-3 ${
             feedback.type === 'success'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
               : feedback.type === 'error'
@@ -874,17 +1186,73 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
             {feedback.type === 'success' ? (
               <CheckCircle2 size={15} className="text-emerald-600 shrink-0" />
             ) : (
-              <AlertCircle size={15} className={feedback.type === 'error' ? 'text-rose-600 shrink-0' : 'text-amber-600 shrink-0'} />
+              <AlertCircle
+                size={15}
+                className={feedback.type === 'error' ? 'text-rose-600 shrink-0' : 'text-amber-600 shrink-0'}
+              />
             )}
             <span>{feedback.text}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            className="p-1 rounded hover:bg-black/5 cursor-pointer"
-          >
-            <X size={14} />
-          </button>
+          <div className="flex items-center gap-2">
+            {feedback.showNpwpLink && onOpenNpwp && (
+              <button
+                type="button"
+                onClick={onOpenNpwp}
+                className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-bold cursor-pointer"
+              >
+                Buka Daftar NPWP
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              className="p-1 rounded hover:bg-black/5 cursor-pointer"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Subtle Helper Strip when masked names or unregistered NPWPs exist */}
+      {activeRecords.length > 0 && (npwpHealth.maskedCount > 0 || npwpHealth.unregisteredCount > 0) && (
+        <div className="px-4 py-2.5 rounded-xl border border-sky-200 bg-sky-50/80 flex flex-wrap items-center justify-between gap-2 text-xs text-sky-950">
+          <div className="flex items-center gap-2">
+            <Sparkles size={14} className="text-sky-600 shrink-0" />
+            <span>
+              {npwpHealth.maskedCount > 0 && (
+                <>
+                  <strong>{npwpHealth.maskedCount}</strong> baris masih memiliki nama tersamarkan (<code>*</code> / <code>XXX</code>)
+                </>
+              )}
+              {npwpHealth.maskedCount > 0 && npwpHealth.unregisteredCount > 0 && ' · '}
+              {npwpHealth.unregisteredCount > 0 && (
+                <>
+                  <strong>{npwpHealth.unregisteredCount}</strong> NPWP belum tercatat di Daftar NPWP
+                </>
+              )}
+              .
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={isSyncingNpwp}
+              onClick={handleSyncWithNpwpMaster}
+              className="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-[11px] font-bold cursor-pointer"
+            >
+              {isSyncingNpwp ? 'Menyinkronkan...' : 'Sinkronkan ke Daftar NPWP'}
+            </button>
+            {onOpenNpwp && (
+              <button
+                type="button"
+                onClick={onOpenNpwp}
+                className="px-3 py-1 rounded-lg bg-white hover:bg-sky-100 border border-sky-300 text-sky-900 text-[11px] font-bold cursor-pointer"
+              >
+                Edit di Daftar NPWP
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -899,7 +1267,7 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
         </div>
       )}
 
-      {/* Filter & KPI Strip */}
+      {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-white rounded-2xl border border-stone-200 p-3.5 shadow-3xs">
           <p className="text-[10px] font-mono font-bold text-stone-500 uppercase">Jumlah Faktur</p>
@@ -914,14 +1282,16 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
         <div className="bg-white rounded-2xl border border-stone-200 p-3.5 shadow-3xs">
           <p className="text-[10px] font-mono font-bold text-stone-500 uppercase">Total Harga Jual / DPP</p>
           <p className="text-base sm:text-lg font-black text-stone-900 font-mono tabular-nums mt-0.5 truncate">
-            {formatIdCurrencyNumber(summary.total.hargaJual)}
+            {formatIdCurrencyNumber(displayedTotal.totals.hargaJual)}
           </p>
-          <p className="text-[11px] text-stone-400">Akumulasi nilai bruto DPP</p>
+          <p className="text-[11px] text-stone-400 truncate">
+            {TAX_TOTAL_MODE_OPTIONS.find((o) => o.value === totalDisplayMode)?.label}
+          </p>
         </div>
         <div className="bg-white rounded-2xl border border-stone-200 p-3.5 shadow-3xs">
           <p className="text-[10px] font-mono font-bold text-stone-500 uppercase">Total DPP Nilai Lain</p>
           <p className="text-base sm:text-lg font-black text-stone-900 font-mono tabular-nums mt-0.5 truncate">
-            {formatIdCurrencyNumber(summary.total.dppNilaiLain)}
+            {formatIdCurrencyNumber(displayedTotal.totals.dppNilaiLain)}
           </p>
           <p className="text-[11px] text-stone-400">Dasar pengenaan 11/12</p>
         </div>
@@ -932,14 +1302,16 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
               activeKind === 'keluaran' ? 'text-rose-700' : 'text-emerald-700'
             }`}
           >
-            {formatIdCurrencyNumber(summary.total.ppn)}
+            {formatIdCurrencyNumber(displayedTotal.totals.ppn)}
           </p>
-          <p className="text-[11px] text-stone-400">Total pajak pertambahan nilai</p>
+          <p className="text-[11px] text-stone-400 truncate">
+            {displayedTotal.totals.count} faktur dihitung
+          </p>
         </div>
       </div>
 
       {/* Filters Toolbar */}
-      <div className="bg-white rounded-2xl border border-stone-200 p-3.5 shadow-3xs flex flex-col md:flex-row md:items-center gap-2.5">
+      <div className="bg-white rounded-2xl border border-stone-200 p-3 shadow-3xs flex flex-col md:flex-row md:items-center gap-2.5">
         <div className="relative flex-1 min-w-[200px]">
           <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-stone-400" />
           <input
@@ -977,7 +1349,7 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
           ))}
         </select>
 
-        {activeRecords.length > 0 && (
+        {rawActiveRecords.length > 0 && (
           <button
             type="button"
             onClick={() => setConfirmClearOpen(true)}
@@ -990,7 +1362,7 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
         )}
       </div>
 
-      {/* Recap Sheet Card (mirrors Excel & PDF layout) */}
+      {/* Recap Sheet Card */}
       <div className="bg-white rounded-2xl border border-stone-300 shadow-xs overflow-hidden">
         {/* Gray Banner Title matching Excel & PDF */}
         <div className="bg-[#D4D4D4] border-b border-stone-900 px-4 py-2.5 text-center flex items-center justify-between gap-2">
@@ -1005,43 +1377,43 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
 
         {/* Table */}
         <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-[11px]">
+          <table className="w-full border-collapse text-[10.5px]">
             <thead>
               <tr className="bg-black text-white">
-                <th className="border border-stone-700 px-2 py-2 text-center font-bold whitespace-nowrap w-9">
+                <th className="border border-stone-700 px-1.5 py-2 text-center font-bold w-8">
                   No
                 </th>
-                <th className="border border-stone-700 px-2 py-2 text-center font-bold min-w-[130px]">
+                <th className="border border-stone-700 px-2 py-2 text-center font-bold whitespace-nowrap">
                   {npwpColLabel}
                 </th>
-                <th className="border border-stone-700 px-2 py-2 text-center font-bold min-w-[200px]">
+                <th className="border border-stone-700 px-2 py-2 text-center font-bold max-w-[200px] w-[190px]">
                   {namaColLabel}
                 </th>
-                <th className="border border-stone-700 px-2 py-2 text-center font-bold min-w-[135px]">
+                <th className="border border-stone-700 px-2 py-2 text-center font-bold whitespace-nowrap">
                   Nomor Faktur Pajak
                 </th>
-                <th className="border border-stone-700 px-2 py-2 text-center font-bold whitespace-nowrap">
+                <th className="border border-stone-700 px-1.5 py-2 text-center font-bold whitespace-nowrap">
                   Masa Pajak
                 </th>
-                <th className="border border-stone-700 px-2 py-2 text-center font-bold whitespace-nowrap">
+                <th className="border border-stone-700 px-1.5 py-2 text-center font-bold whitespace-nowrap">
                   Tahun
                 </th>
-                <th className="border border-stone-700 px-2 py-2 text-center font-bold whitespace-nowrap">
+                <th className="border border-stone-700 px-1.5 py-2 text-center font-bold whitespace-nowrap">
                   Status Faktur
                 </th>
-                <th className="border border-stone-700 px-2 py-2 text-center font-bold min-w-[125px]">
-                  Harga Jual/Penggantian/DPP
+                <th className="border border-stone-700 px-2 py-2 text-center font-bold whitespace-nowrap">
+                  Harga Jual/DPP
                 </th>
-                <th className="border border-stone-700 px-2 py-2 text-center font-bold min-w-[120px]">
-                  DPP Nilai Lain/DPP
+                <th className="border border-stone-700 px-2 py-2 text-center font-bold whitespace-nowrap">
+                  DPP Nilai Lain
                 </th>
-                <th className="border border-stone-700 px-2 py-2 text-center font-bold min-w-[105px]">
+                <th className="border border-stone-700 px-2 py-2 text-center font-bold whitespace-nowrap">
                   PPN
                 </th>
-                <th className="border border-stone-700 px-2 py-2 text-center font-bold min-w-[180px]">
+                <th className="border border-stone-700 px-2 py-2 text-center font-bold max-w-[170px] w-[155px]">
                   Referensi
                 </th>
-                <th className="border border-stone-700 px-2 py-2 text-center font-bold whitespace-nowrap w-16">
+                <th className="border border-stone-700 px-1.5 py-2 text-center font-bold w-14">
                   Aksi
                 </th>
               </tr>
@@ -1064,26 +1436,16 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
                       {monthFilter !== 'ALL' ? ` Masa ${monthFilter}` : ''}.
                     </p>
                     <p className="text-xs text-stone-500 mt-1 mb-4">
-                      Klik tombol di bawah atau seret file Excel export dari Coretax ke halaman ini untuk mengisi otomatis.
+                      Gunakan tombol <strong>Input / Import</strong> atau seret file Excel export dari Coretax ke halaman ini.
                     </p>
-                    <div className="flex flex-wrap items-center justify-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => fileInputRef.current?.click()}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
-                      >
-                        <Upload size={13} />
-                        <span>Import Excel Coretax</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleOpenAddModal}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 border border-stone-200 text-xs font-bold cursor-pointer"
-                      >
-                        <Plus size={13} />
-                        <span>Input Manual</span>
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                    >
+                      <Upload size={13} />
+                      <span>Import Excel Coretax</span>
+                    </button>
                   </td>
                 </tr>
               ) : (
@@ -1092,9 +1454,10 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
                     const st = normalizeStatusFaktur(rec.statusFaktur);
                     const badgeClass =
                       STATUS_BADGE_CLASSES[st] || 'bg-stone-50 text-stone-700 border-stone-200';
+                    const isMasked = isMaskedCompanyName(rec.nama);
                     return (
                       <tr key={rec.id} className="hover:bg-amber-50/40 transition-colors">
-                        <td className="border border-stone-300 px-2 py-1.5 text-center font-mono tabular-nums text-stone-700">
+                        <td className="border border-stone-300 px-1.5 py-1.5 text-center font-mono tabular-nums text-stone-700">
                           {idx + 1}
                         </td>
                         <td className="border border-stone-300 px-2 py-1.5 text-center font-mono text-stone-800 whitespace-nowrap">
@@ -1102,23 +1465,30 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
                             <span className="text-stone-300 italic text-[10px]">—</span>
                           )}
                         </td>
-                        <td className="border border-stone-300 px-2.5 py-1.5 text-center text-stone-900 font-medium leading-snug">
+                        <td
+                          className={`border border-stone-300 px-2 py-1.5 text-center leading-snug max-w-[200px] ${
+                            isMasked
+                              ? 'text-amber-800 bg-amber-50/40 break-all font-medium'
+                              : 'text-stone-900 font-medium break-words'
+                          }`}
+                          title={isMasked ? 'Nama tersamarkan dari Coretax — klik Sinkronkan Daftar NPWP atau edit di Daftar NPWP' : rec.nama}
+                        >
                           {rec.nama}
                         </td>
                         <td className="border border-stone-300 px-2 py-1.5 text-center font-mono text-stone-900 whitespace-nowrap">
                           {rec.nomorFakturPajak}
                         </td>
-                        <td className="border border-stone-300 px-2 py-1.5 text-center text-stone-800 whitespace-nowrap">
+                        <td className="border border-stone-300 px-1.5 py-1.5 text-center text-stone-800 whitespace-nowrap">
                           {rec.masaPajak}
                         </td>
-                        <td className="border border-stone-300 px-2 py-1.5 text-center font-mono text-stone-800 whitespace-nowrap">
+                        <td className="border border-stone-300 px-1.5 py-1.5 text-center font-mono text-stone-800 whitespace-nowrap">
                           {rec.tahun}
                         </td>
-                        <td className="border border-stone-300 px-1.5 py-1 text-center whitespace-nowrap">
+                        <td className="border border-stone-300 px-1 py-1 text-center whitespace-nowrap">
                           <select
                             value={st}
                             onChange={(e) => handleInlineStatusChange(rec, e.target.value)}
-                            className={`px-1.5 py-0.5 rounded-md border text-[10px] font-bold outline-none cursor-pointer ${badgeClass}`}
+                            className={`px-1.5 py-0.5 rounded-md border text-[9.5px] font-bold outline-none cursor-pointer ${badgeClass}`}
                           >
                             {STANDARD_TAX_STATUSES.map((opt) => (
                               <option key={opt} value={opt}>
@@ -1139,11 +1509,11 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
                         <td className="border border-stone-300 px-2 py-1.5 text-right font-mono tabular-nums text-stone-900 whitespace-nowrap">
                           {formatIdCurrencyNumber(rec.ppn)}
                         </td>
-                        <td className="border border-stone-300 px-2 py-1.5 text-center text-stone-700 leading-snug">
+                        <td className="border border-stone-300 px-2 py-1.5 text-center text-stone-700 leading-snug max-w-[170px] break-words">
                           {rec.referensi || '-'}
                         </td>
-                        <td className="border border-stone-300 px-1.5 py-1 text-center whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1">
+                        <td className="border border-stone-300 px-1 py-1 text-center whitespace-nowrap">
+                          <div className="inline-flex items-center gap-0.5">
                             <button
                               type="button"
                               onClick={() => handleOpenEditModal(rec)}
@@ -1169,16 +1539,16 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
                   {/* Total Row */}
                   <tr className="bg-stone-100 font-black text-stone-950 border-t-2 border-b-2 border-stone-900">
                     <td colSpan={7} className="border border-stone-900 px-3 py-2 text-left text-xs">
-                      Total
+                      Total ({displayedTotal.label.replace(/^Total Pajak\s*/i, '').replace(/^\(|\)$/g, '')})
                     </td>
                     <td className="border border-stone-900 px-2 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                      {formatIdCurrencyNumber(summary.total.hargaJual, true)}
+                      {formatIdCurrencyNumber(displayedTotal.totals.hargaJual, true)}
                     </td>
                     <td className="border border-stone-900 px-2 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                      {formatIdCurrencyNumber(summary.total.dppNilaiLain, true)}
+                      {formatIdCurrencyNumber(displayedTotal.totals.dppNilaiLain, true)}
                     </td>
                     <td className="border border-stone-900 px-2 py-2 text-right font-mono tabular-nums whitespace-nowrap">
-                      {formatIdCurrencyNumber(summary.total.ppn, true)}
+                      {formatIdCurrencyNumber(displayedTotal.totals.ppn, true)}
                     </td>
                     <td colSpan={2} className="border border-stone-900 px-2 py-2" />
                   </tr>
@@ -1188,58 +1558,90 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
           </table>
         </div>
 
-        {/* Bottom Status Breakdown + Paraf Box (exact visual match to Excel & PDF) */}
+        {/* Bottom Status Breakdown + Dropdown Filter + Paraf Box */}
         {filteredRecords.length > 0 && (
           <div className="border-t border-stone-900 bg-white overflow-x-auto">
-            <div className="min-w-[820px] grid grid-cols-12">
+            <div className="min-w-[760px] grid grid-cols-12">
               <div className="col-span-9 border-r border-stone-900">
                 {[
-                  { label: 'Credited', totals: summary.credited, bold: false },
-                  { label: 'Approved', totals: summary.approved, bold: false },
-                  { label: 'Canceled', totals: summary.canceled, bold: false },
-                  { label: 'Amended', totals: summary.amended, bold: false },
+                  { key: 'CREDITED', label: 'Credited', totals: summary.credited },
+                  { key: 'APPROVED', label: 'Approved', totals: summary.approved },
+                  { key: 'CANCELED', label: 'Canceled', totals: summary.canceled },
+                  { key: 'AMENDED', label: 'Amended', totals: summary.amended },
                   ...(summary.other.count > 0
-                    ? [{ label: 'Status Lainnya', totals: summary.other, bold: false }]
+                    ? [{ key: 'OTHER', label: 'Status Lainnya', totals: summary.other }]
                     : []),
-                  {
-                    label: 'Total Pajak Semua Status',
-                    totals: summary.allStatusSum,
-                    bold: true,
-                  },
-                ].map((row) => (
-                  <div
-                    key={row.label}
-                    className={`grid grid-cols-9 border-b border-stone-300 text-[11px] ${
-                      row.bold ? 'bg-stone-50 font-black border-t border-t-stone-900 border-b-stone-900' : 'text-stone-800'
-                    }`}
-                  >
-                    <div className="col-span-4 px-3 py-1.5 text-right border-r border-stone-300">
-                      {row.label}
+                ].map((row) => {
+                  const isHighlighted =
+                    totalDisplayMode === row.key ||
+                    (totalDisplayMode === 'CREDITED_APPROVED' &&
+                      (row.key === 'CREDITED' || row.key === 'APPROVED'));
+                  return (
+                    <div
+                      key={row.key}
+                      className={`grid grid-cols-9 border-b border-stone-300 text-[11px] ${
+                        isHighlighted ? 'bg-emerald-50/70 text-stone-950 font-bold' : 'text-stone-700'
+                      }`}
+                    >
+                      <div className="col-span-3 px-3 py-1.5 text-right border-r border-stone-300">
+                        {row.label}{' '}
+                        <span className="text-[10px] font-mono text-stone-400">({row.totals.count})</span>
+                      </div>
+                      <div className="col-span-2 px-2 py-1.5 text-right font-mono tabular-nums border-r border-stone-300">
+                        {formatIdCurrencyNumber(row.totals.hargaJual, true)}
+                      </div>
+                      <div className="col-span-2 px-2 py-1.5 text-right font-mono tabular-nums border-r border-stone-300">
+                        {formatIdCurrencyNumber(row.totals.dppNilaiLain, true)}
+                      </div>
+                      <div className="col-span-2 px-2 py-1.5 text-right font-mono tabular-nums">
+                        {formatIdCurrencyNumber(row.totals.ppn, true)}
+                      </div>
                     </div>
-                    <div className="col-span-2 px-2 py-1.5 text-right font-mono tabular-nums border-r border-stone-300">
-                      {formatIdCurrencyNumber(row.totals.hargaJual, true)}
-                    </div>
-                    <div className="col-span-2 px-2 py-1.5 text-right font-mono tabular-nums border-r border-stone-300">
-                      {formatIdCurrencyNumber(row.totals.dppNilaiLain, true)}
-                    </div>
-                    <div className="col-span-1 px-2 py-1.5 text-right font-mono tabular-nums">
-                      {formatIdCurrencyNumber(row.totals.ppn, true)}
-                    </div>
+                  );
+                })}
+
+                {/* Interactive Dropdown Row for Total Pajak */}
+                <div className="grid grid-cols-9 text-[11px] font-black bg-stone-50 border-t border-t-stone-900 border-b border-b-stone-900 items-center">
+                  <div className="col-span-3 px-2 py-1.5 border-r border-stone-300 flex items-center justify-end gap-1.5">
+                    <span className="text-[10.5px] font-black text-stone-800 whitespace-nowrap">
+                      Total Pajak:
+                    </span>
+                    <select
+                      value={totalDisplayMode}
+                      onChange={(e) => setTotalDisplayMode(e.target.value as TaxTotalDisplayMode)}
+                      className="px-2 py-1 rounded-lg border border-stone-300 bg-white text-[10.5px] font-black text-stone-900 outline-none cursor-pointer focus:border-emerald-500"
+                    >
+                      {TAX_TOTAL_MODE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
                   </div>
-                ))}
+                  <div className="col-span-2 px-2 py-2 text-right font-mono tabular-nums border-r border-stone-300 text-stone-950">
+                    {formatIdCurrencyNumber(displayedTotal.totals.hargaJual, true)}
+                  </div>
+                  <div className="col-span-2 px-2 py-2 text-right font-mono tabular-nums border-r border-stone-300 text-stone-950">
+                    {formatIdCurrencyNumber(displayedTotal.totals.dppNilaiLain, true)}
+                  </div>
+                  <div className="col-span-2 px-2 py-2 text-right font-mono tabular-nums text-stone-950">
+                    {formatIdCurrencyNumber(displayedTotal.totals.ppn, true)}
+                  </div>
+                </div>
+
                 {/* Final verification sum row */}
-                <div className="grid grid-cols-9 text-[11px] font-black bg-white text-stone-950">
-                  <div className="col-span-4 px-3 py-1.5 text-right border-r border-stone-300 text-stone-400 font-medium text-[10px]">
-                    Verifikasi Total
+                <div className="grid grid-cols-9 text-[10.5px] font-black bg-white text-stone-950">
+                  <div className="col-span-3 px-3 py-1.5 text-right border-r border-stone-300 text-stone-400 font-medium text-[10px]">
+                    Verifikasi Total ({displayedTotal.totals.count} faktur)
                   </div>
                   <div className="col-span-2 px-2 py-1.5 text-right font-mono tabular-nums border-r border-stone-300">
-                    {formatIdCurrencyNumber(summary.allStatusSum.hargaJual, true)}
+                    {formatIdCurrencyNumber(displayedTotal.totals.hargaJual, true)}
                   </div>
                   <div className="col-span-2 px-2 py-1.5 text-right font-mono tabular-nums border-r border-stone-300">
-                    {formatIdCurrencyNumber(summary.allStatusSum.dppNilaiLain, true)}
+                    {formatIdCurrencyNumber(displayedTotal.totals.dppNilaiLain, true)}
                   </div>
-                  <div className="col-span-1 px-2 py-1.5 text-right font-mono tabular-nums">
-                    {formatIdCurrencyNumber(summary.allStatusSum.ppn, true)}
+                  <div className="col-span-2 px-2 py-1.5 text-right font-mono tabular-nums">
+                    {formatIdCurrencyNumber(displayedTotal.totals.ppn, true)}
                   </div>
                 </div>
               </div>
@@ -1283,43 +1685,57 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
 
             <div className="p-5 overflow-y-auto space-y-4 flex-1">
               {/* Merge Mode */}
-              <div className="bg-stone-50 rounded-xl border border-stone-200 p-3.5 space-y-2">
-                <label className="text-[11px] font-bold text-stone-700 block">
-                  Cara Penggabungan Data
-                </label>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  {[
-                    {
-                      id: 'merge_update' as ImportMergeMode,
-                      title: 'Gabung & Perbarui',
-                      desc: 'Tambah faktur baru & update status faktur yang sudah ada (Rekomendasi).',
-                    },
-                    {
-                      id: 'only_new' as ImportMergeMode,
-                      title: 'Hanya Tambah Baru',
-                      desc: 'Lewati faktur yang Nomor Faktur Pajaknya sudah terdaftar.',
-                    },
-                    {
-                      id: 'replace' as ImportMergeMode,
-                      title: 'Ganti Seluruh Tab',
-                      desc: 'Hapus isi tab tujuan lalu ganti dengan isi file Excel ini.',
-                    },
-                  ].map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setImportMergeMode(opt.id)}
-                      className={`text-left p-2.5 rounded-xl border transition cursor-pointer ${
-                        importMergeMode === opt.id
-                          ? 'bg-emerald-50 border-emerald-500 text-emerald-950'
-                          : 'bg-white border-stone-200 text-stone-600 hover:bg-stone-50'
-                      }`}
-                    >
-                      <div className="text-xs font-black">{opt.title}</div>
-                      <div className="text-[10px] leading-snug mt-0.5 opacity-80">{opt.desc}</div>
-                    </button>
-                  ))}
+              <div className="bg-stone-50 rounded-xl border border-stone-200 p-3.5 space-y-3">
+                <div>
+                  <label className="text-[11px] font-bold text-stone-700 block mb-2">
+                    Cara Penggabungan Data
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {[
+                      {
+                        id: 'merge_update' as ImportMergeMode,
+                        title: 'Gabung & Perbarui',
+                        desc: 'Tambah faktur baru & update status faktur yang sudah ada (Rekomendasi).',
+                      },
+                      {
+                        id: 'only_new' as ImportMergeMode,
+                        title: 'Hanya Tambah Baru',
+                        desc: 'Lewati faktur yang Nomor Faktur Pajaknya sudah terdaftar.',
+                      },
+                      {
+                        id: 'replace' as ImportMergeMode,
+                        title: 'Ganti Seluruh Tab',
+                        desc: 'Hapus isi tab tujuan lalu ganti dengan isi file Excel ini.',
+                      },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setImportMergeMode(opt.id)}
+                        className={`text-left p-2.5 rounded-xl border transition cursor-pointer ${
+                          importMergeMode === opt.id
+                            ? 'bg-emerald-50 border-emerald-500 text-emerald-950'
+                            : 'bg-white border-stone-200 text-stone-600 hover:bg-stone-50'
+                        }`}
+                      >
+                        <div className="text-xs font-black">{opt.title}</div>
+                        <div className="text-[10px] leading-snug mt-0.5 opacity-80">{opt.desc}</div>
+                      </button>
+                    ))}
+                  </div>
                 </div>
+
+                <label className="flex items-start gap-2.5 pt-2 border-t border-stone-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoSaveNewNpwp}
+                    onChange={(e) => setAutoSaveNewNpwp(e.target.checked)}
+                    className="mt-0.5 rounded accent-emerald-600"
+                  />
+                  <span className="text-xs text-stone-700 leading-snug">
+                    <strong>Sinkronkan otomatis dengan Daftar NPWP:</strong> cocokkan nama bertanda <code>*</code> / <code>XXX</code> dengan Daftar NPWP, dan simpan NPWP baru yang belum terdaftar agar bisa diedit manual nanti.
+                  </span>
+                </label>
               </div>
 
               {/* Parsed Sheets */}
@@ -1353,7 +1769,7 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
                         {sheet.matchedNpwpCount > 0 && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-bold">
                             <Sparkles size={10} />
-                            {sheet.matchedNpwpCount} NPWP otomatis diisi
+                            {sheet.matchedNpwpCount} cocok Daftar NPWP
                           </span>
                         )}
                       </label>
@@ -1401,10 +1817,12 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
                           </tr>
                         </thead>
                         <tbody>
-                          {sheet.rows.slice(0, 5).map((r, ri) => (
+                          {sheet.rows.slice(0, 6).map((r, ri) => (
                             <tr key={ri} className="border-b border-stone-100">
                               <td className="px-2 py-1 font-mono text-stone-600">{r.npwp || '—'}</td>
-                              <td className="px-2 py-1 text-stone-900 font-medium truncate max-w-[180px]">{r.nama}</td>
+                              <td className={`px-2 py-1 font-medium truncate max-w-[180px] ${isMaskedCompanyName(r.nama) ? 'text-amber-700' : 'text-stone-900'}`}>
+                                {r.nama}
+                              </td>
                               <td className="px-2 py-1 font-mono text-stone-800">{r.nomorFakturPajak}</td>
                               <td className="px-2 py-1 text-center text-stone-700">{r.masaPajak}</td>
                               <td className="px-2 py-1 text-center font-bold text-stone-700">{r.statusFaktur}</td>
@@ -1414,9 +1832,9 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
                           ))}
                         </tbody>
                       </table>
-                      {sheet.rows.length > 5 && (
+                      {sheet.rows.length > 6 && (
                         <div className="px-3 py-1.5 text-[10px] text-stone-500 bg-stone-50 text-center">
-                          ...dan {sheet.rows.length - 5} baris faktur lainnya siap diimpor.
+                          ...dan {sheet.rows.length - 6} baris faktur lainnya siap diimpor.
                         </div>
                       )}
                     </div>
@@ -1485,10 +1903,10 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
                     />
                     <button
                       type="button"
-                      onClick={handleLookupNpwp}
+                      onClick={handleLookupNpwpOrName}
                       className="px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 font-bold whitespace-nowrap cursor-pointer"
                     >
-                      Cari NPWP
+                      Cocokkan NPWP
                     </button>
                   </div>
                 </div>
@@ -1643,7 +2061,7 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
             onSubmit={handleAddYearTab}
             className="bg-white rounded-2xl border border-stone-200 shadow-2xl w-full max-w-xs p-5 space-y-3"
           >
-            <h3 className="text-sm font-black text-stone-900">Tambah Tab Tahun Baru</h3>
+            <h3 className="text-sm font-black text-stone-900">Tambah Tahun Baru</h3>
             <input
               type="text"
               value={newYearInput}
@@ -1678,7 +2096,7 @@ export const CoretaxFakturRecap: React.FC<CoretaxFakturRecapProps> = ({
           <div className="bg-white rounded-2xl border border-stone-200 shadow-2xl w-full max-w-sm p-5 space-y-4">
             <h3 className="text-sm font-black text-rose-700">Kosongkan Isi Tab Ini?</h3>
             <p className="text-xs text-stone-600 leading-relaxed">
-              Seluruh <strong>{activeRecords.length}</strong> baris pada{' '}
+              Seluruh <strong>{rawActiveRecords.length}</strong> baris pada{' '}
               <strong>
                 {activeKind === 'keluaran' ? 'FP Keluaran' : 'FP Masukan'}{' '}
                 {activeYearKey === 'draft' ? '(Draft)' : activeYearKey}
